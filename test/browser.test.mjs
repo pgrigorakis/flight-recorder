@@ -93,7 +93,7 @@ test("the task drawer renders the full ticket detail", async (t) => {
         return {
           title: drawer.querySelector(".fr-drawer__title")?.textContent ?? "",
           headings: [...drawer.querySelectorAll("h3")].map((h) => h.textContent),
-          svgCount: drawer.querySelectorAll("svg").length,
+          segCount: drawer.querySelectorAll(".fr-timeline__seg").length,
           logRows: drawer.querySelectorAll(".fr-log > *").length,
           metaKeys: drawer.querySelectorAll(".fr-kv dt").length,
           metaValues: drawer.querySelectorAll(".fr-kv dd").length,
@@ -109,7 +109,7 @@ test("the task drawer renders the full ticket detail", async (t) => {
     assert.ok(state.headings.includes(heading), `drawer shows the ${heading} section`);
   }
   assert.ok(state.headings.some((h) => h.startsWith("Status log")), "drawer shows the status log section");
-  assert.ok(state.svgCount >= 1, "drawer shows the lifetime Gantt");
+  assert.ok(state.segCount >= 5, `drawer shows the lifetime timeline with all segments (got ${state.segCount})`);
   assert.ok(state.logRows >= 5, "drawer shows status log rows");
   assert.equal(state.metaKeys, 8, "meta shows every key from the fixture meta file");
   assert.equal(state.metaKeys, state.metaValues, "every meta key has a value");
@@ -148,6 +148,7 @@ test("the board uses the full window width and Needs you stays visible at 1440px
           windowWidth: window.innerWidth,
           needsYouRight: Math.round(rect.right),
           viewportRight: Math.round(boardRect.left + board.clientWidth),
+          headOverflowCount: [...document.querySelectorAll(".fr-col__head")].filter((head) => head.scrollWidth > head.clientWidth + 1).length,
         };
       }`);
       return r;
@@ -158,6 +159,44 @@ test("the board uses the full window width and Needs you stays visible at 1440px
   assert.equal(result.colCount, 10);
   assert.ok(result.mainWidth >= result.windowWidth - 8, `board main spans the window (${result.mainWidth} of ${result.windowWidth})`);
   assert.ok(result.needsYouRight <= result.viewportRight + 1, `Needs you is fully visible (${result.needsYouRight} <= ${result.viewportRight})`);
+  assert.equal(result.headOverflowCount, 0, "no column head badge runs over its column border");
+});
+
+test("the lifetime timeline fits the drawer at desktop and 375px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["1440x900x1", "375x812x1"]) {
+    axi("emulate", "--viewport", viewport);
+    axi("open", `${baseUrl}/#/board?task=kite-alpha`);
+    const result = await waitFor(
+      () => {
+        const r = axiEval(`() => {
+          const timeline = document.querySelector(".fr-drawer .fr-timeline");
+          if (!timeline) return null;
+          const lane = timeline.querySelector(".fr-timeline__lane");
+          const segs = [...timeline.querySelectorAll(".fr-timeline__seg")];
+          const last = segs.at(-1);
+          if (!lane || !last) return null;
+          const laneRect = lane.getBoundingClientRect();
+          const lastRect = last.getBoundingClientRect();
+          const texts = [...timeline.querySelectorAll("span")].map((n) => parseFloat(getComputedStyle(n).fontSize));
+          return {
+            segCount: segs.length,
+            lastInside: lastRect.right <= laneRect.right + 1 && lastRect.left >= laneRect.left - 1,
+            laneFits: lane.scrollWidth <= lane.clientWidth + 1,
+            timelineFits: timeline.scrollWidth <= timeline.clientWidth + 1,
+            minTextPx: Math.min(...texts),
+          };
+        };`);
+        return r;
+      },
+      10_000,
+      `the timeline at ${viewport}`,
+    );
+    assert.ok(result.segCount >= 5, `the kite-alpha timeline keeps all five segments at ${viewport} (got ${result.segCount})`);
+    assert.ok(result.lastInside, `the last stage segment is inside the visible timeline at ${viewport}`);
+    assert.ok(result.laneFits && result.timelineFits, `the timeline does not overflow at ${viewport}`);
+    assert.ok(result.minTextPx >= 11, `timeline text is at least 11px at ${viewport} (got ${result.minTextPx})`);
+  }
 });
 
 test("the board signals sideways scroll when it still does not fit", async (t) => {
@@ -261,4 +300,140 @@ test("no view overflows horizontally at 375px", async (t) => {
     );
     assert.ok(result.scrollW <= result.innerW, `${view} does not overflow horizontally at 375px (${result.scrollW} > ${result.innerW})`);
   }
+});
+test("the board states what it hides", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board`);
+  const result = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const note = document.querySelector(".fr-board__note");
+        const cards = [...document.querySelectorAll(".fr-ticket__title")].map((n) => n.textContent);
+        const doneCol = document.querySelectorAll(".fr-col")[7];
+        if (!note || !doneCol) return null;
+        return {
+          note: note.textContent,
+          doneCount: doneCol.querySelector(".fr-col__count")?.textContent ?? "",
+          hasOrphan: cards.includes("orphan-survey"),
+          hasOldFlight: cards.includes("old-flight"),
+        };
+      }`);
+      return r;
+    },
+    5_000,
+    "the board note",
+  );
+  assert.match(result.note, /1 older done ticket hidden/);
+  assert.match(result.note, /3 tickets without a stage/);
+  assert.equal(result.doneCount, "7", "the Done column shows the 7 recent or undated done tickets");
+  assert.equal(result.hasOrphan, false, "stage-less tickets stay out of the board");
+  assert.equal(result.hasOldFlight, false, "done tickets older than 7 days stay out of the board");
+});
+
+test("the fleet view shows secondmates with as-of, stale flags, decisions and tickets", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/fleet`);
+  const result = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const panels = [...document.querySelectorAll(".fr-panel")];
+        const harrier = panels.find((p) => p.querySelector(".fr-taskhead strong")?.textContent === "harrier");
+        const kestrel = panels.find((p) => p.querySelector(".fr-taskhead strong")?.textContent === "kestrel");
+        const robin = panels.find((p) => p.querySelector(".fr-taskhead strong")?.textContent === "robin");
+        if (!harrier || !kestrel || !robin) return null;
+        const badges = (panel) => [...panel.querySelectorAll(".fm-badge")].map((b) => b.textContent.trim());
+        return {
+          harrierBadges: badges(harrier),
+          harrierText: harrier.textContent,
+          kestrelBadges: badges(kestrel),
+          kestrelText: kestrel.textContent,
+          robinBadges: badges(robin),
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the fleet secondmate panels",
+  );
+  assert.ok(result.harrierBadges.some((b) => b.startsWith("as of")), "harrier shows the cache as-of date");
+  assert.ok(result.harrierBadges.some((b) => b.includes("stale")), "a cache older than 24h is flagged stale");
+  assert.match(result.harrierText, /kite color palette/, "harrier status decisions appear on the card");
+  assert.match(result.harrierText, /references a child this cache omitted/, "orphan summary holds appear on the card");
+  assert.match(result.harrierText, /#12 Frame study/, "summary cache children are listed as tickets");
+  assert.ok(!result.kestrelBadges.some((b) => b.includes("stale")), "a fresh cache is not flagged");
+  assert.match(result.kestrelText, /Approve the spring survey budget\?/, "open summary decisions appear on the card");
+  assert.ok(result.robinBadges.some((b) => b === "no cached summary"), "a registry-only secondmate says so");
+});
+
+test("a secondmate record never appears as a ticket", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/list`);
+  const result = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const rows = [...document.querySelectorAll(".fr-table tbody tr")];
+        const names = rows.map((row) => row.querySelector("td strong")?.textContent ?? "");
+        return { count: rows.length, hasHarrier: names.includes("harrier"), hasUnknown: names.includes("orphan-survey") };
+      }`);
+      return r.count > 0 ? r : null;
+    },
+    10_000,
+    "the list rows",
+  );
+  assert.equal(result.count, 24, "the list shows every merged ticket");
+  assert.equal(result.hasHarrier, false, "the secondmate record is not a ticket row");
+  assert.equal(result.hasUnknown, true, "stage-less spend tickets are listed");
+});
+
+test("the drawer for a stage-less ticket says so and marks durations unmeasured", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board?task=orphan-survey`);
+  const result = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const drawer = document.querySelector(".fr-drawer");
+        const body = drawer?.querySelector(".fr-drawer__body");
+        if (!body || body.childElementCount === 0) return null;
+        return {
+          badges: [...body.querySelectorAll(".fm-badge")].map((b) => b.textContent.trim()),
+          text: body.textContent,
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the orphan-survey drawer",
+  );
+  assert.ok(result.badges.includes("Unknown"), "the stage badge reads Unknown");
+  assert.match(result.text, /No measurable window yet/, "the cycle split is unmeasured, not zero");
+  assert.match(result.text, /No timed status events yet/, "the lifetime timeline has no invented segments");
+  assert.match(result.text, /No status log for this ticket/, "the status log says it is empty");
+  assert.match(result.text, /No meta file for this ticket/, "the meta section says it is empty");
+  assert.match(result.text, /unmeasured/, "spend rows keep the unmeasured label");
+});
+
+test("the inbox lists secondmate decisions", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/inbox`);
+  const result = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const sections = [...document.querySelectorAll(".fr-section__head h2")].map((h) => h.textContent);
+        const text = document.getElementById("view")?.textContent ?? "";
+        return { sections, text };
+      }`);
+      return r.sections.length > 0 ? r : null;
+    },
+    10_000,
+    "the inbox sections",
+  );
+  assert.ok(result.sections.includes("Secondmate decisions"), "the inbox has a secondmate decisions section");
+  assert.match(result.text, /kite color palette/, "harrier status decisions appear in the inbox");
+  assert.match(result.text, /Approve the spring survey budget\?/, "kestrel summary decisions appear in the inbox");
+  assert.match(result.text, /age unknown/, "holds without a timestamp say their age is unknown");
 });

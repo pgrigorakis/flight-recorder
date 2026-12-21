@@ -245,10 +245,12 @@ test("summary cache: parses the known schema", () => {
     valid: true,
     reason: null,
     active_children: [{ id: "c1", kind: "ship", state: "working", repo: "kites", name: "#1 Build", doing: "harness busy" }],
-    holds: [{ id: "h1", title: "#2 Proof", blocked_by_ids: ["c1"] }],
-    decisions_open: [],
-    queued: [1],
-    landed: [],
+    holds: [{ id: "h1", title: "#2 Proof", reason: "waiting", source: "child", blocked_by_ids: ["c1"] }],
+    decisions_open: [{ id: "d1", title: "Budget", question: "Approve?", hold_kind: "captain", hold_until: null, since: "2026-12-18" }],
+    queued: [{ id: "q1", title: "Queued item", hold_reason: "Captain hold", hold_kind: "captain", hold_age_days: 3, captain_actionable: true, repo: "kites", kind: "ship", since: "2026-12-18" }],
+    landed: [{ id: "l1", title: "Landed item", kind: "ship", pr_url: "https://github.com/example-org/kites/pull/1", completion: { verb: "merged", date: "2026-12-19" } }],
+    counts: { active_children: 1, decisions_open: 1, holds: 1, queued: 1, landed: 1 },
+    omitted: { queued: 0, holds: 0 },
   };
   const { summary, errors } = parseSummaryCache(JSON.stringify(obj), "state/secondmate-summary-cache/x.json");
   assert.deepEqual(errors, []);
@@ -258,7 +260,16 @@ test("summary cache: parses the known schema", () => {
   assert.equal(summary.activeChildren[0].name, "#1 Build");
   assert.equal(summary.holds[0].title, "#2 Proof");
   assert.deepEqual(summary.holds[0].blockedBy, ["c1"]);
-  assert.equal(summary.queuedCount, 1);
+  assert.equal(summary.holds[0].reason, "waiting");
+  assert.equal(summary.decisionsOpen.length, 1);
+  assert.equal(summary.decisionsOpen[0].question, "Approve?");
+  assert.equal(summary.queued.length, 1);
+  assert.equal(summary.queued[0].captainActionable, true);
+  assert.equal(summary.queued[0].holdAgeDays, 3);
+  assert.equal(summary.landed.length, 1);
+  assert.equal(summary.landed[0].completionVerb, "merged");
+  assert.equal(summary.landed[0].completionDate, "2026-12-19");
+  assert.equal(summary.counts.queued, 1);
 });
 
 test("summary cache: wrong schema warns, bad JSON errors", () => {

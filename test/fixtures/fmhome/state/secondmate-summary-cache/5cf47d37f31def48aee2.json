@@ -11,9 +11,17 @@
     {"id": "c2", "kind": "scout", "state": "blocked", "repo": "paper-kites", "name": "#13 Material scan", "doing": "waiting on hold"}
   ],
   "holds": [
-    {"id": "h1", "title": "#13 Material scan", "blocked_by_ids": ["c1"]}
+    {"id": "h1", "title": "#13 Material scan", "reason": "waiting on the frame study", "source": "child", "blocked_by_ids": ["c1"]},
+    {"id": "h2", "title": "Omitted blocker", "reason": "references a child this cache omitted", "source": "child", "blocked_by_ids": ["cX"]}
   ],
   "decisions_open": [],
-  "queued": ["q1"],
-  "landed": ["l1", "l2"]
+  "queued": [
+    {"id": "q1", "title": "Kite color hold cleanup", "question": null, "blocked_by": [], "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": "Captain hold: color palette decision", "hold_kind": "captain", "hold_until": null, "hold_bucket": "captain", "hold_age_days": 3, "captain_actionable": true, "repo": "paper-kites", "kind": "ship", "since": "2026-12-18"}
+  ],
+  "landed": [
+    {"id": "l1", "title": "Kite frame study", "kind": "ship", "hold_kind": null, "pr_url": "https://github.com/example-org/paper-kites/pull/31", "report_path": null, "local_note": null, "completion": {"verb": "merged", "date": "2026-12-19"}},
+    {"id": "l2", "title": "Frame jig tweak", "kind": "ship", "hold_kind": null, "pr_url": null, "report_path": null, "local_note": null, "completion": {"verb": "closed", "date": "2026-12-18"}}
+  ],
+  "counts": {"active_children": 2, "decisions_open": 0, "holds": 2, "queued": 1, "landed": 2, "endpoints": 1},
+  "omitted": {"queued": 0, "holds": 0}
 }

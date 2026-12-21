@@ -22,16 +22,28 @@ npm run lint
 
 ## Views
 
-- **Inbox** — open needs-decision and blocked items, with age.
-- **Board / List** — tickets by stage, or a flat list. The toggle is remembered in localStorage; filters live in the URL.
-- **Task drawer and full page** — stage Gantt timeline, status log, meta, pipeline runs, tokens, cache hit percent.
+- **Inbox** — open needs-decision and blocked items with age, plus open secondmate decisions.
+- **Board / List** — tickets by stage, or a flat list. The toggle is remembered in localStorage; filters live in the URL. The board shows Done from the last 7 days and says how many older ones are hidden; tickets whose stage no source carries are counted in a note and shown in List.
+- **Task drawer and full page** — stage timeline, status log, meta, pipeline runs, tokens, cache hit percent.
 - **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and project; cycle-time p50/p90; loop counts; a purpose-by-model matrix.
-- **Fleet** — hosts and secondmates.
+- **Fleet** — hosts and secondmates: cached summary as-of time with a stale flag past 24 hours, open decisions, and the tickets each secondmate carries.
 - **Activity** — newest-first outcome log.
 - **Health** — parse errors, warnings, and data freshness.
 - **Cmd+K** — jump palette.
 
 The layout has no horizontal overflow at 375px width.
+
+## Ticket model
+
+A ticket is one record, merged by home plus task id across every source:
+
+1. `state/*.status` wins for the current stage. A record with `kind=secondmate` is not a ticket; it appears in Fleet, and its open decisions appear in Inbox.
+2. `data/backlog.md` contributes Queued, In flight, and Done tickets. A `[x]` item is Done whatever its section says. An expired `hold-until` is not an open hold.
+3. `state/secondmate-summary-cache/` contributes active children, queued items, and landed items, with the secondmate as host. A cached queued item with a captain hold that is actionable is Needs you; other holds are Blocked. A cache older than 24 hours is flagged stale, and every remote ticket shows its `as of` time.
+4. `data/pipeline-spend.jsonl` contributes past tickets with timings and tokens. A task that exists only here has no stage: it shows Unknown, and its durations stay unmeasured.
+5. `state/branch-outcomes.jsonl` never creates a ticket; it annotates the Activity feed.
+
+The app never invents a stage or a duration. A source that carries no date carries no age, and the view says so.
 
 ## Data sources
 
@@ -45,8 +57,8 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `data/pipeline-spend.jsonl` | pipeline runs: duration, tokens, purposes. Rows with `"source":"unavailable"` count as unmeasured, never as zero |
 | `data/projects.md` | project registry |
 | `data/secondmates.md` | secondmate registry: host, scope |
-| `data/backlog.md` | backlog sections |
-| `state/secondmate-summary-cache/` | cached remote secondmate summaries |
+| `data/backlog.md` | backlog tickets: Queued, In flight, Done, with holds |
+| `state/secondmate-summary-cache/` | remote secondmate summaries: children, queued, landed, holds, decisions; tickets carry the secondmate as host and an as-of time |
 
 Quota has no live file source in v1; the panel shows "no data".
 Malformed or truncated lines never crash the app; they surface in the Health panel with file, line, and snippet.

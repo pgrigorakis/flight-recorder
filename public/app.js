@@ -138,14 +138,8 @@ function fmtDay(epoch) {
   return new Date(epoch * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function fmtTick(epoch, step) {
-  if (step < 86400) {
-    return new Date(epoch * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" });
-  }
-  return fmtDay(epoch);
-}
-
 function stageBadge(stage) {
+  if (!stage) return el("span", { class: "fm-badge fm-badge--neutral", text: "Unknown" });
   return el(
     "span",
     { class: `fm-badge fm-badge--${STAGE_BADGE[stage] ?? "neutral"}`, text: STAGE_LABEL[stage] ?? stage },
@@ -197,7 +191,11 @@ function filterTasks(tasks, query) {
     if (query.project && task.projectName !== query.project) return false;
     if (query.host && task.host !== query.host) return false;
     if (query.harness && (task.harness ?? "unknown") !== query.harness) return false;
-    if (query.state && task.stage !== query.state) return false;
+    if (query.state === "unknown") {
+      if (task.stage !== null) return false;
+    } else if (query.state && task.stage !== query.state) {
+      return false;
+    }
     return true;
   });
 }
@@ -232,8 +230,11 @@ function ticketCard(task, query) {
   const selected = query.task === task.name;
   const badges = [];
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
-  if (task.host !== "local") badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.host }));
+  if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
+  else if (task.host !== "local") badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.host }));
   if (task.harness) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.harness }));
+  if (task.asOf) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: `as of ${fmtDay(task.asOf)}` }));
+  if (task.stale) badges.push(el("span", { class: "fm-badge fm-badge--warn", text: "stale summary" }));
   if (task.holds.length > 0) {
     badges.push(el("span", { class: "fm-badge fm-badge--warn", text: `${task.holds.length} open hold${task.holds.length > 1 ? "s" : ""}` }));
   }
@@ -250,10 +251,10 @@ function ticketCard(task, query) {
     el(
       "div",
       { class: "fr-ticket__top" },
-      el("span", { class: "fr-ticket__title", text: task.name }),
+      el("span", { class: "fr-ticket__title", text: task.displayName ?? task.name }),
       task.stageSince ? ageSpan(task.stageSince) : null,
     ),
-    el("div", { class: "fr-ticket__sub", text: task.model ?? "no meta yet" }),
+    el("div", { class: "fr-ticket__sub", text: task.model ?? task.kind ?? "no meta yet" }),
     el("div", { class: "fr-ticket__badges" }, ...badges),
     task.lastEvent ? el("div", { class: "fr-ticket__excerpt", text: task.lastEvent.text }) : null,
   );
@@ -289,7 +290,10 @@ function filterToolbar(countLabel) {
     select(
       "state",
       "All stages",
-      STAGE_ORDER.filter((stage) => snap.tasks.some((task) => task.stage === stage)),
+      [
+        ...STAGE_ORDER.filter((stage) => snap.tasks.some((task) => task.stage === stage)),
+        ...(snap.tasks.some((task) => task.stage === null) ? ["unknown"] : []),
+      ],
     ),
     active ? el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost", type: "button", text: "Clear filters", onclick: () => setQuery({ project: null, host: null, harness: null, state: null }) }) : null,
     el("div", { class: "fr-toolbar__spacer" }),
@@ -307,10 +311,16 @@ function switchMode(mode) {
 
 function boardView() {
   const query = state.route.query;
-  const tasks = filterTasks(state.snap.tasks, query);
-  const byStage = STAGE_ORDER.map((stage) => [stage, tasks.filter((task) => task.stage === stage)]);
+  const snap = state.snap;
+  const tasks = filterTasks(snap.tasks, query);
+  const doneCutoff = snap.generatedAt - 7 * 86400;
+  const isOldDone = (task) => task.stage === "done" && task.endedAt !== null && task.endedAt < doneCutoff;
+  const hiddenDone = tasks.filter(isOldDone).length;
+  const boardTasks = tasks.filter((task) => !isOldDone(task));
+  const unknownCount = boardTasks.filter((task) => task.stage === null).length;
+  const byStage = STAGE_ORDER.map((stage) => [stage, boardTasks.filter((task) => task.stage === stage)]);
   const template = byStage
-    .map(([, stageTasks]) => (stageTasks.length > 0 ? "minmax(208px, 1fr)" : "minmax(128px, 0.5fr)"))
+    .map(([, stageTasks]) => (stageTasks.length > 0 ? "minmax(208px, 1fr)" : "minmax(180px, 0.5fr)"))
     .join(" ");
   const columns = byStage.map(([stage, stageTasks]) =>
     el(
@@ -325,11 +335,15 @@ function boardView() {
       el("div", { class: "fr-col__cards" }, ...stageTasks.map((task) => ticketCard(task, query))),
     ),
   );
+  const notes = [];
+  if (hiddenDone > 0) notes.push(`${hiddenDone} older done ticket${hiddenDone === 1 ? "" : "s"} hidden — the board shows Done from the last 7 days`);
+  if (unknownCount > 0) notes.push(`${unknownCount} ticket${unknownCount === 1 ? "" : "s"} without a stage — open List to see them`);
   return el(
     "div",
     {},
     viewHead("Fleet board", "Board", "Every ticket by stage. Click a ticket for its lifetime drawer."),
-    filterToolbar(`${tasks.length} of ${state.snap.tasks.length} tickets`),
+    filterToolbar(`${boardTasks.length} of ${snap.tasks.length} tickets`),
+    notes.length > 0 ? el("p", { class: "fr-board__note", text: notes.join(" · ") }) : null,
     el(
       "div",
       { class: "fr-board-wrap" },
@@ -388,17 +402,23 @@ function listView() {
 function inboxView() {
   const snap = state.snap;
   const holds = snap.openHolds;
-  const oldest = holds.length > 0 ? holds[0] : null;
+  const oldest = holds.find((hold) => hold.at !== null) ?? null;
   const needsYou = snap.tasks.filter((task) => task.stage === "needs_you").length;
   const blocked = snap.tasks.filter((task) => task.stage === "blocked").length;
-  const backlogHolds = snap.backlog.sections
-    .flatMap((section) => section.items.map((item) => ({ ...item, section: section.title })))
-    .filter((item) => item.hold !== null && !item.done);
+  const decisions = [];
+  for (const mate of snap.fleet.secondmates) {
+    for (const hold of [...(mate.record?.holds ?? []), ...(mate.extraHolds ?? [])]) {
+      decisions.push({ mate, text: hold.text, at: hold.at, source: "status log" });
+    }
+    for (const decision of mate.extraDecisions ?? []) {
+      decisions.push({ mate, text: decision.question ?? decision.title ?? "open decision", at: null, source: "summary cache" });
+    }
+  }
 
   const holdCard = (hold) =>
     el(
       "div",
-      { class: `fr-hold${hold.ageSeconds > 72 * 3600 ? " fr-hold--aged" : ""}` },
+      { class: `fr-hold${hold.ageSeconds !== null && hold.ageSeconds > 72 * 3600 ? " fr-hold--aged" : ""}` },
       el(
         "div",
         { class: "fr-hold__main" },
@@ -415,15 +435,43 @@ function inboxView() {
       el(
         "div",
         { class: "fr-hold__side" },
-        el("span", { class: ageClass(hold.ageSeconds), "data-age": hold.at, text: fmtAge(hold.ageSeconds) }),
-        el("span", { class: "fr-meta-mono", text: `open since ${fmtEpoch(hold.at)}` }),
+        hold.at !== null
+          ? el("span", { class: ageClass(hold.ageSeconds), "data-age": hold.at, text: fmtAge(hold.ageSeconds) })
+          : el("span", { class: "fr-age", text: hold.ageDays !== null && hold.ageDays !== undefined ? `${hold.ageDays}d per source` : "age unknown" }),
+        hold.at !== null ? el("span", { class: "fr-meta-mono", text: `open since ${fmtEpoch(hold.at)}` }) : null,
+      ),
+    );
+
+  const decisionCard = (item) =>
+    el(
+      "div",
+      { class: "fr-hold" },
+      el(
+        "div",
+        { class: "fr-hold__main" },
+        el(
+          "div",
+          { class: "fr-hold__title" },
+          el("a", { href: "#/fleet", text: item.mate.name }),
+          " ",
+          el("span", { class: "fm-badge fm-badge--info", text: item.mate.host ?? "no host" }),
+        ),
+        el("div", { class: "fr-hold__text", text: item.text.length > 280 ? `${item.text.slice(0, 280)}…` : item.text }),
+        el("div", { class: "fr-hold__key", text: item.source }),
+      ),
+      el(
+        "div",
+        { class: "fr-hold__side" },
+        item.at !== null
+          ? el("span", { class: ageClass(nowSec() - item.at), "data-age": item.at, text: fmtAge(nowSec() - item.at) })
+          : el("span", { class: "fr-age", text: "age unknown" }),
       ),
     );
 
   return el(
     "div",
     {},
-    viewHead("Inbox", "Needs the captain", "Open holds, oldest first. Decisions happen in Lavish boards and chat; this view is read-only."),
+    viewHead("Inbox", "Needs the captain", "Open holds and secondmate decisions, oldest first. Decisions happen in Lavish boards and chat; this view is read-only."),
     el(
       "div",
       { class: "fr-stats" },
@@ -431,49 +479,21 @@ function inboxView() {
       statCard(oldest ? fmtAge(oldest.ageSeconds) : "—", "oldest hold age"),
       statCard(String(needsYou), "tasks needs you"),
       statCard(String(blocked), "tasks blocked"),
+      statCard(String(decisions.length), "secondmate decisions"),
     ),
-    holds.length === 0
+    holds.length === 0 && decisions.length === 0
       ? emptyState("Nothing is waiting on the captain", "No open needs-decision or blocked holds.")
       : el("div", { class: "fr-holdlist" }, ...holds.map(holdCard)),
-    backlogHolds.length > 0
+    decisions.length > 0
       ? el(
           "div",
           { class: "fr-section" },
-          el("div", { class: "fr-section__head" }, el("h2", { text: "Backlog holds" }), el("span", { class: "fr-meta-mono", text: `${backlogHolds.length} planned items on hold` })),
-          el(
-            "div",
-            { class: "fr-holdlist" },
-            ...backlogHolds.map((item) =>
-              el(
-                "div",
-                { class: "fr-hold" },
-                el(
-                  "div",
-                  { class: "fr-hold__main" },
-                  el("div", { class: "fr-hold__title", text: item.id }),
-                  el("div", { class: "fr-hold__text", text: item.description }),
-                  el(
-                    "div",
-                    { class: "fr-ticket__badges" },
-                    item.kind ? el("span", { class: "fm-badge fm-badge--neutral", text: item.kind }) : null,
-                    item.holdKind ? el("span", { class: "fm-badge fm-badge--warn", text: `hold: ${item.holdKind}` }) : null,
-                    item.holdUntil ? el("span", { class: "fm-badge fm-badge--neutral", text: `until ${item.holdUntil}` }) : null,
-                    item.section ? el("span", { class: "fm-badge fm-badge--neutral", text: item.section }) : null,
-                  ),
-                ),
-                el(
-                  "div",
-                  { class: "fr-hold__side" },
-                  item.since ? el("span", { class: "fr-meta-mono", text: `since ${item.since}` }) : null,
-                ),
-              ),
-            ),
-          ),
+          el("div", { class: "fr-section__head" }, el("h2", { text: "Secondmate decisions" }), el("span", { class: "fr-meta-mono", text: `${decisions.length} open` })),
+          el("div", { class: "fr-holdlist" }, ...decisions.map(decisionCard)),
         )
       : null,
   );
 }
-
 function gantt(task) {
   const segments = task.segments ?? [];
   if (!task.startedAt || segments.length === 0) {
@@ -482,84 +502,82 @@ function gantt(task) {
   const start = task.startedAt;
   const end = Math.max(task.endedAt ?? nowSec(), start + 60);
   const span = end - start;
-  const W = 960;
-  const padL = 10;
-  const padR = 10;
-  const laneY = 14;
-  const laneH = 26;
-  const subH = 10;
-  const gap = 10;
-  const pipeY = laneY + laneH + gap + 8;
-  const ciY = pipeY + subH + gap + 2;
-  const axisY = ciY + subH + 16;
-  const H = axisY + 16;
-  const x = (t) => padL + ((t - start) / span) * (W - padL - padR);
-  const root = svgEl("svg", { class: "fr-gantt", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Lifetime timeline for ${task.name}` });
-
-  root.append(svgEl("text", { x: padL, y: 10, "font-size": "9", fill: "#9c8a6c", text: "stages" }));
-  for (const seg of segments) {
-    const x0 = x(seg.start);
-    const x1 = x(seg.end);
-    const rect = svgEl("rect", {
-      x: x0,
-      y: laneY,
-      width: Math.max(1.5, x1 - x0),
-      height: laneH,
-      rx: 3,
-      fill: STAGE_COLOR[seg.stage] ?? "#9c8a6c",
-      stroke: "#241c14",
-      "stroke-width": 1.5,
-    });
-    rect.append(svgEl("title", { text: `${STAGE_LABEL[seg.stage] ?? seg.stage}: ${fmtAge(seg.end - seg.start)}` }));
-    root.append(rect);
-    if (x1 - x0 > 78) {
-      root.append(
-        svgEl("text", {
-          x: (x0 + x1) / 2,
-          y: laneY + laneH / 2 + 3.5,
-          "text-anchor": "middle",
-          "font-size": "10",
-          "font-weight": "600",
-          fill: LIGHT_STAGE_TEXT.has(seg.stage) ? "#241c14" : "#fbf4e2",
-          text: STAGE_LABEL[seg.stage] ?? seg.stage,
-        }),
+  const pct = (t) => ((t - start) / span) * 100;
+  const lane = el(
+    "div",
+    { class: "fr-timeline__lane", role: "img", "aria-label": `Lifetime timeline for ${task.name}` },
+    ...segments.map((seg) => {
+      const label = STAGE_LABEL[seg.stage] ?? seg.stage;
+      const share = ((seg.end - seg.start) / span) * 100;
+      return el(
+        "div",
+        {
+          class: "fr-timeline__seg",
+          style: { flexGrow: String(Math.max(seg.end - seg.start, 1)), background: STAGE_COLOR[seg.stage] ?? "#9c8a6c" },
+          title: `${label}: ${fmtAge(seg.end - seg.start)}`,
+        },
+        share >= 15
+          ? el("span", { class: `fr-timeline__seglabel${LIGHT_STAGE_TEXT.has(seg.stage) ? " fr-timeline__seglabel--light" : ""}`, text: label })
+          : null,
       );
-    }
-  }
-
-  root.append(svgEl("text", { x: padL, y: pipeY - 3, "font-size": "9", fill: "#9c8a6c", text: "pipeline (no-mistakes verify windows)" }));
-  for (const [ws, we] of task.windows?.verify ?? []) {
-    const rect = svgEl("rect", { x: x(ws), y: pipeY, width: Math.max(1.5, x(we) - x(ws)), height: subH, rx: 2, fill: "#f0d38c", stroke: "#b5791c", "stroke-width": 1 });
-    rect.append(svgEl("title", { text: `pipeline window: ${fmtAge(we - ws)}` }));
-    root.append(rect);
-  }
-
-  root.append(svgEl("text", { x: padL, y: ciY - 3, "font-size": "9", fill: "#9c8a6c", text: "CI wait (PR ready to merged)" }));
-  for (const [ws, we] of task.windows?.ci ?? []) {
-    const rect = svgEl("rect", { x: x(ws), y: ciY, width: Math.max(1.5, x(we) - x(ws)), height: subH, rx: 2, fill: "#b6d4e2", stroke: "#2f6688", "stroke-width": 1 });
-    rect.append(svgEl("title", { text: `CI window: ${fmtAge(we - ws)}` }));
-    root.append(rect);
-  }
-
-  const step = span <= 3 * 86400 ? 6 * 3600 : span <= 10 * 86400 ? 86400 : span <= 45 * 86400 ? 3 * 86400 : 7 * 86400;
-  for (let t = Math.ceil(start / step) * step; t <= end; t += step) {
-    const tx = x(t);
-    root.append(svgEl("line", { x1: tx, y1: axisY - 12, x2: tx, y2: axisY - 8, stroke: "#9c8a6c", "stroke-width": 1 }));
-    root.append(svgEl("text", { x: tx, y: axisY + 2, "font-size": "9", fill: "#6f5e46", "text-anchor": "middle", text: fmtTick(t, step) }));
-  }
-  root.append(svgEl("line", { x1: padL, y1: axisY - 8, x2: W - padR, y2: axisY - 8, stroke: "#ddc89c", "stroke-width": 1.5 }));
-
-  if (task.endedAt) {
-    const ex = x(task.endedAt);
-    root.append(svgEl("line", { x1: ex, y1: laneY - 4, x2: ex, y2: axisY - 8, stroke: "#241c14", "stroke-width": 2, "stroke-dasharray": "4 3" }));
-    root.append(svgEl("text", { x: ex, y: laneY - 7, "font-size": "9", "font-weight": "700", fill: "#241c14", "text-anchor": "middle", text: STAGE_LABEL[task.stage] ?? task.stage }));
-  }
-  for (const hold of task.holds ?? []) {
-    const hx = x(hold.at);
-    root.append(svgEl("circle", { cx: hx, cy: laneY - 5, r: 3, fill: hold.stage === "needs_you" ? "#e0a52e" : "#c0452a", stroke: "#241c14", "stroke-width": 1 }));
-  }
-  return el("div", { class: "fr-ganttwrap" }, root);
+    }),
+    ...(task.holds ?? []).map((hold) =>
+      el("span", {
+        class: "fr-timeline__hold",
+        style: { left: `${pct(hold.at)}%`, background: hold.stage === "needs_you" ? "#e0a52e" : "#c0452a" },
+        title: `open hold${hold.key ? ` ${hold.key}` : ""}: ${fmtAge(Math.max(0, (task.endedAt ?? nowSec()) - hold.at))}`,
+      }),
+    ),
+    task.endedAt ? el("span", { class: "fr-timeline__end", style: { left: `${pct(task.endedAt)}%` }, title: `ended ${fmtEpoch(task.endedAt)}` }) : null,
+  );
+  const windowRow = (labelText, windows, className, titleOf) =>
+    windows.length === 0
+      ? null
+      : el(
+          "div",
+          {},
+          el("div", { class: "fr-timeline__sublabel", text: labelText }),
+          el(
+            "div",
+            { class: "fr-timeline__sublane" },
+            ...windows.map(([ws, we]) =>
+              el("div", {
+                class: `fr-timeline__win ${className}`,
+                style: { left: `${pct(ws)}%`, width: `${Math.max(pct(we) - pct(ws), 0.6)}%` },
+                title: titleOf(ws, we),
+              }),
+            ),
+          ),
+        );
+  return el(
+    "div",
+    { class: "fr-timeline" },
+    lane,
+    windowRow("Pipeline · no-mistakes verify windows", task.windows?.verify ?? [], "fr-timeline__win--verify", (ws, we) => `pipeline window: ${fmtAge(we - ws)}`),
+    windowRow("CI wait · PR ready to merged", task.windows?.ci ?? [], "fr-timeline__win--ci", (ws, we) => `CI window: ${fmtAge(we - ws)}`),
+    el(
+      "div",
+      { class: "fr-timeline__range" },
+      el("span", { text: fmtEpoch(start) }),
+      el("span", { text: `total ${fmtAge(span)}` }),
+      el("span", { text: task.endedAt ? fmtEpoch(task.endedAt) : "now" }),
+    ),
+    el(
+      "div",
+      { class: "fr-legend" },
+      ...segments.map((seg) =>
+        el(
+          "span",
+          { class: "fr-legend__item" },
+          el("span", { class: "fr-legend__swatch", style: { background: STAGE_COLOR[seg.stage] ?? "#9c8a6c" } }),
+          `${STAGE_LABEL[seg.stage] ?? seg.stage} ${fmtAge(seg.end - seg.start)}`,
+        ),
+      ),
+    ),
+  );
 }
+
+
 
 function splitBar(split, options = {}) {
   const showLegend = options.legend !== false;
@@ -631,11 +649,24 @@ function statusLogRows(entries, limit = null) {
   );
 }
 
+function sourceInfoRows(info) {
+  const rows = [];
+  if (info.description) rows.push(["description", info.description]);
+  if (info.repo) rows.push(["repo", info.repo]);
+  if (info.kind) rows.push(["kind", info.kind]);
+  if (info.since) rows.push(["since", info.since]);
+  if (info.section) rows.push(["backlog section", info.section]);
+  if (info.completion) rows.push(["completion", `${info.completion.verb ?? "done"} ${info.completion.date ?? ""}`.trim()]);
+  if (info.sources?.length) rows.push(["sources", info.sources.join(", ")]);
+  return rows;
+}
+
 function taskPage(detail) {
   const { task, entries, meta, spendRows, outcomes } = detail;
   const badges = [];
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
-  badges.push(el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host }));
+  if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
+  else badges.push(el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host }));
   if (task.harness) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.harness }));
   if (task.model) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.model }));
   if (task.kind) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.kind }));
@@ -695,6 +726,26 @@ function taskPage(detail) {
       task.stageSince ? ageSpan(task.stageSince) : null,
     ),
     el("div", { class: "fr-ticket__badges", style: { marginBottom: "18px" } }, ...badges, ...flagBadges(task.flags)),
+    task.asOf
+      ? el(
+          "div",
+          { class: "fr-callout" },
+          el("strong", { text: "Summary cache. " }),
+          `Stage and holds come from a secondmate summary generated ${fmtEpoch(task.asOf)}${task.stale ? ", older than 24 hours" : ""}. Anything the source does not carry is marked unmeasured instead of guessed.`,
+        )
+      : null,
+    task.sourceInfo
+      ? el(
+          "div",
+          { class: "fr-section", style: { marginTop: "10px" } },
+          el("div", { class: "fr-section__head" }, el("h2", { text: "Source record" })),
+          el(
+            "div",
+            { class: "fr-panel" },
+            el("dl", { class: "fr-kv" }, ...sourceInfoRows(task.sourceInfo).flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value })])),
+          ),
+        )
+      : null,
     task.prUrls.length
       ? el(
           "div",
@@ -743,7 +794,13 @@ function taskPage(detail) {
       "div",
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Status log" }), el("span", { class: "fr-meta-mono", text: `${entries.length} lines, oldest first` })),
-      el("div", { class: "fr-panel" }, el("div", { class: "fr-log" }, ...statusLogRows(entries))),
+      el(
+        "div",
+        { class: "fr-panel" },
+        entries.length === 0
+          ? el("p", { class: "fr-panel__note", text: "No status log for this ticket. Its stage and holds come from the sources listed above; durations are unmeasured." })
+          : el("div", { class: "fr-log" }, ...statusLogRows(entries)),
+      ),
     ),
     el(
       "div",
@@ -752,11 +809,14 @@ function taskPage(detail) {
       el(
         "div",
         { class: "fr-panel" },
-        el(
-          "dl",
-          { class: "fr-kv" },
-          ...Object.entries(meta).flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })]),
-        ),
+        Object.keys(meta).length === 0 && !task.sourceInfo
+          ? el("p", { class: "fr-panel__note", text: "No meta file for this ticket. Its stage and holds come from the sources listed above." })
+          : el(
+              "dl",
+              { class: "fr-kv" },
+              ...Object.entries(meta).flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })]),
+              ...sourceInfoRows(task.sourceInfo ?? {}).flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value })]),
+            ),
       ),
     ),
     outcomes.length
@@ -833,7 +893,7 @@ function renderDrawer() {
 
   const close = () => setQuery({ task: null });
   const scrim = el("div", { class: "fr-drawer-scrim", onclick: close });
-  const drawer = el("aside", { class: "fr-drawer", role: "dialog", "aria-label": `Ticket ${task.name}` });
+  const drawer = el("aside", { class: "fr-drawer", role: "dialog", "aria-label": `Ticket ${task.displayName ?? task.name}` });
   root.append(scrim, drawer);
 
   getDetail(name).then((detail) => {
@@ -844,7 +904,7 @@ function renderDrawer() {
       el(
         "div",
         { class: "fr-drawer__head" },
-        el("span", { class: "fr-drawer__title", text: task.name }),
+        el("span", { class: "fr-drawer__title", text: task.displayName ?? task.name }),
         el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost fr-drawer__close", type: "button", text: "Close", onclick: close }),
       ),
       el("div", { class: "fr-drawer__body" }, ...body),
@@ -865,7 +925,11 @@ function drawerBody(detail) {
       stageBadge(task.stage),
       task.stageSince ? ageSpan(task.stageSince) : null,
       ...(task.projectName ? [el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName })] : []),
-      el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host }),
+      ...(task.secondmate
+        ? [el("span", { class: "fm-badge fm-badge--info", text: task.secondmate })]
+        : [el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host })]),
+      ...(task.asOf ? [el("span", { class: "fm-badge fm-badge--neutral", text: `as of ${fmtDay(task.asOf)}` })] : []),
+      ...(task.stale ? [el("span", { class: "fm-badge fm-badge--warn", text: "stale summary" })] : []),
       ...flagBadges(task.flags),
     ),
     el(
@@ -909,19 +973,24 @@ function drawerBody(detail) {
       "div",
       {},
       el("h3", { class: "fm-sign fm-sign--muted", text: "Status log (last 25)" }),
-      el("div", { class: "fr-log" }, ...statusLogRows(entries, 25)),
+      entries.length === 0
+        ? el("p", { class: "fr-panel__note", text: "No status log for this ticket." })
+        : el("div", { class: "fr-log" }, ...statusLogRows(entries, 25)),
     ),
     el(
       "div",
       {},
-      el("h3", { class: "fm-sign fm-sign--muted", text: "Meta" }),
-      el(
-        "dl",
-        { class: "fr-kv" },
-        ...Object.entries(meta)
-          .slice(0, 14)
-          .flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })]),
-      ),
+      el("h3", { class: "fm-sign fm-sign--muted", text: task.sourceInfo ? "Meta and source" : "Meta" }),
+      Object.keys(meta).length === 0 && !task.sourceInfo
+        ? el("p", { class: "fr-panel__note", text: "No meta file for this ticket." })
+        : el(
+            "dl",
+            { class: "fr-kv" },
+            ...Object.entries(meta)
+              .slice(0, 14)
+              .flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })]),
+            ...sourceInfoRows(task.sourceInfo ?? {}).flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value })]),
+          ),
     ),
     task.prUrls.length ? el("div", { class: "fr-prlist" }, ...task.prUrls.slice(0, 4).map((url) => el("a", { href: url, target: "_blank", rel: "noreferrer", text: url }))) : null,
     el("a", { class: "fm-btn fm-btn--sm fm-btn--primary", href: `#/task/${task.name}`, text: "Open full page" }),
@@ -1181,8 +1250,13 @@ function fleetView() {
         ? el("div", { class: "fr-ticket__sub", style: { marginTop: "10px" }, text: `secondmates: ${host.secondmates.join(", ")}` })
         : null,
     );
-  const mateCard = (mate) =>
-    el(
+  const mateCard = (mate) => {
+    const decisions = [
+      ...(mate.record?.holds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "status log" })),
+      ...(mate.extraHolds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "summary cache" })),
+      ...(mate.extraDecisions ?? []).map((decision) => ({ text: decision.question ?? decision.title ?? "open decision", at: null, source: "summary cache" })),
+    ];
+    return el(
       "div",
       { class: "fr-panel" },
       el(
@@ -1190,35 +1264,73 @@ function fleetView() {
         { class: "fr-taskhead", style: { marginBottom: 0 } },
         el("strong", { style: { fontSize: "var(--fs-base)" }, text: mate.name }),
         mate.host ? el("span", { class: "fm-badge fm-badge--info", text: mate.host }) : null,
+        mate.unregistered ? el("span", { class: "fm-badge fm-badge--warn", text: "not in registry" }) : null,
         mate.summary?.state ? el("span", { class: "fm-badge fm-badge--neutral", text: mate.summary.state.replaceAll("_", " ") }) : el("span", { class: "fm-badge fm-badge--warn", text: "no cached summary" }),
       ),
-      el("div", { class: "fr-ticket__sub", text: mate.scope ?? "" }),
+      el("div", { class: "fr-ticket__sub", text: mate.scope ?? mate.description ?? "" }),
       mate.summary
         ? el(
             "div",
             { class: "fr-ticket__badges" },
+            el("span", { class: "fm-badge fm-badge--neutral", text: mate.summary.generatedEpoch ? `as of ${fmtDay(mate.summary.generatedEpoch)}` : "as of unknown" }),
+            mate.summary.stale === true ? el("span", { class: "fm-badge fm-badge--warn", text: "stale (older than 24h)" }) : null,
             el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.holdsCount} holds` }),
-            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.decisionsOpen} decisions open` }),
-            el("span", { class: "fr-meta-mono", text: `summary ${mate.summary.generatedEpoch ? fmtAge(nowSec() - mate.summary.generatedEpoch) + " old" : "unknown age"}` }),
+            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.queuedCount} queued` }),
+            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.landedCount} landed` }),
           )
         : null,
-      mate.summary?.activeChildren?.length
+      decisions.length
         ? el(
             "div",
-            { class: "fr-mate__children" },
-            ...mate.summary.activeChildren.slice(0, 6).map((child) =>
-              el(
-                "span",
-                { class: "fr-mate__child" },
-                el("span", { class: `fm-badge fm-badge--${STAGE_BADGE[child.state] ?? "neutral"}`, text: child.state ?? "?" }),
-                el("span", { text: child.name ?? child.id ?? "?" }),
+            { class: "fr-section", style: { marginTop: "10px" } },
+            el("div", { class: "fr-section__head" }, el("h3", { text: "Open decisions" }), el("span", { class: "fr-meta-mono", text: `${decisions.length} open` })),
+            el(
+              "div",
+              { class: "fr-holdlist" },
+              ...decisions.map((decision) =>
+                el(
+                  "div",
+                  { class: "fr-hold" },
+                  el(
+                    "div",
+                    { class: "fr-hold__main" },
+                    el("div", { class: "fr-hold__text", text: decision.text.length > 280 ? `${decision.text.slice(0, 280)}…` : decision.text }),
+                    el("div", { class: "fr-hold__key", text: decision.source }),
+                  ),
+                  el(
+                    "div",
+                    { class: "fr-hold__side" },
+                    decision.at !== null
+                      ? el("span", { class: ageClass(nowSec() - decision.at), "data-age": decision.at, text: fmtAge(nowSec() - decision.at) })
+                      : el("span", { class: "fr-age", text: "age unknown" }),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : null,
+      mate.children.length
+        ? el(
+            "div",
+            { class: "fr-section", style: { marginTop: "10px" } },
+            el("div", { class: "fr-section__head" }, el("h3", { text: "Tickets" }), el("span", { class: "fr-meta-mono", text: `${mate.children.length} from the summary cache` })),
+            el(
+              "div",
+              { class: "fr-mate__children" },
+              ...mate.children.map((child) =>
+                el(
+                  "a",
+                  { class: "fr-mate__child", href: `#/task/${child.name}` },
+                  el("span", { class: `fm-badge fm-badge--${STAGE_BADGE[child.stage] ?? "neutral"}`, text: child.stageLabel }),
+                  el("span", { text: child.displayName ?? child.name }),
+                ),
               ),
             ),
           )
         : null,
       mate.projects.length ? el("div", { class: "fr-ticket__badges" }, ...mate.projects.map((project) => el("span", { class: "fm-badge fm-badge--neutral", text: project }))) : null,
-      mate.task ? el("div", { style: { marginTop: "10px" } }, el("a", { class: "fr-backlink", href: `#/task/${mate.task.name}`, text: `ticket: ${mate.task.name} (${mate.task.stageLabel})` })) : null,
     );
+  };
   return el(
     "div",
     {},
@@ -1451,6 +1563,10 @@ function paletteResults(query) {
   for (const hold of snap.openHolds) {
     if (!q || `${hold.task} ${hold.key}`.toLowerCase().includes(q)) results.push({ type: "hold", id: hold.task, label: hold.task, hint: `hold · ${hold.key}` });
     if (results.filter((r) => r.type === "hold").length >= 5) break;
+  }
+  for (const mate of snap.fleet.secondmates) {
+    if (!q || `${mate.name} ${mate.host ?? ""}`.toLowerCase().includes(q)) results.push({ type: "view", id: "fleet", label: mate.name, hint: "secondmate · fleet" });
+    if (results.filter((r) => r.hint === "secondmate · fleet").length >= 5) break;
   }
   return results;
 }

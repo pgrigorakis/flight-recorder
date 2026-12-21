@@ -120,16 +120,33 @@ test("serves the app shell and static assets", async () => {
 test("snapshot folds fixture tasks into stages with holds and counts", async () => {
   const { status, body } = await getJson("/api/snapshot");
   assert.equal(status, 200);
-  assert.equal(body.tasks.length, 7);
+  assert.equal(body.tasks.length, 24);
   const stages = Object.fromEntries(body.tasks.map((t) => [t.name, t.stage]));
   assert.deepEqual(stages, {
     "driftwood-scan": "needs_you",
     "glider-fix": "done",
-    harrier: "blocked",
+    "glider-trim-sweep": "queued",
     "kite-alpha": "needs_you",
     "kite-beta": "working",
+    "kite-followup": "working",
+    "kite-preflight": "done",
+    "old-flight": "done",
+    "old-task": null,
+    "orphan-survey": null,
     "paper-jam": "queued",
+    "ghost-task": null,
     "windsock-main": "done",
+    "windsock-preflight": "done",
+    c1: "working",
+    c2: "blocked",
+    q1: "needs_you",
+    l1: "done",
+    l2: "done",
+    k1: "working",
+    k2: "blocked",
+    kq1: "queued",
+    kq2: "needs_you",
+    kl1: "done",
   });
 
   const alpha = taskBy(body, "kite-alpha");
@@ -171,11 +188,52 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.ok(driftwood.segments.some((s) => s.stage === "other"), "unknown state becomes an Other segment");
   assert.equal(driftwood.split.waiting, 9 * DAY);
 
-  const harrier = taskBy(body, "harrier");
-  assert.equal(harrier.host, "heron");
-  assert.equal(harrier.isSecondmate, true);
-  assert.equal(harrier.stage, "blocked");
-  assert.equal(harrier.split.total, 14 * DAY);
+  assert.ok(!body.tasks.some((t) => t.name === "harrier"), "a kind=secondmate record is not a ticket");
+
+  assert.deepEqual(glider.sources, ["status", "backlog"]);
+  assert.equal(glider.stage, "done", "the live status file wins over the backlog section");
+
+  const followup = taskBy(body, "kite-followup");
+  assert.deepEqual(followup.sources, ["backlog", "spend"]);
+  assert.equal(followup.counts.rounds, 1);
+  assert.equal(followup.startedAt, 1797552000);
+
+  const sweep = taskBy(body, "glider-trim-sweep");
+  assert.equal(sweep.stage, "queued");
+  assert.equal(sweep.holds.length, 1);
+  assert.equal(sweep.holds[0].key, "backlog:glider-trim-sweep");
+  assert.equal(sweep.holds[0].stage, "needs_you");
+  assert.equal(sweep.holds[0].at, 1796893200);
+
+  const orphan = taskBy(body, "orphan-survey");
+  assert.equal(orphan.stage, null);
+  assert.equal(orphan.stageLabel, "Unknown");
+  assert.equal(orphan.counts.rounds, 2);
+  assert.equal(orphan.counts.measuredRounds, 1);
+  assert.equal(orphan.counts.unmeasuredRounds, 1);
+  assert.equal(orphan.split.measured, false);
+
+  const c1 = taskBy(body, "c1");
+  assert.equal(c1.home, "homes/harrier");
+  assert.equal(c1.host, "heron");
+  assert.equal(c1.secondmate, "harrier");
+  assert.equal(c1.asOf, 1797661234);
+  assert.equal(c1.stale, true);
+  assert.equal(c1.holds.length, 1);
+  assert.equal(c1.holds[0].key, "h1");
+  assert.equal(c1.holds[0].at, null);
+
+  const k1 = taskBy(body, "k1");
+  assert.equal(k1.stale, false, "a cache younger than 24h is not stale");
+
+  const l1 = taskBy(body, "l1");
+  assert.equal(l1.stage, "done");
+  assert.ok(l1.prUrls.some((url) => url.endsWith("/pull/31")));
+  assert.deepEqual(l1.sourceInfo.completion, { verb: "merged", date: "2026-12-19" });
+
+  const oldFlight = taskBy(body, "old-flight");
+  assert.equal(oldFlight.endedAt, 1795384400);
+  assert.ok(oldFlight.endedAt < NOW - 7 * DAY, "older than the 7-day Done window");
 
   const jam = taskBy(body, "paper-jam");
   assert.equal(jam.stage, "queued");
@@ -185,13 +243,17 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
 
 test("snapshot lists open holds oldest first with ages", async () => {
   const { body } = await getJson("/api/snapshot");
-  assert.equal(body.openHolds.length, 3);
+  assert.equal(body.openHolds.length, 7);
   assert.deepEqual(
     body.openHolds.map((h) => [h.task, h.key, h.ageSeconds]),
     [
+      ["glider-trim-sweep", "backlog:glider-trim-sweep", 996800],
       ["driftwood-scan", "hold-dw", 9 * DAY],
-      ["harrier", "hold-harrier", 2 * DAY],
+      ["q1", "q1", 338000],
+      ["kq2", "kq2", 251600],
       ["kite-alpha", "hold-alpha", DAY],
+      ["c1", "h1", null],
+      ["k2", "kh1", null],
     ],
   );
 });
@@ -220,8 +282,8 @@ test("health reports every planted parse problem and nothing else", async () => 
   const warnings = body.errors.filter((e) => e.severity === "warning").map((e) => `${e.file}:${e.line}`);
   assert.deepEqual(warnings.sort(), ["data/secondmates.md:3", "state/driftwood-scan.status:4"]);
   const spendSource = body.sources.find((s) => s.name === "pipeline spend");
-  assert.equal(spendSource.rows, 4);
-  assert.equal(spendSource.unmeasured, 1);
+  assert.equal(spendSource.rows, 7);
+  assert.equal(spendSource.unmeasured, 2);
 });
 
 test("insights windows filter by recorded_at and never count unmeasured as zero", async () => {
@@ -246,25 +308,25 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   assert.equal(day1217.runs, 1);
 
   const w30 = body.insights.windows[30];
-  assert.equal(w30.totals.runs, 2);
-  assert.equal(w30.totals.tokensIn, 1_500_000);
+  assert.equal(w30.totals.runs, 3);
+  assert.equal(w30.totals.tokensIn, 2_000_000);
   assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["pi", "unknown"]);
 
   const w90 = body.insights.windows[90];
-  assert.equal(w90.totals.runs, 3);
-  assert.equal(w90.totals.tokensIn, 1_580_000);
+  assert.equal(w90.totals.runs, 5);
+  assert.equal(w90.totals.tokensIn, 2_180_000);
   assert.equal(w90.matrix.find((m) => m.purpose === "lint").invocations, 4);
 
   assert.equal(w90.cycle.tasks, 6);
-  assert.equal(w90.cycle.p50.total, 864_000);
+  assert.equal(w90.cycle.p50.total, 518_400);
   assert.equal(w90.cycle.p90.total, 1_728_000);
   assert.equal(w90.cycle.perTask.length, 6);
   assert.deepEqual(w90.loops, {
-    roundsTotal: 2,
-    tasksWithRepeatRounds: 1,
-    blocks: 2,
+    roundsTotal: 7,
+    tasksWithRepeatRounds: 2,
+    blocks: 1,
     cancels: 1,
-    unmeasuredRounds: 1,
+    unmeasuredRounds: 2,
   });
 });
 
@@ -292,22 +354,27 @@ test("fleet and registries come from home data only", async () => {
   assert.deepEqual(
     body.fleet.hosts.map((h) => [h.name, h.taskCount]),
     [
-      ["local", 6],
-      ["heron", 1],
-      ["otter", 0],
+      ["local", 14],
+      ["heron", 5],
+      ["otter", 5],
     ],
   );
   assert.equal(body.fleet.slots, null, "no slot-capacity source means no slot data");
   const harrier = body.fleet.secondmates.find((m) => m.name === "harrier");
   assert.equal(harrier.host, "heron");
   assert.equal(harrier.summary.state, "active_child_work");
-  assert.equal(harrier.summary.holdsCount, 1);
+  assert.equal(harrier.summary.holdsCount, 2);
   assert.equal(harrier.summary.activeChildren.length, 2);
-  assert.equal(harrier.task.name, "harrier");
-  assert.equal(harrier.task.stage, "blocked");
+  assert.equal(harrier.summary.stale, true);
+  assert.equal(harrier.record.state, "needs_you");
+  assert.equal(harrier.record.holds.length, 2);
+  assert.equal(harrier.extraHolds.length, 1);
+  assert.equal(harrier.children.length, 5);
   const kestrel = body.fleet.secondmates.find((m) => m.name === "kestrel");
-  assert.equal(kestrel.summary, null);
-  assert.equal(kestrel.task, null);
+  assert.equal(kestrel.summary.stale, false);
+  assert.equal(kestrel.record, null);
+  assert.equal(kestrel.extraDecisions.length, 1);
+  assert.equal(kestrel.children.length, 5);
   assert.equal(body.fleet.secondmates.find((m) => m.name === "robin").host, null);
 
   assert.deepEqual(body.projects.map((p) => p.name), ["paper-kites", "windsock", "glider"]);
@@ -315,11 +382,32 @@ test("fleet and registries come from home data only", async () => {
   assert.match(body.quota.reason, /no quota file source/);
 
   const sections = Object.fromEntries(body.backlog.sections.map((s) => [s.title, s.items.length]));
-  assert.deepEqual(sections, { "In flight": 1, Queued: 2, Done: 1 });
+  assert.deepEqual(sections, { "In flight": 2, Queued: 2, Done: 1 });
   const sweep = body.backlog.sections.find((s) => s.title === "Queued").items.find((i) => i.id === "glider-trim-sweep");
   assert.equal(sweep.holdKind, "captain");
   assert.equal(sweep.holdUntil, "2027-01-15");
   assert.equal(sweep.hold, "Zml4dHVyZQ==");
+  assert.equal(sweep.holdSetAt, "2026-12-10T09:00:00Z");
+});
+
+test("tickets merge across every source by home and task id", async () => {
+  const { body } = await getJson("/api/snapshot");
+  const names = new Set(body.tasks.map((t) => t.name));
+  assert.ok(!names.has("ghost-wake"), "an outcome row never creates a ticket");
+  assert.ok(!names.has("harrier"), "a secondmate record is never a ticket");
+  assert.ok(names.has("c1") && names.has("k1"), "summary cache children become tickets");
+  assert.ok(names.has("kite-followup"), "a backlog item with spend rows merges into one ticket");
+
+  const detail = await getJson("/api/task/orphan-survey");
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.entries.length, 0);
+  assert.equal(detail.body.spendRows.length, 2);
+  assert.deepEqual(detail.body.meta, {});
+
+  const harrier = body.fleet.secondmates.find((m) => m.name === "harrier");
+  assert.equal(harrier.record.holds.length, 2, "secondmate status holds stay with the secondmate");
+  const kestrel = body.fleet.secondmates.find((m) => m.name === "kestrel");
+  assert.equal(kestrel.extraDecisions[0].question, "Approve the spring survey budget?");
 });
 
 test("api rejects unknown routes, bad methods, and traversal", async () => {
