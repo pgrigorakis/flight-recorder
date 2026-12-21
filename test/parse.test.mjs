@@ -1,0 +1,274 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  parseStatusFile,
+  parseMetaFile,
+  parseJsonlFile,
+  parseProjectsMd,
+  parseSecondmatesMd,
+  parseBacklogMd,
+  parseSummaryCache,
+  validateOutcomeRow,
+  validateSpendRow,
+  normalizeState,
+  isKnownState,
+} from "../lib/parse.mjs";
+
+test("status line: bracketed key, corr and at", () => {
+  const { entries, errors } = parseStatusFile(
+    "needs-decision [key=hold-1] [corr=abc123] [at=1797351423]: waiting on the captain\n",
+    "state/t.status",
+  );
+  assert.deepEqual(errors, []);
+  assert.equal(entries.length, 1);
+  const e = entries[0];
+  assert.equal(e.state, "needs-decision");
+  assert.equal(e.key, "hold-1");
+  assert.equal(e.corr, "abc123");
+  assert.equal(e.at, 1797351423);
+  assert.equal(e.text, "waiting on the captain");
+  assert.equal(e.unknown, false);
+  assert.equal(e.lineNo, 1);
+});
+
+test("status line: bare corr attribute before the colon", () => {
+  const { entries, errors } = parseStatusFile("working [key=pc-1] [at=1797245634] corr=d314927f: merge freeze back on\n", "f");
+  assert.deepEqual(errors, []);
+  assert.equal(entries[0].key, "pc-1");
+  assert.equal(entries[0].corr, "d314927f");
+  assert.equal(entries[0].at, 1797245634);
+  assert.equal(entries[0].text, "merge freeze back on");
+});
+
+test("status line: no attributes, colon immediately after state", () => {
+  const { entries, errors } = parseStatusFile("done: closed the watch\n", "f");
+  assert.deepEqual(errors, []);
+  assert.equal(entries[0].state, "done");
+  assert.equal(entries[0].at, null);
+  assert.equal(entries[0].text, "closed the watch");
+});
+
+test("status line: corr inside the text stays in the text", () => {
+  const { entries } = parseStatusFile("done [at=5]: corr=abc closed the loop\n", "f");
+  assert.equal(entries[0].corr, null);
+  assert.equal(entries[0].text, "corr=abc closed the loop");
+});
+
+test("status line: colon inside text does not cut the header", () => {
+  const { entries } = parseStatusFile("working [at=9]: first finding: run 42 is not a test failure\n", "f");
+  assert.equal(entries[0].text, "first finding: run 42 is not a test failure");
+});
+
+test("status line: unknown state is flagged", () => {
+  const { entries } = parseStatusFile("weird-state [at=1]: x\n", "f");
+  assert.equal(entries[0].unknown, true);
+  assert.equal(isKnownState("weird-state"), false);
+  assert.equal(normalizeState("progress"), "working");
+  assert.equal(isKnownState("progress"), true);
+});
+
+test("status line: malformed lines are reported, good lines survive", () => {
+  const text = [
+    "",
+    "working [at=1]: fine",
+    "this line has no state separator",
+    "working [key=x: missing bracket close",
+    "working key=x no colon at all",
+    "working [at=abc]: bad epoch",
+    "paused [at=2]: paused fine",
+  ].join("\n");
+  const { entries, errors } = parseStatusFile(text, "state/t.status");
+  assert.equal(entries.length, 3);
+  assert.deepEqual(entries.map((e) => e.state), ["working", "working", "paused"]);
+  assert.equal(entries[1].at, null);
+  assert.equal(errors.length, 4);
+  assert.deepEqual(errors.map((e) => e.line), [3, 4, 5, 6]);
+  assert.ok(errors[0].raw.startsWith("this line"));
+});
+
+test("status line: carriage returns are tolerated", () => {
+  const { entries, errors } = parseStatusFile("done [at=3]: ok\r\n", "f");
+  assert.deepEqual(errors, []);
+  assert.equal(entries[0].text, "ok");
+});
+
+test("meta file: parses key=value with odd values", () => {
+  const text = ["harness=pi", "model=splash/x:y-1", "effort=max", "tasktmp=", "projects=a, b", "blank line without equals"].join("\n");
+  const { meta, errors } = parseMetaFile(text, "state/t.meta");
+  assert.equal(meta.harness, "pi");
+  assert.equal(meta.model, "splash/x:y-1");
+  assert.equal(meta.tasktmp, "");
+  assert.equal(meta.projects, "a, b");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].line, 6);
+});
+
+test("meta file: duplicate keys warn and last value wins", () => {
+  const { meta, errors } = parseMetaFile("harness=pi\nharness=codex\n", "f");
+  assert.equal(meta.harness, "codex");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].severity, "warning");
+});
+
+test("jsonl: valid rows, malformed and truncated rows are reported", () => {
+  const text = [
+    '{"task":"a","epoch":1,"verdict":"routine","summary":"s"}',
+    '{"task":"b","epoch":',
+    'not json at all',
+    '[1,2,3]',
+    '{"task":"c","epoch":3,"verdict":"captain","summary":"s"}',
+  ].join("\n");
+  const { rows, errors } = parseJsonlFile(text, "state/x.jsonl", validateOutcomeRow);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]._line, 1);
+  assert.equal(rows[1]._line, 5);
+  assert.equal(errors.length, 3);
+  assert.deepEqual(errors.map((e) => e.line), [2, 3, 4]);
+  assert.match(errors[0].message, /truncated/);
+});
+
+test("outcome row validation rejects missing fields", () => {
+  assert.equal(validateOutcomeRow({ task: "a", epoch: 1, verdict: "routine", summary: "s" }), null);
+  assert.match(validateOutcomeRow({ epoch: 1, verdict: "routine", summary: "s" }), /task/);
+  assert.match(validateOutcomeRow({ task: "a", epoch: "x", verdict: "routine", summary: "s" }), /epoch/);
+  assert.match(validateOutcomeRow({ task: "a", epoch: 1, summary: "s" }), /verdict/);
+});
+
+test("spend row validation accepts unavailable rows with null total", () => {
+  assert.equal(validateSpendRow({ task: "a", source: "unavailable", total: null, runs: [], purposes: [] }), null);
+  assert.equal(validateSpendRow({ task: "a", source: "no-mistakes-state", total: { duration_ms: 5 } }), null);
+  assert.match(validateSpendRow({ source: "x", total: null }), /task/);
+  assert.match(validateSpendRow({ task: "a", total: null }), /source/);
+  assert.match(validateSpendRow({ task: "a", source: "s" }), /total/);
+  assert.match(validateSpendRow({ task: "a", source: "s", total: 7 }), /malformed total/);
+});
+
+test("projects.md: parses items with tags, description and added date", () => {
+  const text = [
+    "# Projects",
+    "",
+    "- kites [no-mistakes +yolo pr=manual] - Paper kite flight logs. (added 2026-09-22)",
+    "- gliders [local-only] - Silent glider sim. (added 2026-10-14)",
+    "- some note line",
+  ].join("\n");
+  const { projects, errors } = parseProjectsMd(text, "data/projects.md");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].line, 5);
+  assert.equal(projects.length, 2);
+  assert.equal(projects[0].name, "kites");
+  assert.deepEqual(projects[0].tags, ["no-mistakes", "+yolo", "pr=manual"]);
+  assert.equal(projects[0].description, "Paper kite flight logs.");
+  assert.equal(projects[0].added, "2026-09-22");
+});
+
+test("projects.md: malformed list item is reported", () => {
+  const { errors } = parseProjectsMd("- broken item without tags\n", "f");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].severity, "error");
+});
+
+test("secondmates.md: parses the trailing field group", () => {
+  const text =
+    "- harrier - Own all kites work routed by the main firstmate: tickets and CI. (host: heron; root: homes/heron/root; home: homes/heron; scope: kites product work: tickets, fixes and its CI; projects: kites, gliders; added 2026-12-13)\n";
+  const { secondmates, errors } = parseSecondmatesMd(text, "data/secondmates.md");
+  assert.deepEqual(errors, []);
+  assert.equal(secondmates.length, 1);
+  const s = secondmates[0];
+  assert.equal(s.name, "harrier");
+  assert.equal(s.host, "heron");
+  assert.equal(s.root, "homes/heron/root");
+  assert.equal(s.home, "homes/heron");
+  assert.equal(s.scope, "kites product work: tickets, fixes and its CI");
+  assert.deepEqual(s.projects, ["kites", "gliders"]);
+  assert.equal(s.added, "2026-12-13");
+  assert.equal(s.description, "Own all kites work routed by the main firstmate: tickets and CI.");
+});
+
+test("secondmates.md: record without a field group warns but still lists", () => {
+  const { secondmates, errors } = parseSecondmatesMd("- kestrel - No fields here\n", "f");
+  assert.equal(secondmates.length, 1);
+  assert.equal(secondmates[0].host, null);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].severity, "warning");
+});
+
+test("secondmates.md: field group in the wrong order warns", () => {
+  const text = "- merlin - desc (host: otter; home: homes/merlin; root: r; scope: s; projects: p; added 2026-12-01)\n";
+  const { errors } = parseSecondmatesMd(text, "f");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /order/);
+});
+
+test("backlog.md: sections, items, inline fields and detail lines", () => {
+  const text = [
+    "# Backlog",
+    "## In flight",
+    "- [ ] kite-one - First kite build (repo: kites) (kind: ship) (since 2026-12-21)",
+    "  Captain picked the paper plan.",
+    "## Queued",
+    "- [x] kite-zero - Done already (kind: scout) (since 2026-11-01) (hold: abc) (hold-kind: captain) (hold-until: 2027-01-01)",
+    "stray line under queued",
+  ].join("\n");
+  const { sections, errors } = parseBacklogMd(text, "data/backlog.md");
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].title, "In flight");
+  const item = sections[0].items[0];
+  assert.equal(item.done, false);
+  assert.equal(item.id, "kite-one");
+  assert.equal(item.description, "First kite build");
+  assert.equal(item.repo, "kites");
+  assert.equal(item.kind, "ship");
+  assert.equal(item.since, "2026-12-21");
+  assert.deepEqual(item.detail, ["Captain picked the paper plan."]);
+  const queued = sections[1].items[0];
+  assert.equal(queued.done, true);
+  assert.equal(queued.holdKind, "captain");
+  assert.equal(queued.hold, "abc");
+  assert.equal(queued.holdUntil, "2027-01-01");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /stray line|not a heading/);
+});
+
+test("backlog.md: item before any section is reported", () => {
+  const { errors } = parseBacklogMd("- [ ] orphan - item without section\n", "f");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /section/);
+});
+
+test("summary cache: parses the known schema", () => {
+  const obj = {
+    schema: "fm-secondmate-home-summary.v1",
+    home: "homes/harrier",
+    state: "active_child_work",
+    generated: "2026-12-19T06:20:34Z",
+    generated_epoch: 1797661234,
+    valid: true,
+    reason: null,
+    active_children: [{ id: "c1", kind: "ship", state: "working", repo: "kites", name: "#1 Build", doing: "harness busy" }],
+    holds: [{ id: "h1", title: "#2 Proof", blocked_by_ids: ["c1"] }],
+    decisions_open: [],
+    queued: [1],
+    landed: [],
+  };
+  const { summary, errors } = parseSummaryCache(JSON.stringify(obj), "state/secondmate-summary-cache/x.json");
+  assert.deepEqual(errors, []);
+  assert.equal(summary.home, "homes/harrier");
+  assert.equal(summary.state, "active_child_work");
+  assert.equal(summary.activeChildren.length, 1);
+  assert.equal(summary.activeChildren[0].name, "#1 Build");
+  assert.equal(summary.holds[0].title, "#2 Proof");
+  assert.deepEqual(summary.holds[0].blockedBy, ["c1"]);
+  assert.equal(summary.queuedCount, 1);
+});
+
+test("summary cache: wrong schema warns, bad JSON errors", () => {
+  const wrong = parseSummaryCache(JSON.stringify({ schema: "other", home: "x" }), "f");
+  assert.equal(wrong.summary, null);
+  assert.equal(wrong.errors[0].severity, "warning");
+  const bad = parseSummaryCache("{truncated", "f");
+  assert.equal(bad.summary, null);
+  assert.equal(bad.errors[0].severity, "error");
+  const arr = parseSummaryCache("[]", "f");
+  assert.equal(arr.summary, null);
+  assert.equal(arr.errors[0].severity, "error");
+});
