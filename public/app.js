@@ -67,7 +67,12 @@ function el(tag, attrs = {}, ...children) {
     if (value === null || value === undefined || value === false) continue;
     if (key === "class") node.className = value;
     else if (key === "text") node.textContent = value;
-    else if (key === "style" && typeof value === "object") Object.assign(node.style, value);
+    else if (key === "style" && typeof value === "object") {
+      for (const [prop, val] of Object.entries(value)) {
+        if (prop.startsWith("--")) node.style.setProperty(prop, val);
+        else node.style[prop] = val;
+      }
+    }
     else if (key.startsWith("on") && typeof value === "function") node.addEventListener(key.slice(2).toLowerCase(), value);
     else node.setAttribute(key, value === true ? "" : value);
   }
@@ -248,7 +253,7 @@ function ticketCard(task, query) {
       el("span", { class: "fr-ticket__title", text: task.name }),
       task.stageSince ? ageSpan(task.stageSince) : null,
     ),
-    el("div", { class: "fr-ticket__sub", text: [task.projectName, task.host, task.harness, task.model].filter(Boolean).join(" · ") || "no meta yet" }),
+    el("div", { class: "fr-ticket__sub", text: task.model ?? "no meta yet" }),
     el("div", { class: "fr-ticket__badges" }, ...badges),
     task.lastEvent ? el("div", { class: "fr-ticket__excerpt", text: task.lastEvent.text }) : null,
   );
@@ -303,9 +308,12 @@ function switchMode(mode) {
 function boardView() {
   const query = state.route.query;
   const tasks = filterTasks(state.snap.tasks, query);
-  const columns = STAGE_ORDER.map((stage) => {
-    const stageTasks = tasks.filter((task) => task.stage === stage);
-    return el(
+  const byStage = STAGE_ORDER.map((stage) => [stage, tasks.filter((task) => task.stage === stage)]);
+  const template = byStage
+    .map(([, stageTasks]) => (stageTasks.length > 0 ? "minmax(208px, 1fr)" : "minmax(128px, 0.5fr)"))
+    .join(" ");
+  const columns = byStage.map(([stage, stageTasks]) =>
+    el(
       "div",
       { class: `fr-col${stageTasks.length === 0 ? " fr-col--empty" : ""}` },
       el(
@@ -315,14 +323,19 @@ function boardView() {
         el("span", { class: "fr-col__count", text: String(stageTasks.length) }),
       ),
       el("div", { class: "fr-col__cards" }, ...stageTasks.map((task) => ticketCard(task, query))),
-    );
-  });
+    ),
+  );
   return el(
     "div",
     {},
     viewHead("Fleet board", "Board", "Every ticket by stage. Click a ticket for its lifetime drawer."),
     filterToolbar(`${tasks.length} of ${state.snap.tasks.length} tickets`),
-    el("div", { class: "fr-board" }, ...columns),
+    el(
+      "div",
+      { class: "fr-board-wrap" },
+      el("div", { class: "fr-board", style: { "--fr-board-cols": template } }, ...columns),
+      el("p", { class: "fr-board__hint", text: "Scroll sideways for more stages →" }),
+    ),
   );
 }
 
@@ -907,7 +920,7 @@ function drawerBody(detail) {
         { class: "fr-kv" },
         ...Object.entries(meta)
           .slice(0, 14)
-          .map(([key, value]) => el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })),
+          .flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })]),
       ),
     ),
     task.prUrls.length ? el("div", { class: "fr-prlist" }, ...task.prUrls.slice(0, 4).map((url) => el("a", { href: url, target: "_blank", rel: "noreferrer", text: url }))) : null,
@@ -928,6 +941,7 @@ function stackedDayChart(perDay, series, valueFmt) {
   const plotW = W - padL - 12;
   const slot = plotW / n;
   const barW = Math.max(2, slot * 0.68);
+  const labelEvery = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(plotW / 56))));
   const root = svgEl("svg", { class: "fr-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Daily chart" });
   for (let i = 0; i <= 3; i += 1) {
     const y = padT + (plotH * i) / 3;
@@ -947,11 +961,11 @@ function stackedDayChart(perDay, series, valueFmt) {
       rect.append(svgEl("title", { text: `${day.day} · ${s.label}: ${valueFmt(value)}` }));
       root.append(rect);
     }
-    if (n <= 31 || i % Math.ceil(n / 12) === 0) {
+    if (i % labelEvery === 0) {
       root.append(svgEl("text", { x: x + barW / 2, y: H - 8, "font-size": "9", fill: "#6f5e46", "text-anchor": "middle", text: fmtDay(Date.parse(`${day.day}T00:00:00Z`) / 1000) }));
     }
   });
-  return root;
+  return el("div", { class: "fr-chartwrap" }, root);
 }
 
 function legend(items) {
@@ -1114,22 +1128,26 @@ function insightsView() {
             "div",
             { class: "fr-panel" },
             el(
-              "table",
-              { class: "fr-matrix" },
-              el("thead", {}, el("tr", {}, ...["Purpose", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit"].map((label) => el("th", { text: label })))),
+              "div",
+              { class: "fr-matrixwrap" },
               el(
-                "tbody",
-                {},
-                ...win.matrix.map((row) =>
-                  el(
-                    "tr",
-                    {},
-                    el("td", { text: row.purpose }),
-                    el("td", { text: String(row.invocations) }),
-                    el("td", { text: fmtAge(row.durationMs / 1000) }),
-                    el("td", { text: fmtTokens(row.tokensIn) }),
-                    el("td", { text: fmtTokens(row.tokensOut) }),
-                    el("td", { text: row.cacheHitPct === null ? "—" : `${row.cacheHitPct}%` }),
+                "table",
+                { class: "fr-matrix" },
+                el("thead", {}, el("tr", {}, ...["Purpose", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit"].map((label) => el("th", { text: label })))),
+                el(
+                  "tbody",
+                  {},
+                  ...win.matrix.map((row) =>
+                    el(
+                      "tr",
+                      {},
+                      el("td", { text: row.purpose }),
+                      el("td", { text: String(row.invocations) }),
+                      el("td", { text: fmtAge(row.durationMs / 1000) }),
+                      el("td", { text: fmtTokens(row.tokensIn) }),
+                      el("td", { text: fmtTokens(row.tokensOut) }),
+                      el("td", { text: row.cacheHitPct === null ? "—" : `${row.cacheHitPct}%` }),
+                    ),
                   ),
                 ),
               ),
@@ -1365,6 +1383,13 @@ function notFoundView() {
   );
 }
 
+function updateBoardScrollAffordance() {
+  const wrap = document.querySelector(".fr-board-wrap");
+  if (!wrap) return;
+  const board = wrap.querySelector(".fr-board");
+  wrap.classList.toggle("is-scrollable", board.scrollWidth > board.clientWidth + 1);
+}
+
 function render() {
   if (!state.snap) return;
   state.route = parseHash();
@@ -1373,6 +1398,7 @@ function render() {
   }
   document.getElementById("home-label").textContent = state.snap.home.label;
   const view = document.getElementById("view");
+  view.classList.toggle("fr-main--board", state.route.view === "board");
   switch (state.route.view) {
     case "inbox":
       view.replaceChildren(inboxView());
@@ -1396,6 +1422,10 @@ function render() {
       view.replaceChildren(healthView());
       break;
     case "task":
+      if (!state.route.params.name) {
+        view.replaceChildren(notFoundView());
+        break;
+      }
       renderTaskView(state.route.params.name);
       break;
     default:
@@ -1403,6 +1433,7 @@ function render() {
   }
   renderDrawer();
   updateAges();
+  updateBoardScrollAffordance();
 }
 
 function paletteResults(query) {
@@ -1563,6 +1594,7 @@ function globalKeys(event) {
 }
 
 window.addEventListener("hashchange", render);
+window.addEventListener("resize", updateBoardScrollAffordance);
 window.addEventListener("keydown", globalKeys);
 document.getElementById("palette-btn").addEventListener("click", openPalette);
 
