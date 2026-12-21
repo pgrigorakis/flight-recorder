@@ -1,13 +1,28 @@
 #!/usr/bin/env node
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, extname, relative } from "node:path";
+import { join, extname, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SOURCE_EXT = new Set([".mjs", ".js"]);
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
-const REGEX_PRECEDERS = new Set(["(,=:[!&|?{};+-*~^<>", "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "case", "do", "else", "yield", "await"]);
+const REGEX_PRECEDERS = new Set([
+  ..."(,=:[!&|?{};+-*~^<>",
+  "return",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "delete",
+  "void",
+  "case",
+  "do",
+  "else",
+  "yield",
+  "await",
+]);
 
 const findings = [];
 
@@ -197,11 +212,19 @@ function check(file) {
   }
 }
 
-walk(ROOT);
+export { scanComments };
 
-if (findings.length > 0) {
-  for (const f of findings) console.error(`${f.file}: [${f.rule}] ${f.detail}`);
-  console.error(`lint: ${findings.length} finding(s)`);
-  process.exit(1);
+function run() {
+  walk(ROOT);
+
+  if (findings.length > 0) {
+    for (const f of findings) console.error(`${f.file}: [${f.rule}] ${f.detail}`);
+    console.error(`lint: ${findings.length} finding(s)`);
+    process.exit(1);
+  }
+  console.log("lint: clean");
 }
-console.log("lint: clean");
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  run();
+}
