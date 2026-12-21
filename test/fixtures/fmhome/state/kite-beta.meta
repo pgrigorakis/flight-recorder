@@ -1,0 +1,7 @@
+harness=codex
+model=cirrus-pro
+effort=high
+kind=ship
+mode=no-mistakes
+branch=fm/kite-beta
+project=proj/paper-kites

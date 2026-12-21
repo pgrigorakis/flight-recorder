@@ -1,0 +1,5 @@
+working [at=1797458000]: implementing the glider trim fix
+needs-decision [key=hold-glider] [at=1797544400]: captain hold glider-baselines: approve the screenshot baselines changed by the trim fix
+resolved [key=hold-glider] [at=1797630800]: captain approved the baselines
+done [key=child-pr-glider-fix] [at=1797717200]: PR ready: https://github.com/example-org/glider/pull/7 (UI test extended)
+done [key=merged-glider-fix] [at=1797803600]: merged glider-fix https://github.com/example-org/glider/pull/7 checks green

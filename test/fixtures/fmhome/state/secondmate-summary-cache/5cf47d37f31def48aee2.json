@@ -1,0 +1,19 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "home": "homes/harrier",
+  "state": "active_child_work",
+  "generated": "2026-12-19T06:20:34Z",
+  "generated_epoch": 1797661234,
+  "valid": true,
+  "reason": null,
+  "active_children": [
+    {"id": "c1", "kind": "ship", "state": "working", "repo": "paper-kites", "name": "#12 Frame study", "doing": "harness busy"},
+    {"id": "c2", "kind": "scout", "state": "blocked", "repo": "paper-kites", "name": "#13 Material scan", "doing": "waiting on hold"}
+  ],
+  "holds": [
+    {"id": "h1", "title": "#13 Material scan", "blocked_by_ids": ["c1"]}
+  ],
+  "decisions_open": [],
+  "queued": ["q1"],
+  "landed": ["l1", "l2"]
+}

@@ -1,0 +1,4 @@
+working [at=1796853200]: windsock survey started on the ridge
+failed [at=1797112400]: build failed: the device test step errored on the survey rig
+working [at=1797285200]: retrying the survey with the rig fixed
+done [at=1797717200]: done: survey merged, see https://github.com/example-org/windsock/pull/3

@@ -1,0 +1,11 @@
+harness=claude
+model=nimbus-x1
+effort=default
+kind=secondmate
+mode=secondmate
+window=remote:harrier
+endpoint_task_id=harrier
+home=homes/harrier
+remote_host=heron
+projects=paper-kites
+project=proj/paper-kites

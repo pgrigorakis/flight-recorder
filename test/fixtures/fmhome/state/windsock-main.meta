@@ -1,0 +1,7 @@
+harness=claude
+model=nimbus-x1
+effort=medium
+kind=ship
+mode=no-mistakes
+branch=fm/windsock-main
+project=proj/windsock

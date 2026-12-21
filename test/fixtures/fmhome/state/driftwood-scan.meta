@@ -1,0 +1,7 @@
+harness=pi
+model=ember-mini
+effort=low
+kind=scout
+mode=direct
+branch=fm/driftwood-scan
+project=proj/windsock

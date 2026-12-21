@@ -1,0 +1,1572 @@
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const VIEWS = [
+  { id: "inbox", label: "Inbox" },
+  { id: "board", label: "Board" },
+  { id: "list", label: "List" },
+  { id: "insights", label: "Insights" },
+  { id: "fleet", label: "Fleet" },
+  { id: "activity", label: "Activity" },
+  { id: "health", label: "Health" },
+];
+
+const STAGE_ORDER = ["queued", "working", "verifying", "pr_ci", "needs_you", "blocked", "paused", "done", "failed", "other"];
+const STAGE_LABEL = {
+  queued: "Queued",
+  working: "Working",
+  verifying: "Verifying",
+  pr_ci: "PR/CI",
+  needs_you: "Needs you",
+  blocked: "Blocked",
+  paused: "Paused",
+  done: "Done/Merged",
+  failed: "Failed",
+  other: "Other",
+};
+const STAGE_COLOR = {
+  queued: "#e7d6ae",
+  working: "#2f6b4f",
+  verifying: "#f0d38c",
+  pr_ci: "#3c7ea6",
+  needs_you: "#e0a52e",
+  blocked: "#c0452a",
+  paused: "#6c7796",
+  done: "#234e3a",
+  failed: "#8f2f17",
+  other: "#9c8a6c",
+};
+const STAGE_BADGE = {
+  queued: "neutral",
+  working: "online",
+  verifying: "neutral",
+  pr_ci: "info",
+  needs_you: "warn",
+  blocked: "danger",
+  paused: "info",
+  done: "online",
+  failed: "danger",
+  other: "neutral",
+};
+const LIGHT_STAGE_TEXT = new Set(["queued", "verifying", "needs_you", "other"]);
+
+const state = {
+  snap: null,
+  route: { view: "inbox", params: {}, query: {} },
+  detailCache: new Map(),
+  palette: { open: false, query: "", cursor: 0 },
+  activityFilter: { task: "", verdict: "all" },
+};
+
+function nowSec() {
+  return state.snap?.generatedAt ?? Math.floor(Date.now() / 1000);
+}
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key === "style" && typeof value === "object") Object.assign(node.style, value);
+    else if (key.startsWith("on") && typeof value === "function") node.addEventListener(key.slice(2).toLowerCase(), value);
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  appendChildren(node, children);
+  return node;
+}
+
+function svgEl(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === null || value === undefined) continue;
+    if (key === "text") node.textContent = value;
+    else node.setAttribute(key, value);
+  }
+  appendChildren(node, children);
+  return node;
+}
+
+function appendChildren(node, children) {
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child.nodeType ? child : document.createTextNode(String(child)));
+  }
+}
+
+function fmtAge(seconds) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ${m % 60}m`;
+  const d = Math.floor(h / 24);
+  if (d < 21) return `${d}d ${h % 24}h`;
+  return `${Math.floor(d / 7)}w`;
+}
+
+function fmtTokens(n) {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(n);
+}
+
+function fmtPct(part, whole) {
+  if (!whole || whole <= 0 || part === null || part === undefined) return "—";
+  return `${Math.round((part / whole) * 1000) / 10}%`;
+}
+
+function fmtEpoch(epoch) {
+  if (!epoch) return "—";
+  return new Date(epoch * 1000).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function fmtDay(epoch) {
+  return new Date(epoch * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function fmtTick(epoch, step) {
+  if (step < 86400) {
+    return new Date(epoch * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" });
+  }
+  return fmtDay(epoch);
+}
+
+function stageBadge(stage) {
+  return el(
+    "span",
+    { class: `fm-badge fm-badge--${STAGE_BADGE[stage] ?? "neutral"}`, text: STAGE_LABEL[stage] ?? stage },
+  );
+}
+
+function ageSpan(epoch, className = "fr-age") {
+  if (!epoch) return el("span", { class: className, text: "—" });
+  return el("span", { class: className, "data-age": epoch, text: fmtAge(nowSec() - epoch) });
+}
+
+function ageClass(seconds) {
+  if (seconds > 72 * 3600) return "fr-age fr-age--danger";
+  if (seconds > 24 * 3600) return "fr-age fr-age--warn";
+  return "fr-age";
+}
+
+function updateAges() {
+  const now = nowSec();
+  for (const node of document.querySelectorAll("[data-age]")) {
+    const epoch = Number(node.dataset.age);
+    if (Number.isFinite(epoch) && epoch > 0) node.textContent = fmtAge(now - epoch);
+  }
+}
+
+function parseHash() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const qIndex = raw.indexOf("?");
+  const path = qIndex === -1 ? raw : raw.slice(0, qIndex);
+  const query = Object.fromEntries(new URLSearchParams(qIndex === -1 ? "" : raw.slice(qIndex + 1)));
+  const parts = path.split("/").filter(Boolean);
+  if (parts[0] === "task" && parts[1]) return { view: "task", params: { name: parts[1] }, query };
+  return { view: parts[0] || "inbox", params: {}, query };
+}
+
+function setQuery(patch, view = state.route.view) {
+  const query = { ...state.route.query, ...patch };
+  for (const key of Object.keys(query)) {
+    if (!query[key]) delete query[key];
+  }
+  const qs = new URLSearchParams(query).toString();
+  const next = `#/${view}${qs ? `?${qs}` : ""}`;
+  if (location.hash === next) render();
+  else location.hash = next;
+}
+
+function filterTasks(tasks, query) {
+  return tasks.filter((task) => {
+    if (query.project && task.projectName !== query.project) return false;
+    if (query.host && task.host !== query.host) return false;
+    if (query.harness && (task.harness ?? "unknown") !== query.harness) return false;
+    if (query.state && task.stage !== query.state) return false;
+    return true;
+  });
+}
+
+function viewHead(eyebrow, title, subtitle) {
+  return el(
+    "div",
+    { class: "fr-viewhead" },
+    el("span", { class: "fm-sign fm-sign--eyebrow", text: eyebrow }),
+    el("h1", { text: title }),
+    subtitle ? el("p", { text: subtitle }) : null,
+  );
+}
+
+function statCard(num, label, modifier = "") {
+  return el("div", { class: `fr-stat ${modifier}`.trim() }, el("div", { class: "fr-stat__num", text: num }), el("div", { class: "fr-stat__label", text: label }));
+}
+
+function emptyState(title, body) {
+  return el("div", { class: "fr-empty" }, el("strong", { text: title }), body ? el("span", { text: body }) : null);
+}
+
+function flagBadges(flags) {
+  const out = [];
+  if (flags?.baselines) out.push(el("span", { class: "fr-flag fr-flag--on", text: `baselines ×${flags.baselines}` }));
+  if (flags?.ci) out.push(el("span", { class: "fr-flag fr-flag--on", text: `CI ×${flags.ci}` }));
+  if (flags?.tests) out.push(el("span", { class: "fr-flag fr-flag--on", text: `tests ×${flags.tests}` }));
+  return out;
+}
+
+function ticketCard(task, query) {
+  const selected = query.task === task.name;
+  const badges = [];
+  if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
+  if (task.host !== "local") badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.host }));
+  if (task.harness) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.harness }));
+  if (task.holds.length > 0) {
+    badges.push(el("span", { class: "fm-badge fm-badge--warn", text: `${task.holds.length} open hold${task.holds.length > 1 ? "s" : ""}` }));
+  }
+  if (task.counts.rounds > 0) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: `${task.counts.rounds} runs` }));
+  badges.push(...flagBadges(task.flags));
+  return el(
+    "button",
+    {
+      class: `fr-ticket${selected ? " is-selected" : ""}`,
+      type: "button",
+      onclick: () => setQuery({ task: selected ? null : task.name }),
+      "aria-pressed": selected ? "true" : "false",
+    },
+    el(
+      "div",
+      { class: "fr-ticket__top" },
+      el("span", { class: "fr-ticket__title", text: task.name }),
+      task.stageSince ? ageSpan(task.stageSince) : null,
+    ),
+    el("div", { class: "fr-ticket__sub", text: [task.projectName, task.host, task.harness, task.model].filter(Boolean).join(" · ") || "no meta yet" }),
+    el("div", { class: "fr-ticket__badges" }, ...badges),
+    task.lastEvent ? el("div", { class: "fr-ticket__excerpt", text: task.lastEvent.text }) : null,
+  );
+}
+
+function filterToolbar(countLabel) {
+  const snap = state.snap;
+  const query = state.route.query;
+  const unique = (values) => [...new Set(values.filter(Boolean))].sort();
+  const projects = unique(snap.projects.map((p) => p.name).concat(snap.tasks.map((t) => t.projectName)));
+  const hosts = unique(snap.tasks.map((t) => t.host));
+  const harnesses = unique(snap.tasks.map((t) => t.harness));
+  const select = (name, label, options) =>
+    el(
+      "select",
+      { class: "fr-select", "aria-label": label, onchange: (event) => setQuery({ [name]: event.target.value || null }) },
+      el("option", { value: "", text: label }),
+      ...options.map((option) => el("option", { value: option, text: option, selected: query[name] === option ? "selected" : null })),
+    );
+  const active = Object.keys(query).some((key) => key !== "task");
+  return el(
+    "div",
+    { class: "fr-toolbar" },
+    el(
+      "div",
+      { class: "fr-seg", role: "group", "aria-label": "View mode" },
+      el("button", { type: "button", class: state.route.view === "board" ? "is-on" : null, text: "Board", onclick: () => switchMode("board") }),
+      el("button", { type: "button", class: state.route.view === "list" ? "is-on" : null, text: "List", onclick: () => switchMode("list") }),
+    ),
+    select("project", "All projects", projects),
+    select("host", "All hosts", hosts),
+    select("harness", "All harnesses", harnesses),
+    select(
+      "state",
+      "All stages",
+      STAGE_ORDER.filter((stage) => snap.tasks.some((task) => task.stage === stage)),
+    ),
+    active ? el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost", type: "button", text: "Clear filters", onclick: () => setQuery({ project: null, host: null, harness: null, state: null }) }) : null,
+    el("div", { class: "fr-toolbar__spacer" }),
+    el("span", { class: "fr-meta-mono", text: countLabel }),
+  );
+}
+
+function switchMode(mode) {
+  localStorage.setItem("fr-view", mode);
+  const query = { ...state.route.query };
+  delete query.task;
+  const qs = new URLSearchParams(query).toString();
+  location.hash = `#/${mode}${qs ? `?${qs}` : ""}`;
+}
+
+function boardView() {
+  const query = state.route.query;
+  const tasks = filterTasks(state.snap.tasks, query);
+  const columns = STAGE_ORDER.map((stage) => {
+    const stageTasks = tasks.filter((task) => task.stage === stage);
+    return el(
+      "div",
+      { class: `fr-col${stageTasks.length === 0 ? " fr-col--empty" : ""}` },
+      el(
+        "div",
+        { class: "fr-col__head" },
+        stageBadge(stage),
+        el("span", { class: "fr-col__count", text: String(stageTasks.length) }),
+      ),
+      el("div", { class: "fr-col__cards" }, ...stageTasks.map((task) => ticketCard(task, query))),
+    );
+  });
+  return el(
+    "div",
+    {},
+    viewHead("Fleet board", "Board", "Every ticket by stage. Click a ticket for its lifetime drawer."),
+    filterToolbar(`${tasks.length} of ${state.snap.tasks.length} tickets`),
+    el("div", { class: "fr-board" }, ...columns),
+  );
+}
+
+function listView() {
+  const query = state.route.query;
+  const tasks = filterTasks(state.snap.tasks, query);
+  const row = (task) =>
+    el(
+      "tr",
+      { onclick: () => setQuery({ task: task.name }) },
+      el("td", { "data-label": "Task" }, el("strong", { class: "mono", text: task.name })),
+      el("td", { "data-label": "Stage" }, stageBadge(task.stage)),
+      el("td", { "data-label": "Stage age", class: "nowrap" }, task.stageSince ? ageSpan(task.stageSince, "fr-meta-mono") : "—"),
+      el("td", { "data-label": "Project", text: task.projectName ?? "—" }),
+      el("td", { "data-label": "Host", text: task.host }),
+      el("td", { "data-label": "Harness", text: task.harness ?? "—" }),
+      el("td", { "data-label": "Model", class: "mono", text: task.model ?? "—" }),
+      el("td", { "data-label": "Holds", text: task.holds.length ? String(task.holds.length) : "0" }),
+      el("td", { "data-label": "Runs", text: `${task.counts.rounds}${task.counts.unmeasuredRounds ? ` (${task.counts.unmeasuredRounds} unmeasured)` : ""}` }),
+      el("td", { "data-label": "Last event", class: "nowrap" }, task.lastEvent?.at ? ageSpan(task.lastEvent.at, "fr-meta-mono") : "—"),
+    );
+  return el(
+    "div",
+    {},
+    viewHead("Fleet board", "List", "The same tickets as a table. Click a row for its lifetime drawer."),
+    filterToolbar(`${tasks.length} of ${state.snap.tasks.length} tickets`),
+    tasks.length === 0
+      ? emptyState("No tickets match", "Clear the filters or check the Health view.")
+      : el(
+          "div",
+          { class: "fr-tablewrap" },
+          el(
+            "table",
+            { class: "fr-table" },
+            el(
+              "thead",
+              {},
+              el(
+                "tr",
+                {},
+                ...["Task", "Stage", "Stage age", "Project", "Host", "Harness", "Model", "Holds", "Runs", "Last event"].map((label) => el("th", { text: label })),
+              ),
+            ),
+            el("tbody", {}, ...tasks.map(row)),
+          ),
+        ),
+  );
+}
+
+function inboxView() {
+  const snap = state.snap;
+  const holds = snap.openHolds;
+  const oldest = holds.length > 0 ? holds[0] : null;
+  const needsYou = snap.tasks.filter((task) => task.stage === "needs_you").length;
+  const blocked = snap.tasks.filter((task) => task.stage === "blocked").length;
+  const backlogHolds = snap.backlog.sections
+    .flatMap((section) => section.items.map((item) => ({ ...item, section: section.title })))
+    .filter((item) => item.hold !== null && !item.done);
+
+  const holdCard = (hold) =>
+    el(
+      "div",
+      { class: `fr-hold${hold.ageSeconds > 72 * 3600 ? " fr-hold--aged" : ""}` },
+      el(
+        "div",
+        { class: "fr-hold__main" },
+        el(
+          "div",
+          { class: "fr-hold__title" },
+          el("a", { href: `#/task/${hold.task}`, text: hold.task }),
+          " ",
+          stageBadge(hold.stage),
+        ),
+        el("div", { class: "fr-hold__key", text: hold.key }),
+        el("div", { class: "fr-hold__text", text: hold.text.length > 280 ? `${hold.text.slice(0, 280)}…` : hold.text }),
+      ),
+      el(
+        "div",
+        { class: "fr-hold__side" },
+        el("span", { class: ageClass(hold.ageSeconds), "data-age": hold.at, text: fmtAge(hold.ageSeconds) }),
+        el("span", { class: "fr-meta-mono", text: `open since ${fmtEpoch(hold.at)}` }),
+      ),
+    );
+
+  return el(
+    "div",
+    {},
+    viewHead("Inbox", "Needs the captain", "Open holds, oldest first. Decisions happen in Lavish boards and chat; this view is read-only."),
+    el(
+      "div",
+      { class: "fr-stats" },
+      statCard(String(holds.length), "open holds"),
+      statCard(oldest ? fmtAge(oldest.ageSeconds) : "—", "oldest hold age"),
+      statCard(String(needsYou), "tasks needs you"),
+      statCard(String(blocked), "tasks blocked"),
+    ),
+    holds.length === 0
+      ? emptyState("Nothing is waiting on the captain", "No open needs-decision or blocked holds.")
+      : el("div", { class: "fr-holdlist" }, ...holds.map(holdCard)),
+    backlogHolds.length > 0
+      ? el(
+          "div",
+          { class: "fr-section" },
+          el("div", { class: "fr-section__head" }, el("h2", { text: "Backlog holds" }), el("span", { class: "fr-meta-mono", text: `${backlogHolds.length} planned items on hold` })),
+          el(
+            "div",
+            { class: "fr-holdlist" },
+            ...backlogHolds.map((item) =>
+              el(
+                "div",
+                { class: "fr-hold" },
+                el(
+                  "div",
+                  { class: "fr-hold__main" },
+                  el("div", { class: "fr-hold__title", text: item.id }),
+                  el("div", { class: "fr-hold__text", text: item.description }),
+                  el(
+                    "div",
+                    { class: "fr-ticket__badges" },
+                    item.kind ? el("span", { class: "fm-badge fm-badge--neutral", text: item.kind }) : null,
+                    item.holdKind ? el("span", { class: "fm-badge fm-badge--warn", text: `hold: ${item.holdKind}` }) : null,
+                    item.holdUntil ? el("span", { class: "fm-badge fm-badge--neutral", text: `until ${item.holdUntil}` }) : null,
+                    item.section ? el("span", { class: "fm-badge fm-badge--neutral", text: item.section }) : null,
+                  ),
+                ),
+                el(
+                  "div",
+                  { class: "fr-hold__side" },
+                  item.since ? el("span", { class: "fr-meta-mono", text: `since ${item.since}` }) : null,
+                ),
+              ),
+            ),
+          ),
+        )
+      : null,
+  );
+}
+
+function gantt(task) {
+  const segments = task.segments ?? [];
+  if (!task.startedAt || segments.length === 0) {
+    return emptyState("No timed status events yet", "Stage durations appear once the status log carries timestamps.");
+  }
+  const start = task.startedAt;
+  const end = Math.max(task.endedAt ?? nowSec(), start + 60);
+  const span = end - start;
+  const W = 960;
+  const padL = 10;
+  const padR = 10;
+  const laneY = 14;
+  const laneH = 26;
+  const subH = 10;
+  const gap = 10;
+  const pipeY = laneY + laneH + gap + 8;
+  const ciY = pipeY + subH + gap + 2;
+  const axisY = ciY + subH + 16;
+  const H = axisY + 16;
+  const x = (t) => padL + ((t - start) / span) * (W - padL - padR);
+  const root = svgEl("svg", { class: "fr-gantt", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Lifetime timeline for ${task.name}` });
+
+  root.append(svgEl("text", { x: padL, y: 10, "font-size": "9", fill: "#9c8a6c", text: "stages" }));
+  for (const seg of segments) {
+    const x0 = x(seg.start);
+    const x1 = x(seg.end);
+    const rect = svgEl("rect", {
+      x: x0,
+      y: laneY,
+      width: Math.max(1.5, x1 - x0),
+      height: laneH,
+      rx: 3,
+      fill: STAGE_COLOR[seg.stage] ?? "#9c8a6c",
+      stroke: "#241c14",
+      "stroke-width": 1.5,
+    });
+    rect.append(svgEl("title", { text: `${STAGE_LABEL[seg.stage] ?? seg.stage}: ${fmtAge(seg.end - seg.start)}` }));
+    root.append(rect);
+    if (x1 - x0 > 78) {
+      root.append(
+        svgEl("text", {
+          x: (x0 + x1) / 2,
+          y: laneY + laneH / 2 + 3.5,
+          "text-anchor": "middle",
+          "font-size": "10",
+          "font-weight": "600",
+          fill: LIGHT_STAGE_TEXT.has(seg.stage) ? "#241c14" : "#fbf4e2",
+          text: STAGE_LABEL[seg.stage] ?? seg.stage,
+        }),
+      );
+    }
+  }
+
+  root.append(svgEl("text", { x: padL, y: pipeY - 3, "font-size": "9", fill: "#9c8a6c", text: "pipeline (no-mistakes verify windows)" }));
+  for (const [ws, we] of task.windows?.verify ?? []) {
+    const rect = svgEl("rect", { x: x(ws), y: pipeY, width: Math.max(1.5, x(we) - x(ws)), height: subH, rx: 2, fill: "#f0d38c", stroke: "#b5791c", "stroke-width": 1 });
+    rect.append(svgEl("title", { text: `pipeline window: ${fmtAge(we - ws)}` }));
+    root.append(rect);
+  }
+
+  root.append(svgEl("text", { x: padL, y: ciY - 3, "font-size": "9", fill: "#9c8a6c", text: "CI wait (PR ready to merged)" }));
+  for (const [ws, we] of task.windows?.ci ?? []) {
+    const rect = svgEl("rect", { x: x(ws), y: ciY, width: Math.max(1.5, x(we) - x(ws)), height: subH, rx: 2, fill: "#b6d4e2", stroke: "#2f6688", "stroke-width": 1 });
+    rect.append(svgEl("title", { text: `CI window: ${fmtAge(we - ws)}` }));
+    root.append(rect);
+  }
+
+  const step = span <= 3 * 86400 ? 6 * 3600 : span <= 10 * 86400 ? 86400 : span <= 45 * 86400 ? 3 * 86400 : 7 * 86400;
+  for (let t = Math.ceil(start / step) * step; t <= end; t += step) {
+    const tx = x(t);
+    root.append(svgEl("line", { x1: tx, y1: axisY - 12, x2: tx, y2: axisY - 8, stroke: "#9c8a6c", "stroke-width": 1 }));
+    root.append(svgEl("text", { x: tx, y: axisY + 2, "font-size": "9", fill: "#6f5e46", "text-anchor": "middle", text: fmtTick(t, step) }));
+  }
+  root.append(svgEl("line", { x1: padL, y1: axisY - 8, x2: W - padR, y2: axisY - 8, stroke: "#ddc89c", "stroke-width": 1.5 }));
+
+  if (task.endedAt) {
+    const ex = x(task.endedAt);
+    root.append(svgEl("line", { x1: ex, y1: laneY - 4, x2: ex, y2: axisY - 8, stroke: "#241c14", "stroke-width": 2, "stroke-dasharray": "4 3" }));
+    root.append(svgEl("text", { x: ex, y: laneY - 7, "font-size": "9", "font-weight": "700", fill: "#241c14", "text-anchor": "middle", text: STAGE_LABEL[task.stage] ?? task.stage }));
+  }
+  for (const hold of task.holds ?? []) {
+    const hx = x(hold.at);
+    root.append(svgEl("circle", { cx: hx, cy: laneY - 5, r: 3, fill: hold.stage === "needs_you" ? "#e0a52e" : "#c0452a", stroke: "#241c14", "stroke-width": 1 }));
+  }
+  return el("div", { class: "fr-ganttwrap" }, root);
+}
+
+function splitBar(split, options = {}) {
+  const showLegend = options.legend !== false;
+  const parts = [
+    ["agent", split.agent, "#2f6b4f"],
+    ["verify", split.verify, "#e0a52e"],
+    ["ci", split.ci, "#3c7ea6"],
+    ["waiting on captain", split.waiting, "#d35f3f"],
+    ["unattributed", split.unattributed, "#e7d6ae"],
+  ].filter(([, value]) => value > 0);
+  const total = parts.reduce((acc, [, value]) => acc + value, 0);
+  if (total <= 0) return emptyState("No measurable window yet", "Durations appear once the task has timed status events.");
+  return el(
+    "div",
+    {},
+    el(
+      "div",
+      { class: "fr-splitbar" },
+      ...parts.map(([name, value, color]) =>
+        el("div", { class: "fr-splitbar__seg", style: { width: `${(value / total) * 100}%`, background: color }, title: `${name}: ${fmtAge(value)}` }),
+      ),
+    ),
+    showLegend
+      ? el(
+          "div",
+          { class: "fr-legend" },
+          ...parts.map(([name, value, color]) =>
+            el("span", { class: "fr-legend__item" }, el("span", { class: "fr-legend__swatch", style: { background: color } }), `${name} ${fmtAge(value)}`),
+          ),
+        )
+      : null,
+  );
+}
+
+function getDetail(name) {
+  const rev = state.snap?.generatedAt;
+  const hit = state.detailCache.get(name);
+  if (hit && hit.rev === rev) return Promise.resolve(hit.data);
+  return fetch(`/api/task/${encodeURIComponent(name)}`, { cache: "no-store" })
+    .then((res) => {
+      if (!res.ok) throw new Error(`task detail http ${res.status}`);
+      return res.json();
+    })
+    .then((data) => {
+      state.detailCache.set(name, { rev, data });
+      return data;
+    })
+    .catch((err) => {
+      console.error(`flight recorder: task detail failed for ${name}`, err);
+      return null;
+    });
+}
+
+function statusLogRows(entries, limit = null) {
+  const rows = limit ? entries.slice(-limit) : entries;
+  return rows.map((entry) =>
+    el(
+      "div",
+      { class: "fr-log__row" },
+      el("span", { class: "fr-log__time", text: entry.at ? fmtEpoch(entry.at) : `line ${entry.lineNo}` }),
+      stageBadge(entry.state === "progress" ? "working" : entry.state),
+      el(
+        "span",
+        { class: "fr-log__text" },
+        entry.key ? el("span", { class: "fr-log__key", text: `key=${entry.key}` }) : null,
+        entry.text,
+      ),
+    ),
+  );
+}
+
+function taskPage(detail) {
+  const { task, entries, meta, spendRows, outcomes } = detail;
+  const badges = [];
+  if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
+  badges.push(el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host }));
+  if (task.harness) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.harness }));
+  if (task.model) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.model }));
+  if (task.kind) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.kind }));
+  if (task.mode) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.mode }));
+  if (task.branch) badges.push(el("span", { class: "fm-badge fm-badge--neutral mono", text: task.branch }));
+
+  const spendTable = spendRows.length
+    ? el(
+        "div",
+        { class: "fr-tablewrap" },
+        el(
+          "table",
+          { class: "fr-table" },
+          el(
+            "thead",
+            {},
+            el("tr", {}, ...["Recorded", "Source", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit", "Repo"].map((label) => el("th", { text: label }))),
+          ),
+          el(
+            "tbody",
+            {},
+            ...spendRows.map((row) => {
+              const measured = row.source !== "unavailable" && row.total !== null;
+              return el(
+                "tr",
+                { style: { cursor: "default" } },
+                el("td", { "data-label": "Recorded", class: "nowrap mono", text: fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null) }),
+                el(
+                  "td",
+                  { "data-label": "Source" },
+                  measured
+                    ? el("span", { class: "fm-badge fm-badge--online", text: "measured" })
+                    : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured", title: row.reason ?? "source unavailable" }),
+                ),
+                el("td", { "data-label": "Invocations", text: measured ? String(row.total.invocations ?? 0) : "—" }),
+                el("td", { "data-label": "Duration", class: "mono", text: measured ? fmtAge(row.total.duration_ms / 1000) : "—" }),
+                el("td", { "data-label": "Tokens in", class: "mono", text: measured ? fmtTokens(row.total.input_tokens?.total) : "—" }),
+                el("td", { "data-label": "Tokens out", class: "mono", text: measured ? fmtTokens(row.total.output_tokens?.total) : "—" }),
+                el("td", { "data-label": "Cache hit", class: "mono", text: measured ? fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total) : "—" }),
+                el("td", { "data-label": "Repo", class: "mono", text: row.repo ? String(row.repo).split("/").filter(Boolean).pop() : "—" }),
+              );
+            }),
+          ),
+        ),
+      )
+    : emptyState("No pipeline runs recorded", "This task has no rows in the pipeline spend log.");
+
+  return el(
+    "div",
+    {},
+    el("a", { class: "fr-backlink", href: "#/board", text: "← Back to board" }),
+    el(
+      "div",
+      { class: "fr-taskhead", style: { marginTop: "10px" } },
+      el("h1", { text: task.name }),
+      stageBadge(task.stage),
+      task.stageSince ? ageSpan(task.stageSince) : null,
+    ),
+    el("div", { class: "fr-ticket__badges", style: { marginBottom: "18px" } }, ...badges, ...flagBadges(task.flags)),
+    task.prUrls.length
+      ? el(
+          "div",
+          { class: "fr-section", style: { marginTop: 0 } },
+          el("div", { class: "fr-prlist" }, ...task.prUrls.map((url) => el("a", { href: url, target: "_blank", rel: "noreferrer", text: url }))),
+        )
+      : null,
+    el(
+      "div",
+      { class: "fr-stats", style: { marginTop: "18px" } },
+      statCard(task.ageSeconds !== null ? fmtAge(task.ageSeconds) : "—", "ticket age"),
+      statCard(String(task.counts.lines), "status lines"),
+      statCard(`${task.counts.rounds}`, `pipeline runs (${task.counts.unmeasuredRounds} unmeasured)`),
+      statCard(String(task.counts.blocks), "blocks"),
+      statCard(String(task.counts.cancels), "cancels"),
+      statCard(fmtAge(task.split.waiting), "waiting on captain", task.split.waiting > 86400 ? "fr-stat--warn" : ""),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Lifetime" })),
+      gantt(task),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Cycle split" })),
+      el("div", { class: "fr-panel" }, splitBar(task.split)),
+      el("p", { class: "fr-panel__note", text: "Agent is the remainder after verify windows, CI waits, and captain holds are subtracted; windows can overlap, so the split is approximate." }),
+    ),
+    task.holds.length
+      ? el(
+          "div",
+          { class: "fr-section" },
+          el("div", { class: "fr-section__head" }, el("h2", { text: "Open holds" })),
+          el("div", { class: "fr-holdlist" }, ...task.holds.map((hold) => holdCardMini(hold))),
+        )
+      : null,
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Pipeline runs" })),
+      spendTable,
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Status log" }), el("span", { class: "fr-meta-mono", text: `${entries.length} lines, oldest first` })),
+      el("div", { class: "fr-panel" }, el("div", { class: "fr-log" }, ...statusLogRows(entries))),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Task meta" })),
+      el(
+        "div",
+        { class: "fr-panel" },
+        el(
+          "dl",
+          { class: "fr-kv" },
+          ...Object.entries(meta).flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })]),
+        ),
+      ),
+    ),
+    outcomes.length
+      ? el(
+          "div",
+          { class: "fr-section" },
+          el("div", { class: "fr-section__head" }, el("h2", { text: "Wake outcomes" })),
+          el("div", { class: "fr-activity" }, ...outcomes.slice(0, 20).map(outcomeRow)),
+        )
+      : null,
+  );
+}
+
+function holdCardMini(hold) {
+  return el(
+    "div",
+    { class: "fr-hold" },
+    el(
+      "div",
+      { class: "fr-hold__main" },
+      el("div", { class: "fr-hold__key", text: hold.key }),
+      el("div", { class: "fr-hold__text", text: hold.text.length > 200 ? `${hold.text.slice(0, 200)}…` : hold.text }),
+    ),
+    el(
+      "div",
+      { class: "fr-hold__side" },
+      stageBadge(hold.stage),
+      el("span", { class: ageClass(Math.max(0, nowSec() - hold.at)), "data-age": hold.at, text: fmtAge(Math.max(0, nowSec() - hold.at)) }),
+    ),
+  );
+}
+
+function outcomeRow(row) {
+  return el(
+    "div",
+    { class: "fr-activity__row" },
+    el(
+      "div",
+      { class: "fr-activity__top" },
+      el("span", { class: `fm-badge fm-badge--${row.verdict === "captain" ? "warn" : "neutral"}`, text: row.verdict }),
+      el("span", { class: "fr-activity__task", text: row.task }),
+      el("span", { class: "fr-activity__time", text: fmtEpoch(row.epoch) }),
+    ),
+    el("div", { class: "fr-activity__summary", text: row.summary }),
+    row.wake ? el("div", { class: "fr-activity__wake", title: row.wake, text: row.wake }) : null,
+  );
+}
+
+async function renderTaskView(name) {
+  const view = document.getElementById("view");
+  view.replaceChildren(loadingPanel());
+  const detail = await getDetail(name);
+  if (state.route.view !== "task" || state.route.params.name !== name) return;
+  if (!detail) {
+    view.replaceChildren(emptyState("Task not found", `No task named ${name} in this home, or the detail fetch failed.`));
+    return;
+  }
+  view.replaceChildren(taskPage(detail));
+  updateAges();
+}
+
+function loadingPanel() {
+  return el("div", { class: "fr-viewhead" }, el("span", { class: "fm-sign fm-sign--eyebrow", text: "Flight recorder" }), el("h1", { text: "Loading…" }));
+}
+
+function renderDrawer() {
+  const root = document.getElementById("drawer-root");
+  root.replaceChildren();
+  const showable = state.route.view === "board" || state.route.view === "list";
+  const name = showable ? state.route.query.task : null;
+  if (!name || !state.snap) return;
+  const task = state.snap.tasks.find((t) => t.name === name);
+  if (!task) return;
+
+  const close = () => setQuery({ task: null });
+  const scrim = el("div", { class: "fr-drawer-scrim", onclick: close });
+  const drawer = el("aside", { class: "fr-drawer", role: "dialog", "aria-label": `Ticket ${task.name}` });
+  root.append(scrim, drawer);
+
+  getDetail(name).then((detail) => {
+    if (state.route.query.task !== name) return;
+    drawer.replaceChildren();
+    const body = detail ? drawerBody(detail) : emptyState("Detail unavailable", "The task detail fetch failed; reload the page.");
+    drawer.append(
+      el(
+        "div",
+        { class: "fr-drawer__head" },
+        el("span", { class: "fr-drawer__title", text: task.name }),
+        el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost fr-drawer__close", type: "button", text: "Close", onclick: close }),
+      ),
+      el("div", { class: "fr-drawer__body" }, ...body),
+    );
+  });
+}
+
+function drawerBody(detail) {
+  const { task, entries, meta, spendRows } = detail;
+  const measuredRows = spendRows.filter((row) => row.source !== "unavailable" && row.total !== null);
+  const tokensIn = measuredRows.reduce((acc, row) => acc + (row.total.input_tokens?.total ?? 0), 0);
+  const tokensOut = measuredRows.reduce((acc, row) => acc + (row.total.output_tokens?.total ?? 0), 0);
+  const cacheRead = measuredRows.reduce((acc, row) => acc + (row.total.cache_read_tokens?.total ?? 0), 0);
+  return [
+    el(
+      "div",
+      { class: "fr-ticket__badges" },
+      stageBadge(task.stage),
+      task.stageSince ? ageSpan(task.stageSince) : null,
+      ...(task.projectName ? [el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName })] : []),
+      el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host }),
+      ...flagBadges(task.flags),
+    ),
+    el(
+      "div",
+      { class: "fr-stats", style: { gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", marginBottom: 0 } },
+      statCard(task.ageSeconds !== null ? fmtAge(task.ageSeconds) : "—", "age"),
+      statCard(fmtTokens(tokensIn), "tokens in"),
+      statCard(fmtTokens(tokensOut), "tokens out"),
+      statCard(fmtPct(cacheRead, tokensIn), "cache hit"),
+    ),
+    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), gantt(task)),
+    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Cycle split" }), splitBar(task.split)),
+    task.holds.length ? el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Open holds" }), el("div", { class: "fr-holdlist" }, ...task.holds.map(holdCardMini))) : null,
+    el(
+      "div",
+      {},
+      el("h3", { class: "fm-sign fm-sign--muted", text: "Pipeline runs" }),
+      spendRows.length === 0
+        ? el("p", { class: "fr-panel__note", text: "No pipeline runs recorded." })
+        : el(
+            "div",
+            { class: "fr-log" },
+            ...spendRows.slice(-5).reverse().map((row) => {
+              const measured = row.source !== "unavailable" && row.total !== null;
+              return el(
+                "div",
+                { class: "fr-log__row", style: { gridTemplateColumns: "1fr auto" } },
+                el(
+                  "span",
+                  { class: "fr-log__text" },
+                  measured
+                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${row.total.invocations ?? 0} invocations · ${fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
+                    : `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · unmeasured`,
+                ),
+                measured ? el("span", { class: "fm-badge fm-badge--online", text: "measured" }) : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured" }),
+              );
+            }),
+          ),
+    ),
+    el(
+      "div",
+      {},
+      el("h3", { class: "fm-sign fm-sign--muted", text: "Status log (last 25)" }),
+      el("div", { class: "fr-log" }, ...statusLogRows(entries, 25)),
+    ),
+    el(
+      "div",
+      {},
+      el("h3", { class: "fm-sign fm-sign--muted", text: "Meta" }),
+      el(
+        "dl",
+        { class: "fr-kv" },
+        ...Object.entries(meta)
+          .slice(0, 14)
+          .map(([key, value]) => el("dt", { text: key }), el("dd", { text: value === "" ? "—" : value })),
+      ),
+    ),
+    task.prUrls.length ? el("div", { class: "fr-prlist" }, ...task.prUrls.slice(0, 4).map((url) => el("a", { href: url, target: "_blank", rel: "noreferrer", text: url }))) : null,
+    el("a", { class: "fm-btn fm-btn--sm fm-btn--primary", href: `#/task/${task.name}`, text: "Open full page" }),
+  ];
+}
+
+function stackedDayChart(perDay, series, valueFmt) {
+  const W = 960;
+  const H = 210;
+  const padL = 44;
+  const padB = 26;
+  const padT = 10;
+  const n = Math.max(perDay.length, 1);
+  const totals = perDay.map((day) => series.reduce((acc, s) => acc + (day[s.key] ?? 0), 0));
+  const max = Math.max(...totals, 1);
+  const plotH = H - padT - padB;
+  const plotW = W - padL - 12;
+  const slot = plotW / n;
+  const barW = Math.max(2, slot * 0.68);
+  const root = svgEl("svg", { class: "fr-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Daily chart" });
+  for (let i = 0; i <= 3; i += 1) {
+    const y = padT + (plotH * i) / 3;
+    const value = max * (1 - i / 3);
+    root.append(svgEl("line", { x1: padL, y1: y, x2: W - 12, y2: y, stroke: "#e7d6ae", "stroke-width": 1 }));
+    root.append(svgEl("text", { x: padL - 6, y: y + 3, "font-size": "9", fill: "#9c8a6c", "text-anchor": "end", text: valueFmt(value) }));
+  }
+  perDay.forEach((day, i) => {
+    const x = padL + slot * i + (slot - barW) / 2;
+    let yCursor = padT + plotH;
+    for (const s of series) {
+      const value = day[s.key] ?? 0;
+      if (value <= 0) continue;
+      const h = (value / max) * plotH;
+      yCursor -= h;
+      const rect = svgEl("rect", { x, y: yCursor, width: barW, height: Math.max(1, h), fill: s.color, stroke: "#241c14", "stroke-width": 0.75, rx: 1.5 });
+      rect.append(svgEl("title", { text: `${day.day} · ${s.label}: ${valueFmt(value)}` }));
+      root.append(rect);
+    }
+    if (n <= 31 || i % Math.ceil(n / 12) === 0) {
+      root.append(svgEl("text", { x: x + barW / 2, y: H - 8, "font-size": "9", fill: "#6f5e46", "text-anchor": "middle", text: fmtDay(Date.parse(`${day.day}T00:00:00Z`) / 1000) }));
+    }
+  });
+  return root;
+}
+
+function legend(items) {
+  return el("div", { class: "fr-legend" }, ...items.map(([label, color]) => el("span", { class: "fr-legend__item" }, el("span", { class: "fr-legend__swatch", style: { background: color } }), label)));
+}
+
+function breakdownPanel(title, rows, emptyText) {
+  const maxTokens = Math.max(...rows.map((row) => row.tokensIn + row.tokensOut), 1);
+  const body =
+    rows.length === 0
+      ? el("p", { class: "fr-panel__note", text: emptyText })
+      : el(
+          "div",
+          {},
+          ...rows.slice(0, 8).map((row) =>
+            el(
+              "div",
+              { class: "fr-brow" },
+              el("span", { class: "fr-brow__name", title: row.key, text: row.key }),
+              el("span", { class: "fr-brow__bar" }, el("span", { class: "fr-brow__fill", style: { width: `${((row.tokensIn + row.tokensOut) / maxTokens) * 100}%` } })),
+              el("span", { class: "fr-brow__val", text: `${fmtTokens(row.tokensIn + row.tokensOut)} tok · ${row.runs} runs` }),
+            ),
+          ),
+        );
+  return el("div", { class: "fr-panel" }, el("h3", { text: title }), body);
+}
+
+function insightsView() {
+  const snap = state.snap;
+  const w = Number(state.route.query.w);
+  const days = [7, 30, 90].includes(w) ? w : 30;
+  const win = snap.insights.windows[days];
+  const totals = win.totals;
+  const cacheHit = fmtPct(totals.cacheRead, totals.tokensIn);
+  const perTask = win.cycle.perTask.slice().sort((a, b) => b.total - a.total).slice(0, 12);
+  return el(
+    "div",
+    {},
+    viewHead("Spend and cycle", "Insights", `Pipeline spend, tokens, and cycle-time splits over the last ${days} days. Unmeasured runs are excluded from sums, never shown as zero.`),
+    el(
+      "div",
+      { class: "fr-toolbar" },
+      el(
+        "div",
+        { class: "fr-seg", role: "group", "aria-label": "Window" },
+        ...[7, 30, 90].map((d) => el("button", { type: "button", class: d === days ? "is-on" : null, text: `${d}d`, onclick: () => setQuery({ w: d }) })),
+      ),
+    ),
+    totals.unmeasuredRuns > 0
+      ? el(
+          "div",
+          { class: "fr-callout", style: { marginBottom: "18px" } },
+          el("strong", { text: `${totals.unmeasuredRuns} pipeline runs are unmeasured` }),
+          ` (source unavailable) in this window. They are excluded from every sum below and never displayed as zero.`,
+        )
+      : null,
+    el(
+      "div",
+      { class: "fr-stats" },
+      statCard(String(totals.runs), "measured runs"),
+      statCard(String(totals.unmeasuredRuns), "unmeasured runs", totals.unmeasuredRuns > 0 ? "fr-stat--warn" : ""),
+      statCard(fmtTokens(totals.tokensIn), "input tokens"),
+      statCard(fmtTokens(totals.tokensOut), "output tokens"),
+      statCard(cacheHit, "cache hit"),
+      statCard(fmtAge(totals.pipelineMs / 1000), "pipeline time"),
+    ),
+    el(
+      "div",
+      { class: "fr-section", style: { marginTop: 0 } },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Tokens per day" })),
+      el(
+        "div",
+        { class: "fr-panel" },
+        stackedDayChart(win.perDay, [
+          { key: "tokensIn", color: "#3c7ea6", label: "input tokens" },
+          { key: "tokensOut", color: "#c0452a", label: "output tokens" },
+        ], fmtTokens),
+        legend([
+          ["input", "#3c7ea6"],
+          ["output", "#c0452a"],
+        ]),
+      ),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Pipeline minutes per day" })),
+      el(
+        "div",
+        { class: "fr-panel" },
+        stackedDayChart(win.perDay, [{ key: "pipelineMs", color: "#e0a52e", label: "pipeline minutes" }], (v) => `${Math.round(v / 60000)}m`),
+        legend([["pipeline minutes", "#e0a52e"]]),
+      ),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Breakdown" })),
+      el(
+        "div",
+        { class: "fr-grid-3" },
+        breakdownPanel("By harness", win.byHarness, "No measured pipeline runs in this window."),
+        breakdownPanel("By model", win.byModel, "No measured pipeline runs in this window."),
+        breakdownPanel("By repo", win.byProject, "No measured pipeline runs in this window."),
+      ),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Cycle time" }), el("span", { class: "fr-meta-mono", text: `${win.cycle.tasks} measured tickets` })),
+      el(
+        "div",
+        { class: "fr-panel" },
+        ...["p50", "p90"].map((q) =>
+          el(
+            "div",
+            { style: { marginBottom: "14px" } },
+            el("h3", { text: `${q} cycle` }),
+            splitBar({ agent: win.cycle[q].agent ?? 0, verify: win.cycle[q].verify ?? 0, ci: win.cycle[q].ci ?? 0, waiting: win.cycle[q].waiting ?? 0, unattributed: 0 }),
+          ),
+        ),
+        perTask.length
+          ? el(
+              "div",
+              { class: "fr-log" },
+              ...perTask.map((row) =>
+                el(
+                  "div",
+                  { class: "fr-log__row", style: { gridTemplateColumns: "minmax(120px, 220px) 1fr auto" } },
+                  el("a", { href: `#/task/${row.name}`, style: { fontWeight: 700, fontSize: "var(--fs-sm)", overflowWrap: "anywhere" }, text: row.name }),
+                  splitBar({ agent: row.agent, verify: row.verify, ci: row.ci, waiting: row.waiting, unattributed: row.unattributed }, { legend: false }),
+                  el("span", { class: "fr-meta-mono", text: fmtAge(row.total) }),
+                ),
+              ),
+            )
+          : el("p", { class: "fr-panel__note", text: "No ticket has a measurable window yet." }),
+      ),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Loops and thrash" })),
+      el(
+        "div",
+        { class: "fr-stats" },
+        statCard(String(win.loops.roundsTotal), "pipeline rounds"),
+        statCard(String(win.loops.tasksWithRepeatRounds), "tasks with repeat rounds"),
+        statCard(String(win.loops.blocks), "blocks"),
+        statCard(String(win.loops.cancels), "cancels"),
+        statCard(String(win.loops.unmeasuredRounds), "unmeasured rounds", win.loops.unmeasuredRounds > 0 ? "fr-stat--warn" : ""),
+      ),
+      el("p", { class: "fr-panel__note", text: "Cancels counts failed lines and lines mentioning a cancel. Rounds counts pipeline spend rows per ticket." }),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Model matrix" }), el("span", { class: "fr-meta-mono", text: "no-mistakes purposes in this window" })),
+      win.matrix.length
+        ? el(
+            "div",
+            { class: "fr-panel" },
+            el(
+              "table",
+              { class: "fr-matrix" },
+              el("thead", {}, el("tr", {}, ...["Purpose", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit"].map((label) => el("th", { text: label })))),
+              el(
+                "tbody",
+                {},
+                ...win.matrix.map((row) =>
+                  el(
+                    "tr",
+                    {},
+                    el("td", { text: row.purpose }),
+                    el("td", { text: String(row.invocations) }),
+                    el("td", { text: fmtAge(row.durationMs / 1000) }),
+                    el("td", { text: fmtTokens(row.tokensIn) }),
+                    el("td", { text: fmtTokens(row.tokensOut) }),
+                    el("td", { text: row.cacheHitPct === null ? "—" : `${row.cacheHitPct}%` }),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : el("div", { class: "fr-panel" }, el("p", { class: "fr-panel__note", text: "No measured purpose rows in this window." })),
+    ),
+  );
+}
+
+function fleetView() {
+  const snap = state.snap;
+  const fleet = snap.fleet;
+  const hostCard = (host) =>
+    el(
+      "div",
+      { class: "fr-panel fr-panel--poster" },
+      el(
+        "div",
+        { class: "fr-taskhead", style: { marginBottom: 0 } },
+        el("h2", { style: { fontFamily: "var(--font-display)", margin: 0, fontSize: "var(--fs-h4)" }, text: host.local ? "this machine" : host.name }),
+        host.local ? el("span", { class: "fm-badge fm-badge--online", text: "local" }) : el("span", { class: "fm-badge fm-badge--info", text: "remote" }),
+      ),
+      el("div", { class: "fr-ticket__sub", text: `${host.taskCount} tickets · last activity ${host.lastActivity ? fmtAge(nowSec() - host.lastActivity) + " ago" : "none"}` }),
+      el(
+        "div",
+        { class: "fr-hostcard__stages" },
+        ...Object.entries(host.stages).map(([stage, count]) => el("span", { class: "fm-badge fm-badge--neutral", text: `${STAGE_LABEL[stage] ?? stage} ${count}` })),
+      ),
+      host.secondmates.length
+        ? el("div", { class: "fr-ticket__sub", style: { marginTop: "10px" }, text: `secondmates: ${host.secondmates.join(", ")}` })
+        : null,
+    );
+  const mateCard = (mate) =>
+    el(
+      "div",
+      { class: "fr-panel" },
+      el(
+        "div",
+        { class: "fr-taskhead", style: { marginBottom: 0 } },
+        el("strong", { style: { fontSize: "var(--fs-base)" }, text: mate.name }),
+        mate.host ? el("span", { class: "fm-badge fm-badge--info", text: mate.host }) : null,
+        mate.summary?.state ? el("span", { class: "fm-badge fm-badge--neutral", text: mate.summary.state.replaceAll("_", " ") }) : el("span", { class: "fm-badge fm-badge--warn", text: "no cached summary" }),
+      ),
+      el("div", { class: "fr-ticket__sub", text: mate.scope ?? "" }),
+      mate.summary
+        ? el(
+            "div",
+            { class: "fr-ticket__badges" },
+            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.holdsCount} holds` }),
+            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.decisionsOpen} decisions open` }),
+            el("span", { class: "fr-meta-mono", text: `summary ${mate.summary.generatedEpoch ? fmtAge(nowSec() - mate.summary.generatedEpoch) + " old" : "unknown age"}` }),
+          )
+        : null,
+      mate.summary?.activeChildren?.length
+        ? el(
+            "div",
+            { class: "fr-mate__children" },
+            ...mate.summary.activeChildren.slice(0, 6).map((child) =>
+              el(
+                "span",
+                { class: "fr-mate__child" },
+                el("span", { class: `fm-badge fm-badge--${STAGE_BADGE[child.state] ?? "neutral"}`, text: child.state ?? "?" }),
+                el("span", { text: child.name ?? child.id ?? "?" }),
+              ),
+            ),
+          )
+        : null,
+      mate.projects.length ? el("div", { class: "fr-ticket__badges" }, ...mate.projects.map((project) => el("span", { class: "fm-badge fm-badge--neutral", text: project }))) : null,
+      mate.task ? el("div", { style: { marginTop: "10px" } }, el("a", { class: "fr-backlink", href: `#/task/${mate.task.name}`, text: `ticket: ${mate.task.name} (${mate.task.stageLabel})` })) : null,
+    );
+  return el(
+    "div",
+    {},
+    viewHead("Topology", "Fleet", "Hosts and secondmates as recorded in the home. Slot caps and quota come only from file sources; nothing is hard-coded."),
+    el("div", { class: "fr-section", style: { marginTop: 0 } }, el("div", { class: "fr-section__head" }, el("h2", { text: "Hosts" })), el("div", { class: "fr-grid-2" }, ...fleet.hosts.map(hostCard))),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Slot capacity" })),
+      fleet.slots
+        ? el("div", { class: "fr-panel" }, el("pre", { text: JSON.stringify(fleet.slots, null, 2) }))
+        : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "v1 has no slot-capacity file source under the home, so caps are not shown rather than guessed."),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Quota runway" })),
+      snap.quota.available
+        ? el("div", { class: "fr-panel" }, el("p", { class: "fr-panel__note", text: `Quota file source present: ${snap.quota.files.join(", ")}. Raw contents:` }), el("pre", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--fs-xs)", overflowX: "auto" }, text: JSON.stringify(snap.quota, null, 2) }))
+        : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), `${snap.quota.reason}. Reset clocks and provider-switch markers arrive with a quota file source.`),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Secondmates" })),
+      fleet.secondmates.length
+        ? el("div", { class: "fr-grid-2" }, ...fleet.secondmates.map(mateCard))
+        : emptyState("No secondmates registered", "data/secondmates.md has no records or is missing."),
+    ),
+  );
+}
+
+function activityView() {
+  const snap = state.snap;
+  const filter = state.activityFilter;
+  const rows = snap.activity.rows.filter((row) => {
+    if (filter.verdict !== "all" && row.verdict !== filter.verdict) return false;
+    if (filter.task && !row.task.toLowerCase().includes(filter.task.toLowerCase())) return false;
+    return true;
+  });
+  return el(
+    "div",
+    {},
+    viewHead("Wake log", "Activity", "Newest first, from state/branch-outcomes.jsonl."),
+    el(
+      "div",
+      { class: "fr-toolbar" },
+      el("input", {
+        class: "fr-select",
+        type: "search",
+        placeholder: "filter by task…",
+        value: filter.task,
+        "aria-label": "Filter by task",
+        oninput: (event) => {
+          filter.task = event.target.value;
+          refreshActivityList();
+        },
+      }),
+      el(
+        "div",
+        { class: "fr-seg", role: "group", "aria-label": "Verdict" },
+        ...["all", "routine", "captain"].map((verdict) =>
+          el("button", {
+            type: "button",
+            class: filter.verdict === verdict ? "is-on" : null,
+            text: verdict,
+            onclick: (event) => {
+              filter.verdict = verdict;
+              for (const sibling of event.currentTarget.parentNode.children) {
+                sibling.classList.toggle("is-on", sibling === event.currentTarget);
+              }
+              refreshActivityList();
+            },
+          }),
+        ),
+      ),
+      el("div", { class: "fr-toolbar__spacer" }),
+      el("span", { class: "fr-meta-mono", id: "activity-count", text: `showing ${rows.length} of ${snap.activity.total}` }),
+    ),
+    el("div", { class: "fr-activity", id: "activity-list" }, ...rows.map(outcomeRow)),
+    el("p", { class: "fr-panel__note", text: `Verdicts overall: ${snap.activity.verdicts.routine} routine, ${snap.activity.verdicts.captain} captain, ${snap.activity.verdicts.other} other.` }),
+  );
+}
+
+function refreshActivityList() {
+  const filter = state.activityFilter;
+  const snap = state.snap;
+  const rows = snap.activity.rows.filter((row) => {
+    if (filter.verdict !== "all" && row.verdict !== filter.verdict) return false;
+    if (filter.task && !row.task.toLowerCase().includes(filter.task.toLowerCase())) return false;
+    return true;
+  });
+  const list = document.getElementById("activity-list");
+  const count = document.getElementById("activity-count");
+  if (list) list.replaceChildren(...rows.map(outcomeRow));
+  if (count) count.textContent = `showing ${rows.length} of ${snap.activity.total}`;
+}
+
+function healthView() {
+  const snap = state.snap;
+  const health = snap.health;
+  const sourceRow = (source) =>
+    el(
+      "div",
+      { class: "fr-healthrow" },
+      el("strong", { text: source.name }),
+      el("span", { class: "mono", text: source.path }),
+      source.missing ? el("span", { class: "fm-badge fm-badge--warn", text: "missing" }) : el("span", { class: "fm-badge fm-badge--online", text: "ok" }),
+      el("span", { class: "mono", text: source.files !== undefined ? `${source.files} files` : source.rows !== undefined ? `${source.rows} rows` : "—" }),
+      el("span", { class: "mono", text: source.lastMtimeMs ? `${fmtAge(nowSec() - Math.floor(source.lastMtimeMs / 1000))} ago` : "—" }),
+    );
+  return el(
+    "div",
+    {},
+    viewHead("Data quality", "Health", "Parser problems and data freshness. Malformed lines are reported here, never swallowed."),
+    el(
+      "div",
+      { class: "fr-stats" },
+      statCard(String(health.errorCount), "parse errors", health.errorCount > 0 ? "fr-stat--danger" : ""),
+      statCard(String(health.warningCount), "warnings", health.warningCount > 0 ? "fr-stat--warn" : ""),
+      statCard(String(health.sources.length), "sources"),
+      statCard(fmtAge(nowSec() - health.startedAt), "server uptime"),
+    ),
+    el(
+      "div",
+      { class: "fr-section", style: { marginTop: 0 } },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Sources" })),
+      el("div", { class: "fr-panel" }, ...health.sources.map(sourceRow)),
+    ),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Parse problems" })),
+      health.errors.length === 0
+        ? emptyState("No parse problems", "Every line in every source parsed cleanly.")
+        : el(
+            "div",
+            { class: "fr-errors" },
+            ...health.errors.slice(0, 200).map((error) =>
+              el(
+                "div",
+                { class: `fr-error${error.severity === "warning" ? " fr-error--warning" : ""}` },
+                el("span", { class: `fm-badge fm-badge--${error.severity === "warning" ? "warn" : "danger"}`, text: error.severity }),
+                " ",
+                el("span", { class: "fr-error__loc", text: error.line ? `${error.file}:${error.line}` : error.file }),
+                el("div", { text: error.message }),
+                error.raw ? el("div", { class: "fr-error__raw", text: error.raw }) : null,
+              ),
+            ),
+          ),
+    ),
+    el("p", { class: "fr-panel__note", text: `Home: ${snap.home.path}. Snapshot generated at ${fmtEpoch(snap.generatedAt)}.` }),
+  );
+}
+
+function notFoundView() {
+  return el(
+    "div",
+    {},
+    viewHead("Flight recorder", "View not found", `No view named "${state.route.view}".`),
+    emptyState("Pick a view", "Use the navigation above or press Cmd+K."),
+  );
+}
+
+function render() {
+  if (!state.snap) return;
+  state.route = parseHash();
+  for (const link of document.querySelectorAll(".fr-navlinks a")) {
+    link.classList.toggle("is-active", link.dataset.route === state.route.view || (state.route.view === "task" && link.dataset.route === "board"));
+  }
+  document.getElementById("home-label").textContent = state.snap.home.label;
+  const view = document.getElementById("view");
+  switch (state.route.view) {
+    case "inbox":
+      view.replaceChildren(inboxView());
+      break;
+    case "board":
+      view.replaceChildren(boardView());
+      break;
+    case "list":
+      view.replaceChildren(listView());
+      break;
+    case "insights":
+      view.replaceChildren(insightsView());
+      break;
+    case "fleet":
+      view.replaceChildren(fleetView());
+      break;
+    case "activity":
+      view.replaceChildren(activityView());
+      break;
+    case "health":
+      view.replaceChildren(healthView());
+      break;
+    case "task":
+      renderTaskView(state.route.params.name);
+      break;
+    default:
+      view.replaceChildren(notFoundView());
+  }
+  renderDrawer();
+  updateAges();
+}
+
+function paletteResults(query) {
+  const snap = state.snap;
+  const q = query.trim().toLowerCase();
+  const results = [];
+  for (const view of VIEWS) {
+    if (!q || view.label.toLowerCase().includes(q)) results.push({ type: "view", id: view.id, label: view.label, hint: "view" });
+  }
+  for (const task of snap.tasks) {
+    const hay = [task.name, task.projectName, task.harness, task.model, task.branch].filter(Boolean).join(" ").toLowerCase();
+    if (!q || hay.includes(q)) results.push({ type: "task", id: task.name, label: task.name, hint: `${task.stageLabel}${task.projectName ? ` · ${task.projectName}` : ""}` });
+    if (results.filter((r) => r.type === "task").length >= 8) break;
+  }
+  for (const hold of snap.openHolds) {
+    if (!q || `${hold.task} ${hold.key}`.toLowerCase().includes(q)) results.push({ type: "hold", id: hold.task, label: hold.task, hint: `hold · ${hold.key}` });
+    if (results.filter((r) => r.type === "hold").length >= 5) break;
+  }
+  return results;
+}
+
+function renderPalette() {
+  const root = document.getElementById("palette-root");
+  root.replaceChildren();
+  if (!state.palette.open || !state.snap) return;
+  const results = paletteResults(state.palette.query);
+  state.palette.cursor = Math.min(state.palette.cursor, Math.max(0, results.length - 1));
+  const input = el("input", {
+    type: "text",
+    placeholder: "Jump to a view or task…",
+    value: state.palette.query,
+    "aria-label": "Command palette",
+    oninput: (event) => {
+      state.palette.query = event.target.value;
+      state.palette.cursor = 0;
+      renderPalette();
+      const nextInput = root.querySelector("input");
+      if (nextInput) {
+        nextInput.focus();
+        nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+      }
+    },
+    onkeydown: (event) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        state.palette.cursor = Math.min(state.palette.cursor + 1, results.length - 1);
+        renderPalette();
+        root.querySelector("input")?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        state.palette.cursor = Math.max(state.palette.cursor - 1, 0);
+        renderPalette();
+        root.querySelector("input")?.focus();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        navigatePalette(results[state.palette.cursor]);
+      } else if (event.key === "Escape") {
+        closePalette();
+      }
+    },
+  });
+  const items = results.length
+    ? results.map((result, index) =>
+        el(
+          "button",
+          {
+            type: "button",
+            class: `fr-palette__item${index === state.palette.cursor ? " is-cursor" : ""}`,
+            onclick: () => navigatePalette(result),
+            onmouseenter: () => {
+              state.palette.cursor = index;
+              renderPalette();
+              document.getElementById("palette-root")?.querySelector("input")?.focus();
+            },
+          },
+          el("span", { text: result.label }),
+          el("span", { class: "mono", text: result.hint }),
+        ),
+      )
+    : [el("div", { class: "fr-palette__empty", text: "No matches." })];
+  root.append(
+    el("div", { class: "fr-palette-scrim", onclick: closePalette }),
+    el(
+      "div",
+      { class: "fr-palette", role: "dialog", "aria-label": "Command palette" },
+      input,
+      el("div", { class: "fr-palette__results" }, ...items),
+    ),
+  );
+  input.focus();
+}
+
+function navigatePalette(result) {
+  closePalette();
+  if (!result) return;
+  if (result.type === "view") location.hash = `#/${result.id}`;
+  else location.hash = `#/task/${result.id}`;
+}
+
+function openPalette() {
+  state.palette.open = true;
+  state.palette.query = "";
+  state.palette.cursor = 0;
+  renderPalette();
+}
+
+function closePalette() {
+  state.palette.open = false;
+  document.getElementById("palette-root").replaceChildren();
+}
+
+function setLive(mode) {
+  const node = document.getElementById("live");
+  const label = document.getElementById("live-label");
+  node.classList.toggle("is-on", mode === "on");
+  node.classList.toggle("is-off", mode === "off");
+  label.textContent = mode === "on" ? "live" : mode === "off" ? "offline" : "connecting";
+}
+
+let refreshTimer = null;
+function scheduleRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refresh();
+  }, 300);
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/snapshot", { cache: "no-store" });
+    if (!res.ok) throw new Error(`snapshot http ${res.status}`);
+    state.snap = await res.json();
+    state.detailCache.clear();
+    render();
+    setLive("on");
+  } catch (err) {
+    console.error("flight recorder: snapshot fetch failed", err);
+    setLive("off");
+  }
+}
+
+function connectLive() {
+  const events = new EventSource("/api/events");
+  events.onopen = () => setLive("on");
+  events.addEventListener("change", scheduleRefresh);
+  events.onerror = () => setLive("off");
+}
+
+function globalKeys(event) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (state.palette.open) closePalette();
+    else openPalette();
+    return;
+  }
+  if (event.key === "Escape" && state.palette.open) closePalette();
+}
+
+window.addEventListener("hashchange", render);
+window.addEventListener("keydown", globalKeys);
+document.getElementById("palette-btn").addEventListener("click", openPalette);
+
+if (!location.hash) history.replaceState(null, "", "#/inbox");
+refresh();
+connectLive();
+setInterval(updateAges, 30_000);

@@ -1,0 +1,5 @@
+working [at=1796162000]: driftwood survey started from the north col
+paused [at=1796594000]: paused: high winds on the ridge, waiting for a weather window
+working [at=1797026000]: resumed the survey after the wind window
+ack [at=1797069200]: acknowledged the survey log handoff
+needs-decision [key=hold-dw] [at=1797112400]: captain hold driftwood-continue: continue the ridge survey or wrap up for the season?

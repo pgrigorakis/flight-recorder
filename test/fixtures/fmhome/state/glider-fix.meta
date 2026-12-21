@@ -1,0 +1,7 @@
+harness=pi
+model=atlas-7b
+effort=max
+kind=ship
+mode=no-mistakes
+branch=fm/glider-fix
+project=proj/glider

@@ -1,0 +1,8 @@
+working [key=kite-beta-1] [at=1796939600]: starting kite beta build
+blocked [key=hold-beta] [at=1797026000]: blocked on the upstream kite spec rewrite
+resolved [key=hold-beta] [at=1797371600]: upstream spec landed, unblocked
+working [at=1797371600]: resumed kite beta work
+this line is broken
+working [key=kite-beta-2: missing bracket close
+paused [at=1797630800]: paused for design review
+working [at=1797803600]: resumed after design review
