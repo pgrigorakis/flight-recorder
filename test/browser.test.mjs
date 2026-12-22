@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -452,4 +452,69 @@ test("the inbox lists secondmate decisions", async (t) => {
   assert.match(result.text, /kite color palette/, "harrier status decisions appear in the inbox");
   assert.match(result.text, /Approve the spring survey budget\?/, "kestrel summary decisions appear in the inbox");
   assert.match(result.text, /age unknown/, "holds without a timestamp say their age is unknown");
+});
+
+test("the drawer and full page show an undated hold without a timeline marker", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  const summaryPath = join(tmpHome, "state", "secondmate-summary-cache", "undated-test.json");
+  await writeFile(summaryPath, JSON.stringify({
+    schema: "fm-secondmate-home-summary.v1",
+    home: "local",
+    valid: true,
+    holds: [{ id: "fixture-undated-hold", blocked_by_ids: ["kite-alpha"], reason: "Confirm the fixture color" }],
+  }));
+  t.after(() => unlink(summaryPath));
+  axi("open", `${baseUrl}/#/board?task=kite-alpha`);
+  for (const selector of [".fr-drawer", "#view"]) {
+    const result = await waitFor(() => axiEval(`() => {
+      const view = document.querySelector(${JSON.stringify(selector)});
+      if (!view?.textContent.includes("Confirm the fixture color")) return null;
+      return {
+        age: [...view.querySelectorAll(".fr-hold")].find((hold) => hold.textContent.includes("Confirm the fixture color"))?.querySelector(".fr-age")?.textContent,
+        markers: [...view.querySelectorAll(".fr-timeline__hold")].map((marker) => marker.title.split(":")[0]),
+      };
+    }`), 10_000, "the undated hold");
+    assert.equal(result.age, "age unknown");
+    assert.deepEqual(result.markers, ["open hold hold-alpha"]);
+    if (selector === ".fr-drawer") {
+      axiEval(`() => {
+        [...document.querySelectorAll(".fr-drawer a")].find((link) => link.textContent === "Open full page").click();
+        return true;
+      }`);
+    }
+  }
+});
+
+test("opening the bare URL restores the selected List view", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  axi("open", `${baseUrl}/#/board`);
+  await waitFor(() => axiEval(`() => {
+    const button = [...document.querySelectorAll("button")].find((item) => item.textContent === "List");
+    button?.click();
+    return Boolean(button);
+  }`), 10_000, "the Board/List toggle");
+  await waitFor(() => axiEval(`() => location.hash === "#/list"`), 10_000, "the List view");
+  axi("open", `${baseUrl}/`);
+  await waitFor(() => axiEval(`() => location.hash === "#/list"`), 10_000, "the saved List view");
+});
+
+test("a failed drawer request keeps the error message and Close button", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  axi("open", `${baseUrl}/#/board`);
+  await waitFor(() => axiEval(`() => {
+    if (!document.querySelector(".fr-ticket")) return false;
+    const fetch = window.fetch;
+    window.fetch = (url, options) => url === "/api/task/kite-alpha"
+      ? Promise.resolve(new Response(null, { status: 503 }))
+      : fetch(url, options);
+    location.hash = "#/board?task=kite-alpha";
+    return true;
+  }`), 10_000, "the Board");
+  await waitFor(() => axiEval(`() => {
+    const drawer = document.querySelector(".fr-drawer");
+    return drawer?.textContent.includes("Detail unavailable") && Boolean(drawer.querySelector("button.fr-drawer__close"));
+  }`), 10_000, "the failed drawer request");
 });

@@ -12,7 +12,7 @@ Requires Node 22 or newer. Replace the example path with your Firstmate home dir
 node server.mjs --home "/path/to/firstmate-home" --port 4317
 ```
 
-Then open http://127.0.0.1:4317. The default bind address is 127.0.0.1; use `--host` to change it.
+Then open http://127.0.0.1:4317. The server accepts loopback connections only. The default bind address is `127.0.0.1`. Use `--host ::1` or `--host localhost` to change it.
 `--port 0` picks a free port. `--now <epoch>` overrides the current time for deterministic runs.
 
 ```sh
@@ -34,6 +34,8 @@ The browser suite uses `chrome-devtools-axi` from PATH.
 - **Cmd+K** — jump palette.
 
 The layout has no horizontal overflow at 375px width.
+
+PR changed files are not measured. The home has no changed-file source.
 
 ## Ticket model
 

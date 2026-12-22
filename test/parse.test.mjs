@@ -135,12 +135,21 @@ test("outcome row validation rejects missing fields", () => {
 });
 
 test("spend row validation accepts unavailable rows with null total", () => {
-  assert.equal(validateSpendRow({ task: "a", source: "unavailable", total: null, runs: [], purposes: [] }), null);
-  assert.equal(validateSpendRow({ task: "a", source: "no-mistakes-state", total: { duration_ms: 5 } }), null);
+  const row = { task: "a", source: "unavailable", total: null, runs: [], purposes: [], recorded_at: "2026-12-20", since: "2026-12-19", repo: null, reason: null };
+  assert.equal(validateSpendRow(row), null);
   assert.match(validateSpendRow({ source: "x", total: null }), /task/);
   assert.match(validateSpendRow({ task: "a", total: null }), /source/);
   assert.match(validateSpendRow({ task: "a", source: "s" }), /total/);
   assert.match(validateSpendRow({ task: "a", source: "s", total: 7 }), /malformed total/);
+});
+
+test("spend row validation rejects string token totals", () => {
+  const valid = { invocations: 1, duration_ms: 5, input_tokens: { total: 10 }, output_tokens: { total: 1 }, cache_read_tokens: { total: 0 }, cache_creation_tokens: { total: 0 } };
+  const invalid = { ...valid, input_tokens: { total: "10" } };
+  const row = { task: "a", source: "no-mistakes-state", total: valid, runs: [], purposes: [], recorded_at: "2026-12-20", since: "2026-12-19", repo: null, reason: null };
+  assert.equal(validateSpendRow(row), null);
+  assert.match(validateSpendRow({ ...row, total: invalid }), /malformed total/);
+  assert.match(validateSpendRow({ ...row, purposes: [{ purpose: "review", ...invalid }] }), /malformed purposes/);
 });
 
 test("projects.md: parses items with tags, description and added date", () => {
@@ -282,4 +291,16 @@ test("summary cache: wrong schema warns, bad JSON errors", () => {
   const arr = parseSummaryCache("[]", "f");
   assert.equal(arr.summary, null);
   assert.equal(arr.errors[0].severity, "error");
+});
+
+test("summary cache omits links outside GitHub pull requests", () => {
+  const { summary } = parseSummaryCache(JSON.stringify({
+    schema: "fm-secondmate-home-summary.v1",
+    landed: [
+      { id: "good", pr_url: "https://github.com/example-org/kites/pull/42" },
+      { id: "unsupported", pr_url: "file:///example" },
+      { id: "elsewhere", pr_url: "https://example.com/kites/pull/42" },
+    ],
+  }), "fixture.json");
+  assert.deepEqual(summary.landed.map((ticket) => ticket.prUrl), ["https://github.com/example-org/kites/pull/42", null, null]);
 });

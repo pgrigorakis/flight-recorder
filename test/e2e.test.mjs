@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { cp, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -151,16 +151,15 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
 
   const alpha = taskBy(body, "kite-alpha");
   assert.equal(alpha.counts.lines, 6);
-  assert.equal(alpha.counts.rounds, 2);
-  assert.equal(alpha.counts.measuredRounds, 1);
-  assert.equal(alpha.counts.unmeasuredRounds, 1);
-  assert.deepEqual(alpha.segments.map((s) => s.stage), ["working", "pr_ci", "done", "working", "needs_you"]);
+  assert.equal(alpha.counts.rounds, 3);
+  assert.equal(alpha.counts.unmeasuredRows, 1);
+  assert.deepEqual(alpha.segments.map((s) => s.stage), ["working", "verifying", "working", "verifying", "working", "verifying", "pr_ci", "done", "working", "needs_you"]);
   assert.equal(alpha.split.total, 6 * DAY);
   assert.equal(alpha.split.waiting, DAY);
-  assert.equal(alpha.split.verify, DAY);
+  assert.equal(alpha.split.verify, 630, "recorded runs of 540s, 60s and 120s include only 30s before PR ready");
   assert.equal(alpha.split.ci, DAY);
-  assert.equal(alpha.split.agent, 3 * DAY);
-  assert.equal(alpha.flags.baselines, 0, "negated baseline mention must not flag");
+  assert.equal(alpha.split.agent, 3 * DAY - 630);
+  assert.equal(alpha.split.unattributed, DAY);
   assert.ok(alpha.prUrls.some((url) => url.endsWith("/pull/12")));
   assert.equal(alpha.holds.length, 1);
   assert.equal(alpha.holds[0].key, "hold-alpha");
@@ -174,11 +173,14 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   const windsock = taskBy(body, "windsock-main");
   assert.equal(windsock.stage, "done");
   assert.equal(windsock.endedAt, NOW - 2 * DAY);
-  assert.equal(windsock.counts.cancels, 1);
+  assert.equal(windsock.counts.cancels, 0);
+  assert.equal(windsock.counts.failedRuns, 1);
   assert.equal(windsock.split.total, 10 * DAY);
 
   const glider = taskBy(body, "glider-fix");
-  assert.deepEqual(glider.flags, { baselines: 2, ci: 0, tests: 1 });
+  assert.deepEqual(glider.segments.map((segment) => [segment.stage, segment.end - segment.start]), [["working", DAY], ["needs_you", DAY], ["pr_ci", DAY]]);
+  assert.equal(glider.split.unattributed, DAY);
+  assert.equal(glider.stageSince, 1797803600);
   assert.equal(glider.split.waiting, DAY);
   assert.equal(glider.split.ci, DAY);
   assert.equal(glider.split.total, 4 * DAY);
@@ -195,7 +197,7 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
 
   const followup = taskBy(body, "kite-followup");
   assert.deepEqual(followup.sources, ["backlog", "spend"]);
-  assert.equal(followup.counts.rounds, 1);
+  assert.equal(followup.counts.rounds, 0);
   assert.equal(followup.startedAt, 1797552000);
 
   const sweep = taskBy(body, "glider-trim-sweep");
@@ -208,9 +210,8 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   const orphan = taskBy(body, "orphan-survey");
   assert.equal(orphan.stage, null);
   assert.equal(orphan.stageLabel, "Unknown");
-  assert.equal(orphan.counts.rounds, 2);
-  assert.equal(orphan.counts.measuredRounds, 1);
-  assert.equal(orphan.counts.unmeasuredRounds, 1);
+  assert.equal(orphan.counts.rounds, 0);
+  assert.equal(orphan.counts.unmeasuredRows, 1);
   assert.equal(orphan.split.measured, false);
 
   const c1 = taskBy(body, "c1");
@@ -282,20 +283,20 @@ test("health reports every planted parse problem and nothing else", async () => 
   const warnings = body.errors.filter((e) => e.severity === "warning").map((e) => `${e.file}:${e.line}`);
   assert.deepEqual(warnings.sort(), ["data/secondmates.md:3", "state/driftwood-scan.status:4"]);
   const spendSource = body.sources.find((s) => s.name === "pipeline spend");
-  assert.equal(spendSource.rows, 7);
+  assert.equal(spendSource.rows, 8);
   assert.equal(spendSource.unmeasured, 2);
 });
 
 test("insights windows filter by recorded_at and never count unmeasured as zero", async () => {
   const { body } = await getJson("/api/snapshot");
   const w7 = body.insights.windows[7];
-  assert.equal(w7.totals.runs, 1);
-  assert.equal(w7.totals.unmeasuredRuns, 1);
+  assert.equal(w7.totals.runs, 3);
+  assert.equal(w7.totals.unmeasuredRows, 1);
   assert.equal(w7.totals.tokensIn, 1_200_000);
   assert.equal(w7.totals.tokensOut, 45_000);
   assert.equal(w7.totals.cacheRead, 900_000);
   assert.equal(w7.totals.pipelineMs, 540_000);
-  assert.deepEqual(w7.byHarness.map((h) => [h.key, h.runs]), [["pi", 1]]);
+  assert.deepEqual(w7.byHarness.map((h) => [h.key, h.runs]), [["pi", 3]]);
   assert.deepEqual(
     w7.matrix.map((m) => m.purpose).sort(),
     ["housekeeping", "lint", "rebase", "review", "test"],
@@ -305,28 +306,33 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   const day1217 = w7.perDay.find((d) => d.day === "2026-12-17");
   assert.ok(day1217, "per-day series covers the recorded day");
   assert.equal(day1217.tokensIn, 1_200_000);
-  assert.equal(day1217.runs, 1);
+  assert.equal(day1217.runs, 3);
 
   const w30 = body.insights.windows[30];
-  assert.equal(w30.totals.runs, 3);
-  assert.equal(w30.totals.tokensIn, 2_000_000);
-  assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["pi", "unknown"]);
+  assert.equal(w30.totals.runs, 4);
+  assert.equal(w30.totals.tokensIn, 2_001_000);
+  assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["claude", "pi", "unknown"]);
 
   const w90 = body.insights.windows[90];
-  assert.equal(w90.totals.runs, 5);
-  assert.equal(w90.totals.tokensIn, 2_180_000);
-  assert.equal(w90.matrix.find((m) => m.purpose === "lint").invocations, 4);
+  assert.equal(w90.totals.runs, 4);
+  assert.equal(w90.totals.tokensIn, 2_181_000);
+  assert.deepEqual(w90.matrix.filter((m) => m.purpose === "review").map((m) => [m.model, m.tokensIn, m.cacheHitPct]), [
+    ["atlas-7b", 600_000, 80],
+    [null, 430_000, 50],
+    ["nimbus-x1", 1_000, 50],
+  ]);
 
   assert.equal(w90.cycle.tasks, 6);
   assert.equal(w90.cycle.p50.total, 518_400);
   assert.equal(w90.cycle.p90.total, 1_728_000);
   assert.equal(w90.cycle.perTask.length, 6);
   assert.deepEqual(w90.loops, {
-    roundsTotal: 7,
-    tasksWithRepeatRounds: 2,
+    roundsTotal: 4,
+    tasksWithRepeatRounds: 1,
     blocks: 1,
     cancels: 1,
-    unmeasuredRounds: 2,
+    failedRuns: 1,
+    unmeasuredRows: 2,
   });
 });
 
@@ -399,15 +405,16 @@ test("fleet and registries come from home data only", async () => {
   );
   const qwen = body.quota.providers[0];
   assert.equal(qwen.resetInSeconds, 11200, "Qwen resets at 2026-12-22T01:00:00Z");
-  assert.ok(qwen.runwaySeconds > 0 && qwen.runwaySeconds < qwen.resetInSeconds, "burn-rate runway ends before reset");
+  assert.equal(qwen.runwaySeconds, 2267, "25 units remain after 75 units in 6800 seconds");
   assert.deepEqual(
     body.quota.switches.map((marker) => [marker.task, marker.provider, marker.from, marker.to]),
     [
       ["kite-alpha", "Qwen", "Claude", "Qwen"],
+      ["kite-beta", null, "Claude", "Cirrus"],
       ["glider-fix", "Claude", "Qwen", "Claude"],
     ],
   );
-  assert.ok(qwen.markers.some((marker) => marker.task === "kite-alpha"), "Qwen carries the switch marker inside its window");
+  assert.deepEqual(qwen.markers.map((marker) => marker.task), ["kite-alpha"]);
 
   const sections = Object.fromEntries(body.backlog.sections.map((s) => [s.title, s.items.length]));
   assert.deepEqual(sections, { "In flight": 2, Queued: 2, Done: 1 });
@@ -436,6 +443,7 @@ test("tickets merge across every source by home and task id", async () => {
   assert.equal(harrier.record.holds.length, 2, "secondmate status holds stay with the secondmate");
   const kestrel = body.fleet.secondmates.find((m) => m.name === "kestrel");
   assert.equal(kestrel.extraDecisions[0].question, "Approve the spring survey budget?");
+  assert.equal(kestrel.extraDecisions[0].at, 1797724800);
 });
 
 test("api rejects unknown routes, bad methods, and traversal", async () => {
@@ -550,4 +558,91 @@ test("the home directory is never written by the server", async () => {
   const beforeLines = homeHashBefore.split("\n").filter((l) => !l.startsWith("state/kite-beta.status"));
   const afterLines = homeHashAfter.split("\n").filter((l) => !l.startsWith("state/kite-beta.status"));
   assert.deepEqual(afterLines, beforeLines, "no file under the home changed content, mtime, or set");
+});
+test("the CLI refuses a non-loopback listener", () => {
+  const result = spawnSync(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--host", "0.0.0.0"], { encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--host must be a loopback address/);
+});
+
+test("watcher setup reports unexpected filesystem errors", async (t) => {
+  const hook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const watch = fs.watch;
+fs.watch = (path, ...args) => {
+  if (path.endsWith("/data")) throw Object.assign(new Error("fixture watch denied"), { code: "EACCES" });
+  return watch(path, ...args);
+};
+syncBuiltinESMExports();`;
+  const proc = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, SERVER_PATH, "--home", tmpHome, "--port", "0"]);
+  t.after(() => proc.kill("SIGTERM"));
+  let stderr = "";
+  proc.stderr.on("data", (chunk) => { stderr += chunk; });
+  await waitForListening(proc);
+  assert.match(stderr, /cannot watch .*fixture watch denied/);
+});
+
+test("same-named tickets keep their own detail and spend after source changes", async () => {
+  const statusPath = join(tmpHome, "state", "c1.status");
+  const spendPath = join(tmpHome, "data", "pipeline-spend.jsonl");
+  const spend = await readFile(spendPath, "utf8");
+  const outcomePath = join(tmpHome, "state", "branch-outcomes.jsonl");
+  const outcomes = await readFile(outcomePath, "utf8");
+  const alphaSpend = JSON.parse(spend.split("\n")[0]);
+  const { body: initial } = await getJson("/api/snapshot");
+  const remoteKey = taskBy(initial, "c1").key;
+  try {
+    const event = await waitForChangeEvent();
+    await writeFile(statusPath, "");
+    await appendFile(spendPath, JSON.stringify({ ...alphaSpend, task: "c1" }) + "\n");
+    await appendFile(outcomePath, JSON.stringify({ task: "c1", epoch: NOW, verdict: "routine", summary: "Fixture result" }) + "\n");
+    assert.equal(await event.changed(), true);
+    const local = (await getJson("/api/task/c1")).body;
+    const remote = (await getJson(`/api/task/${encodeURIComponent(remoteKey)}`)).body;
+    assert.equal(local.task.home, "local");
+    assert.equal(local.task.startedAt, null);
+    assert.equal(local.task.split.measured, false);
+    assert.equal(local.spendRows.length, 1);
+    assert.equal(local.outcomes.length, 1);
+    assert.equal(remote.task.home, "homes/harrier");
+    assert.equal(remote.task.counts.rounds, 0);
+    assert.deepEqual(remote.spendRows, []);
+    assert.deepEqual(remote.outcomes, []);
+  } finally {
+    await Promise.all([unlink(statusPath), writeFile(spendPath, spend), writeFile(outcomePath, outcomes)]);
+  }
+});
+
+test("a metadata-only edit updates live ticket detail", async () => {
+  const metaPath = join(tmpHome, "state", "kite-alpha.meta");
+  const original = await readFile(metaPath, "utf8");
+  try {
+    const event = await waitForChangeEvent();
+    await writeFile(metaPath, original.replace("model=atlas-7b", "model=fixture-atlas"));
+    assert.equal(await event.changed(), true);
+    const { body } = await getJson("/api/task/kite-alpha");
+    assert.equal(body.task.model, "fixture-atlas");
+    assert.equal(body.meta.model, "fixture-atlas");
+  } finally {
+    await writeFile(metaPath, original);
+  }
+});
+
+test("the UTC chart window excludes prior calendar dates and future spend", async () => {
+  const spendPath = join(tmpHome, "data", "pipeline-spend.jsonl");
+  const original = await readFile(spendPath, "utf8");
+  const spend = JSON.parse(original.split("\n")[0]);
+  try {
+    const event = await waitForChangeEvent();
+    await appendFile(spendPath, ["2026-12-14T23:59:59Z", "2026-12-21T23:59:59Z"]
+      .map((recorded_at) => JSON.stringify({ ...spend, recorded_at }) + "\n").join(""));
+    assert.equal(await event.changed(), true);
+    const { body } = await getJson("/api/snapshot");
+    const window = body.insights.windows[7];
+    assert.equal(window.perDay[0].day, "2026-12-15");
+    assert.equal(window.totals.tokensIn, 1_200_000);
+    assert.deepEqual(window.perDay.filter((day) => day.tokensIn > 0).map((day) => [day.day, day.tokensIn]), [["2026-12-17", 1_200_000]]);
+  } finally {
+    await writeFile(spendPath, original);
+  }
 });

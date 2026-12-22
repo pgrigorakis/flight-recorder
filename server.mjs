@@ -23,7 +23,7 @@ const USAGE = `Usage: node server.mjs --home <FM_HOME> [--port <port>] [--host <
 
   --home  Firstmate home directory to read. Required. Nothing under it is ever written.
   --port  Port to bind. 0 picks a free port. Default 4317.
-  --host  Bind address. Default 127.0.0.1.
+  --host  Loopback address (127.0.0.1, ::1, or localhost). Default 127.0.0.1.
   --now   Override the current time in epoch seconds, for deterministic runs.
 `;
 
@@ -108,6 +108,10 @@ async function main() {
     console.error(`invalid --now: ${opts.now}`);
     process.exit(2);
   }
+  if (!["127.0.0.1", "::1", "localhost"].includes(opts.host)) {
+    console.error("--host must be a loopback address: 127.0.0.1, ::1, or localhost");
+    process.exit(2);
+  }
   const homeStat = await stat(opts.home).catch(() => null);
   if (!homeStat || !homeStat.isDirectory()) {
     console.error(`--home is not a directory: ${opts.home}`);
@@ -158,12 +162,20 @@ async function main() {
         return;
       }
       if (url.pathname.startsWith("/api/task/")) {
-        const name = decodeURIComponent(url.pathname.slice("/api/task/".length));
-        if (!TASK_NAME_RE.test(name)) {
+        let key;
+        try {
+          key = decodeURIComponent(url.pathname.slice("/api/task/".length));
+        } catch {
+          sendError(res, 400, "invalid task key", method);
+          return;
+        }
+        const parts = key.split("\u0000");
+        const name = parts.at(-1);
+        if (!TASK_NAME_RE.test(name) || parts.length > 2 || !parts[0]) {
           sendError(res, 400, "invalid task name", method);
           return;
         }
-        const detail = store.taskDetail(name);
+        const detail = store.taskDetail(key);
         if (!detail) {
           sendError(res, 404, `no task named ${name}`, method);
           return;
@@ -204,7 +216,8 @@ async function main() {
   });
 
   const address = server.address();
-  console.log(`flight recorder listening on http://${opts.host}:${address.port} (home: ${resolve(opts.home)}, read-only)`);
+  const urlHost = opts.host === "::1" ? "[::1]" : opts.host;
+  console.log(`flight recorder listening on http://${urlHost}:${address.port} (home: ${resolve(opts.home)}, read-only)`);
 }
 
 main().catch((err) => {

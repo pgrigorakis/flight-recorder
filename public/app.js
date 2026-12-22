@@ -134,8 +134,8 @@ function fmtEpoch(epoch) {
   });
 }
 
-function fmtDay(epoch) {
-  return new Date(epoch * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+function fmtDay(epoch, timeZone) {
+  return new Date(epoch * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone });
 }
 
 function stageBadge(stage) {
@@ -171,8 +171,18 @@ function parseHash() {
   const path = qIndex === -1 ? raw : raw.slice(0, qIndex);
   const query = Object.fromEntries(new URLSearchParams(qIndex === -1 ? "" : raw.slice(qIndex + 1)));
   const parts = path.split("/").filter(Boolean);
-  if (parts[0] === "task" && parts[1]) return { view: "task", params: { name: parts[1] }, query };
+  if (parts[0] === "task" && parts[1]) {
+    try {
+      return { view: "task", params: { name: decodeURIComponent(parts[1]) }, query };
+    } catch {
+      return { view: "task", params: {}, query };
+    }
+  }
   return { view: parts[0] || "inbox", params: {}, query };
+}
+
+function taskHref(key) {
+  return `#/task/${encodeURIComponent(key)}`;
 }
 
 function setQuery(patch, view = state.route.view) {
@@ -218,16 +228,8 @@ function emptyState(title, body) {
   return el("div", { class: "fr-empty" }, el("strong", { text: title }), body ? el("span", { text: body }) : null);
 }
 
-function flagBadges(flags) {
-  const out = [];
-  if (flags?.baselines) out.push(el("span", { class: "fr-flag fr-flag--on", text: `baselines ×${flags.baselines}` }));
-  if (flags?.ci) out.push(el("span", { class: "fr-flag fr-flag--on", text: `CI ×${flags.ci}` }));
-  if (flags?.tests) out.push(el("span", { class: "fr-flag fr-flag--on", text: `tests ×${flags.tests}` }));
-  return out;
-}
-
 function ticketCard(task, query) {
-  const selected = query.task === task.name;
+  const selected = query.task === task.key;
   const badges = [];
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
   if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
@@ -239,13 +241,12 @@ function ticketCard(task, query) {
     badges.push(el("span", { class: "fm-badge fm-badge--warn", text: `${task.holds.length} open hold${task.holds.length > 1 ? "s" : ""}` }));
   }
   if (task.counts.rounds > 0) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: `${task.counts.rounds} runs` }));
-  badges.push(...flagBadges(task.flags));
   return el(
     "button",
     {
       class: `fr-ticket${selected ? " is-selected" : ""}`,
       type: "button",
-      onclick: () => setQuery({ task: selected ? null : task.name }),
+      onclick: () => setQuery({ task: selected ? null : task.key }),
       "aria-pressed": selected ? "true" : "false",
     },
     el(
@@ -359,7 +360,7 @@ function listView() {
   const row = (task) =>
     el(
       "tr",
-      { onclick: () => setQuery({ task: task.name }) },
+      { onclick: () => setQuery({ task: task.key }) },
       el("td", { "data-label": "Task" }, el("strong", { class: "mono", text: task.name })),
       el("td", { "data-label": "Stage" }, stageBadge(task.stage)),
       el("td", { "data-label": "Stage age", class: "nowrap" }, task.stageSince ? ageSpan(task.stageSince, "fr-meta-mono") : "—"),
@@ -368,7 +369,7 @@ function listView() {
       el("td", { "data-label": "Harness", text: task.harness ?? "—" }),
       el("td", { "data-label": "Model", class: "mono", text: task.model ?? "—" }),
       el("td", { "data-label": "Holds", text: task.holds.length ? String(task.holds.length) : "0" }),
-      el("td", { "data-label": "Runs", text: `${task.counts.rounds}${task.counts.unmeasuredRounds ? ` (${task.counts.unmeasuredRounds} unmeasured)` : ""}` }),
+      el("td", { "data-label": "Runs", text: `${task.counts.rounds}${task.counts.unmeasuredRows ? ` (${task.counts.unmeasuredRows} unmeasured rows)` : ""}` }),
       el("td", { "data-label": "Last event", class: "nowrap" }, task.lastEvent?.at ? ageSpan(task.lastEvent.at, "fr-meta-mono") : "—"),
     );
   return el(
@@ -411,7 +412,7 @@ function inboxView() {
       decisions.push({ mate, text: hold.text, at: hold.at, source: "status log" });
     }
     for (const decision of mate.extraDecisions ?? []) {
-      decisions.push({ mate, text: decision.question ?? decision.title ?? "open decision", at: null, source: "summary cache" });
+      decisions.push({ mate, text: decision.question ?? decision.title ?? "open decision", at: decision.at, source: "summary cache" });
     }
   }
 
@@ -425,7 +426,7 @@ function inboxView() {
         el(
           "div",
           { class: "fr-hold__title" },
-          el("a", { href: `#/task/${hold.task}`, text: hold.task }),
+          el("a", { href: taskHref(hold.ticketKey), text: hold.task }),
           " ",
           stageBadge(hold.stage),
         ),
@@ -496,11 +497,12 @@ function inboxView() {
 }
 function gantt(task) {
   const segments = task.segments ?? [];
-  if (!task.startedAt || segments.length === 0) {
-    return emptyState("No timed status events yet", "Stage durations appear once the status log carries timestamps.");
+  const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
+  if (task.startedAt === null || segments.length === 0) {
+    return el("div", {}, emptyState("No timed status events yet", "Stage durations appear once the status log carries timestamps."), verificationNote);
   }
   const start = task.startedAt;
-  const end = Math.max(task.endedAt ?? nowSec(), start + 60);
+  const end = start + task.split.total;
   const span = end - start;
   const pct = (t) => ((t - start) / span) * 100;
   const lane = el(
@@ -513,7 +515,7 @@ function gantt(task) {
         "div",
         {
           class: "fr-timeline__seg",
-          style: { flexGrow: String(Math.max(seg.end - seg.start, 1)), background: STAGE_COLOR[seg.stage] ?? "#9c8a6c" },
+          style: { left: `${pct(seg.start)}%`, width: `${share}%`, background: STAGE_COLOR[seg.stage] ?? "#9c8a6c" },
           title: `${label}: ${fmtAge(seg.end - seg.start)}`,
         },
         share >= 15
@@ -545,7 +547,7 @@ function gantt(task) {
             ...windows.map(([ws, we]) =>
               el("div", {
                 class: `fr-timeline__win ${className}`,
-                style: { left: `${pct(ws)}%`, width: `${Math.max(pct(we) - pct(ws), 0.6)}%` },
+                style: { left: `${pct(ws)}%`, width: `${pct(we) - pct(ws)}%` },
                 title: titleOf(ws, we),
               }),
             ),
@@ -555,7 +557,8 @@ function gantt(task) {
     "div",
     { class: "fr-timeline" },
     lane,
-    windowRow("Pipeline · no-mistakes verify windows", task.windows?.verify ?? [], "fr-timeline__win--verify", (ws, we) => `pipeline window: ${fmtAge(we - ws)}`),
+    windowRow("Verification · recorded run time", task.windows?.verify ?? [], "fr-timeline__win--verify", (ws, we) => `recorded run time: ${fmtAge(we - ws)}`),
+    verificationNote,
     windowRow("CI wait · PR ready to merged", task.windows?.ci ?? [], "fr-timeline__win--ci", (ws, we) => `CI window: ${fmtAge(we - ws)}`),
     el(
       "div",
@@ -727,7 +730,7 @@ function taskPage(detail) {
       stageBadge(task.stage),
       task.stageSince ? ageSpan(task.stageSince) : null,
     ),
-    el("div", { class: "fr-ticket__badges", style: { marginBottom: "18px" } }, ...badges, ...flagBadges(task.flags)),
+    el("div", { class: "fr-ticket__badges", style: { marginBottom: "18px" } }, ...badges),
     task.asOf
       ? el(
           "div",
@@ -760,9 +763,10 @@ function taskPage(detail) {
       { class: "fr-stats", style: { marginTop: "18px" } },
       statCard(task.ageSeconds !== null ? fmtAge(task.ageSeconds) : "—", "ticket age"),
       statCard(String(task.counts.lines), "status lines"),
-      statCard(`${task.counts.rounds}`, `pipeline runs (${task.counts.unmeasuredRounds} unmeasured)`),
+      statCard(`${task.counts.rounds}`, `pipeline runs (${task.counts.unmeasuredRows} unmeasured rows)`),
       statCard(String(task.counts.blocks), "blocks"),
       statCard(String(task.counts.cancels), "cancels"),
+      statCard(String(task.counts.failedRuns), "failed runs"),
       statCard(fmtAge(task.split.waiting), "waiting on captain", task.split.waiting > 86400 ? "fr-stat--warn" : ""),
     ),
     el(
@@ -770,13 +774,14 @@ function taskPage(detail) {
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Lifetime" })),
       gantt(task),
+      el("p", { class: "fr-panel__note", text: "PR files: not measured" }),
     ),
     el(
       "div",
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Cycle split" })),
       el("div", { class: "fr-panel" }, splitBar(task.split)),
-      el("p", { class: "fr-panel__note", text: "Agent is the remainder after verify windows, CI waits, and captain holds are subtracted; windows can overlap, so the split is approximate." }),
+      el("p", { class: "fr-panel__note", text: "Cycle time counts captain waits first, then verification and CI. The lifetime shows the recorded windows." }),
     ),
     task.holds.length
       ? el(
@@ -892,7 +897,7 @@ function renderDrawer() {
   const showable = state.route.view === "board" || state.route.view === "list";
   const name = showable ? state.route.query.task : null;
   if (!name || !state.snap) return;
-  const task = state.snap.tasks.find((t) => t.name === name);
+  const task = state.snap.tasks.find((t) => t.key === name);
   if (!task) return;
 
   const close = () => setQuery({ task: null });
@@ -903,7 +908,7 @@ function renderDrawer() {
   getDetail(name).then((detail) => {
     if (state.route.query.task !== name) return;
     drawer.replaceChildren();
-    const body = detail ? drawerBody(detail) : emptyState("Detail unavailable", "The task detail fetch failed; reload the page.");
+    const body = detail ? drawerBody(detail) : [emptyState("Detail unavailable", "The task detail fetch failed; reload the page.")];
     drawer.append(
       el(
         "div",
@@ -934,7 +939,6 @@ function drawerBody(detail) {
         : [el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host })]),
       ...(task.asOf ? [el("span", { class: "fm-badge fm-badge--neutral", text: `as of ${fmtDay(task.asOf)}` })] : []),
       ...(task.stale ? [el("span", { class: "fm-badge fm-badge--warn", text: "stale summary" })] : []),
-      ...flagBadges(task.flags),
     ),
     el(
       "div",
@@ -944,7 +948,7 @@ function drawerBody(detail) {
       statCard(fmtTokens(tokensOut), "tokens out"),
       statCard(fmtPct(cacheRead, tokensIn), "cache hit"),
     ),
-    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), gantt(task)),
+    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), gantt(task), el("p", { class: "fr-panel__note", text: "PR files: not measured" })),
     el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Cycle split" }), splitBar(task.split)),
     task.holds.length ? el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Open holds" }), el("div", { class: "fr-holdlist" }, ...task.holds.map(holdCardMini))) : null,
     el(
@@ -997,7 +1001,7 @@ function drawerBody(detail) {
           ),
     ),
     task.prUrls.length ? el("div", { class: "fr-prlist" }, ...task.prUrls.slice(0, 4).map((url) => el("a", { href: url, target: "_blank", rel: "noreferrer", text: url }))) : null,
-    el("a", { class: "fm-btn fm-btn--sm fm-btn--primary", href: `#/task/${task.name}`, text: "Open full page" }),
+    el("a", { class: "fm-btn fm-btn--sm fm-btn--primary", href: taskHref(task.key), text: "Open full page" }),
   ];
 }
 
@@ -1035,7 +1039,7 @@ function stackedDayChart(perDay, series, valueFmt) {
       root.append(rect);
     }
     if (i % labelEvery === 0) {
-      root.append(svgEl("text", { x: x + barW / 2, y: H - 8, "font-size": "9", fill: "#6f5e46", "text-anchor": "middle", text: fmtDay(Date.parse(`${day.day}T00:00:00Z`) / 1000) }));
+      root.append(svgEl("text", { x: x + barW / 2, y: H - 8, "font-size": "9", fill: "#6f5e46", "text-anchor": "middle", text: fmtDay(Date.parse(`${day.day}T00:00:00Z`) / 1000, "UTC") }));
     }
   });
   return el("div", { class: "fr-chartwrap" }, root);
@@ -1057,7 +1061,7 @@ function breakdownPanel(title, rows, emptyText) {
             el(
               "div",
               { class: "fr-brow" },
-              el("span", { class: "fr-brow__name", title: row.key, text: row.key }),
+              el("span", { class: "fr-brow__name", title: row.key, text: row.key ?? "model not recorded" }),
               el("span", { class: "fr-brow__bar" }, el("span", { class: "fr-brow__fill", style: { width: `${((row.tokensIn + row.tokensOut) / maxTokens) * 100}%` } })),
               el("span", { class: "fr-brow__val", text: `${fmtTokens(row.tokensIn + row.tokensOut)} tok · ${row.runs} runs` }),
             ),
@@ -1087,11 +1091,11 @@ function insightsView() {
         ...[7, 30, 90].map((d) => el("button", { type: "button", class: d === days ? "is-on" : null, text: `${d}d`, onclick: () => setQuery({ w: d }) })),
       ),
     ),
-    totals.unmeasuredRuns > 0
+    totals.unmeasuredRows > 0
       ? el(
           "div",
           { class: "fr-callout", style: { marginBottom: "18px" } },
-          el("strong", { text: `${totals.unmeasuredRuns} pipeline runs are unmeasured` }),
+          el("strong", { text: `${totals.unmeasuredRows} spend rows have no measurements` }),
           ` (source unavailable) in this window. They are excluded from every sum below and never displayed as zero.`,
         )
       : null,
@@ -1099,7 +1103,7 @@ function insightsView() {
       "div",
       { class: "fr-stats" },
       statCard(String(totals.runs), "measured runs"),
-      statCard(String(totals.unmeasuredRuns), "unmeasured runs", totals.unmeasuredRuns > 0 ? "fr-stat--warn" : ""),
+      statCard(String(totals.unmeasuredRows), "unmeasured spend rows", totals.unmeasuredRows > 0 ? "fr-stat--warn" : ""),
       statCard(fmtTokens(totals.tokensIn), "input tokens"),
       statCard(fmtTokens(totals.tokensOut), "output tokens"),
       statCard(cacheHit, "cache hit"),
@@ -1157,7 +1161,9 @@ function insightsView() {
             "div",
             { style: { marginBottom: "14px" } },
             el("h3", { text: `${q} cycle` }),
-            splitBar({ agent: win.cycle[q].agent ?? 0, verify: win.cycle[q].verify ?? 0, ci: win.cycle[q].ci ?? 0, waiting: win.cycle[q].waiting ?? 0, unattributed: 0 }),
+            win.cycle[q].total === null
+              ? el("p", { class: "fr-panel__note", text: "No measurable window yet." })
+              : el("p", { class: "fr-panel__note", text: Object.entries(win.cycle[q]).map(([label, value]) => `${label}: ${fmtAge(value)}`).join(" · ") }),
           ),
         ),
         perTask.length
@@ -1168,7 +1174,7 @@ function insightsView() {
                 el(
                   "div",
                   { class: "fr-log__row", style: { gridTemplateColumns: "minmax(120px, 220px) 1fr auto" } },
-                  el("a", { href: `#/task/${row.name}`, style: { fontWeight: 700, fontSize: "var(--fs-sm)", overflowWrap: "anywhere" }, text: row.name }),
+                  el("a", { href: taskHref(row.key), style: { fontWeight: 700, fontSize: "var(--fs-sm)", overflowWrap: "anywhere" }, text: row.name }),
                   splitBar({ agent: row.agent, verify: row.verify, ci: row.ci, waiting: row.waiting, unattributed: row.unattributed }, { legend: false }),
                   el("span", { class: "fr-meta-mono", text: fmtAge(row.total) }),
                 ),
@@ -1188,25 +1194,27 @@ function insightsView() {
         statCard(String(win.loops.tasksWithRepeatRounds), "tasks with repeat rounds"),
         statCard(String(win.loops.blocks), "blocks"),
         statCard(String(win.loops.cancels), "cancels"),
-        statCard(String(win.loops.unmeasuredRounds), "unmeasured rounds", win.loops.unmeasuredRounds > 0 ? "fr-stat--warn" : ""),
+        statCard(String(win.loops.failedRuns), "failed runs"),
+        statCard(String(win.loops.unmeasuredRows), "unmeasured spend rows", win.loops.unmeasuredRows > 0 ? "fr-stat--warn" : ""),
       ),
-      el("p", { class: "fr-panel__note", text: "Cancels counts failed lines and lines mentioning a cancel. Rounds counts pipeline spend rows per ticket." }),
     ),
     el(
       "div",
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Model matrix" }), el("span", { class: "fr-meta-mono", text: "no-mistakes purposes in this window" })),
-      win.matrix.length
+      win.byModel.length
         ? el(
             "div",
             { class: "fr-panel" },
-            el(
+            el("p", { class: "fr-panel__note", text: "Rounds use the task’s current model. Earlier model changes cannot be separated." }),
+            el("ul", {}, ...win.byModel.map((row) => el("li", { text: `${row.key ?? "model not recorded"} · ${row.runs} rounds` }))),
+            win.matrix.length ? el(
               "div",
               { class: "fr-matrixwrap" },
               el(
                 "table",
                 { class: "fr-matrix" },
-                el("thead", {}, el("tr", {}, ...["Purpose", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit"].map((label) => el("th", { text: label })))),
+                el("thead", {}, el("tr", {}, ...["Model", "Purpose", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit"].map((label) => el("th", { text: label })))),
                 el(
                   "tbody",
                   {},
@@ -1214,6 +1222,7 @@ function insightsView() {
                     el(
                       "tr",
                       {},
+                      el("td", { text: row.model ?? "model not recorded" }),
                       el("td", { text: row.purpose }),
                       el("td", { text: String(row.invocations) }),
                       el("td", { text: fmtAge(row.durationMs / 1000) }),
@@ -1224,7 +1233,7 @@ function insightsView() {
                   ),
                 ),
               ),
-            ),
+            ) : el("p", { class: "fr-panel__note", text: "No measured purpose rows in this window." }),
           )
         : el("div", { class: "fr-panel" }, el("p", { class: "fr-panel__note", text: "No measured purpose rows in this window." })),
     ),
@@ -1258,7 +1267,7 @@ function fleetView() {
     const decisions = [
       ...(mate.record?.holds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "status log" })),
       ...(mate.extraHolds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "summary cache" })),
-      ...(mate.extraDecisions ?? []).map((decision) => ({ text: decision.question ?? decision.title ?? "open decision", at: null, source: "summary cache" })),
+      ...(mate.extraDecisions ?? []).map((decision) => ({ text: decision.question ?? decision.title ?? "open decision", at: decision.at, source: "summary cache" })),
     ];
     return el(
       "div",
@@ -1324,7 +1333,7 @@ function fleetView() {
               ...mate.children.map((child) =>
                 el(
                   "a",
-                  { class: "fr-mate__child", href: `#/task/${child.name}` },
+                  { class: "fr-mate__child", href: taskHref(child.key) },
                   el("span", { class: `fm-badge fm-badge--${STAGE_BADGE[child.stage] ?? "neutral"}`, text: child.stageLabel }),
                   el("span", { text: child.displayName ?? child.name }),
                 ),
@@ -1697,11 +1706,11 @@ function paletteResults(query) {
   }
   for (const task of snap.tasks) {
     const hay = [task.name, task.projectName, task.harness, task.model, task.branch].filter(Boolean).join(" ").toLowerCase();
-    if (!q || hay.includes(q)) results.push({ type: "task", id: task.name, label: task.name, hint: `${task.stageLabel}${task.projectName ? ` · ${task.projectName}` : ""}` });
+    if (!q || hay.includes(q)) results.push({ type: "task", id: task.key, label: task.name, hint: `${task.stageLabel}${task.projectName ? ` · ${task.projectName}` : ""}` });
     if (results.filter((r) => r.type === "task").length >= 8) break;
   }
   for (const hold of snap.openHolds) {
-    if (!q || `${hold.task} ${hold.key}`.toLowerCase().includes(q)) results.push({ type: "hold", id: hold.task, label: hold.task, hint: `hold · ${hold.key}` });
+    if (!q || `${hold.task} ${hold.key}`.toLowerCase().includes(q)) results.push({ type: "hold", id: hold.ticketKey, label: hold.task, hint: `hold · ${hold.key}` });
     if (results.filter((r) => r.type === "hold").length >= 5) break;
   }
   for (const mate of snap.fleet.secondmates) {
@@ -1786,7 +1795,7 @@ function navigatePalette(result) {
   closePalette();
   if (!result) return;
   if (result.type === "view") location.hash = `#/${result.id}`;
-  else location.hash = `#/task/${result.id}`;
+  else location.hash = taskHref(result.id);
 }
 
 function openPalette() {
@@ -1834,7 +1843,7 @@ async function refresh() {
 
 function connectLive() {
   const events = new EventSource("/api/events");
-  events.onopen = () => setLive("on");
+  events.onopen = scheduleRefresh;
   events.addEventListener("change", scheduleRefresh);
   events.onerror = () => setLive("off");
 }

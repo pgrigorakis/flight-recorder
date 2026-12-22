@@ -102,7 +102,7 @@ test("buildTicketSet merges by home and id with the status stage winning", () =>
   const ticket = set.tickets[0];
   assert.equal(ticket.stage, "done", "the live status file wins over the backlog section");
   assert.deepEqual(ticket.sources, ["status", "backlog", "spend"]);
-  assert.equal(ticket.counts.rounds, 1);
+  assert.equal(ticket.counts.rounds, 0);
   assert.equal(ticket.sourceInfo.section, "In flight");
 });
 
