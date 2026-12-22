@@ -14,7 +14,26 @@
           "model": "atlas-7b",
           "effort": "max",
           "source": "state/kite-alpha.meta",
-          "since": null,
+          "since": 1797458000,
+          "spawn_gen": "s1797458000.00000.00001",
+          "observed_at": 1797889400
+        }
+      ]
+    },
+    "windsock-main": {
+      "harness": "claude",
+      "model": "nimbus-x1",
+      "effort": "medium",
+      "source": "state/windsock-main.meta",
+      "observed_at": 1797889400,
+      "segments": [
+        {
+          "harness": "claude",
+          "model": "nimbus-x1",
+          "effort": "medium",
+          "source": "state/windsock-main.meta",
+          "since": 1797800000,
+          "spawn_gen": "s1797800000.1",
           "observed_at": 1797889400
         }
       ]

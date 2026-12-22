@@ -10,6 +10,7 @@ import { normalizePrUrl, PR_READ_FAILURE, prReadReason } from "../lib/pr-files.m
 import { selectTicketSummaries, summaryTicketPrUrls } from "../lib/tickets.mjs";
 
 const GH_TIMEOUT_MS = 30_000;
+const PR_FILE_STATUSES = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
 const PR_URL_RE = /^https:\/\/(github\.com)\/([\w.-]+)\/([\w.-]+)\/pull\/([0-9]+)$/;
 const USAGE = `Usage: node scripts/collect.mjs --home <FM_HOME> [--now <epoch>]
 
@@ -112,11 +113,12 @@ async function discoverPrUrls(home) {
   }
   const summaryDir = join(stateDir, "secondmate-summary-cache");
   const summaries = [];
-  for (const entry of (await listDir(summaryDir)).filter((item) => item.isFile() && item.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const entry of (await listDir(summaryDir)).filter((item) => item.isFile() && item.name.endsWith(".json"))) {
     const text = await readOptional(join(summaryDir, entry.name));
     if (text === null) continue;
-    const { summary } = parseSummaryCache(text, `state/secondmate-summary-cache/${entry.name}`);
-    if (summary) summaries.push(summary);
+    const file = `state/secondmate-summary-cache/${entry.name}`;
+    const { summary } = parseSummaryCache(text, file);
+    if (summary) summaries.push({ file, ...summary });
   }
   for (const summary of selectTicketSummaries(summaries).summaries) addUrls(summaryTicketPrUrls(summary));
   return [...urls].sort();
@@ -147,7 +149,7 @@ function metadataSnapshot(meta) {
   const head = typeof meta?.head?.sha === "string" ? meta.head.sha.trim() : "";
   const base = typeof meta?.base?.sha === "string" ? meta.base.sha.trim() : "";
   if (!["open", "closed"].includes(meta?.state) || typeof meta.merged !== "boolean" ||
-    (meta.merged && meta.state !== "closed") || !head || !Number.isSafeInteger(meta.changed_files) || meta.changed_files < 0) {
+    (meta.merged && meta.state !== "closed") || !head || !base || !Number.isSafeInteger(meta.changed_files) || meta.changed_files < 0) {
     throw new Error(PR_READ_FAILURE.metadata);
   }
   return { state: meta.merged ? "merged" : meta.state, head, base, changedFiles: meta.changed_files };
@@ -169,7 +171,9 @@ async function readPr(url) {
   const files = new Map();
   for (const item of pages.flat()) {
     const path = item?.filename;
-    if (typeof path !== "string" || !path.trim() || files.has(path)) throw new Error(PR_READ_FAILURE.files);
+    if (typeof path !== "string" || !path.trim() || files.has(path) || !PR_FILE_STATUSES.has(item.status)) {
+      throw new Error(PR_READ_FAILURE.files);
+    }
     if (item.status === "renamed") {
       const previousPath = item.previous_filename;
       if (typeof previousPath !== "string" || !previousPath.trim()) throw new Error(PR_READ_FAILURE.files);

@@ -310,6 +310,7 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   assert.equal(w30.totals.runs, 4);
   assert.equal(w30.totals.tokensIn, 2_001_000);
   assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["claude", "pi", "unknown"]);
+  assert.equal(w30.byHarness.find((h) => h.key === "claude").runs, 1);
 
   const w90 = body.insights.windows[90];
   assert.equal(w90.totals.runs, 6);
@@ -950,7 +951,7 @@ test("saved PR files and models drive tasks, spend records, and insights", async
   assert.equal(body.saved.modelsUpdatedAt, 1797889500);
   const sources = body.health.sources;
   assert.equal(sources.find((source) => source.name === "PR files").rows, 5);
-  assert.equal(sources.find((source) => source.name === "task models").rows, 3);
+  assert.equal(sources.find((source) => source.name === "task models").rows, 4);
 });
 
 test("saved model history assigns each run by recorded time instead of one model for all runs", async () => {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveSpendRowModels } from "../lib/saved.mjs";
+import { resolveSpendModels } from "../lib/saved.mjs";
 
 const iso = (epoch) => new Date(epoch * 1000).toISOString();
 
@@ -86,16 +86,34 @@ const cases = [
     expected: { model: null, models: ["atlas"], modelResolved: true, modelUnrecorded: true, runs: ["atlas", null] },
   },
   {
-    name: "a row without runs uses the row launch time for a single legacy profile",
+    name: "a row without runs does not use a timed profile without a generation",
     row: { task: "t", runs: [], recorded_at: iso(700) },
     segments: [legacyAtlas],
-    expected: { model: "atlas", models: ["atlas"], modelResolved: true, modelUnrecorded: false, runs: [] },
+    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [] },
   },
   {
     name: "a row without runs before a single legacy profile launch stays unrecorded",
     row: { task: "t", runs: [], recorded_at: iso(400) },
     segments: [legacyAtlas],
     expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [] },
+  },
+  {
+    name: "runs use the latest launch at their start time",
+    row: { task: "t", spawn_gen: "s700.2", runs: [run("early", 550), run("late", 750)] },
+    segments: [generationAtlas, { ...generationNimbus, since: 700, spawn_gen: "s700.2" }],
+    expected: { model: null, models: ["atlas", "nimbus"], modelResolved: true, modelUnrecorded: false, runs: ["atlas", "nimbus"] },
+  },
+  {
+    name: "a run before all known launches cannot use an untimed profile",
+    row: { task: "t", spawn_gen: "s700.2", runs: [run("early", 450)] },
+    segments: [untimedAtlas],
+    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
+  },
+  {
+    name: "a run past an unmatched row launch cannot use an untimed profile",
+    row: { task: "t", spawn_gen: "s700.2", runs: [run("late", 750)] },
+    segments: [untimedAtlas],
+    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
   },
   {
     name: "a delayed summary without a generation does not infer one from time",
@@ -107,11 +125,21 @@ const cases = [
 
 test("saved model attribution follows recorded generations", () => {
   for (const item of cases) {
-    const resolved = resolveSpendRowModels(item.row, item.segments ? entry(item.segments) : null);
+    const [resolved] = resolveSpendModels([item.row], item.segments ? { t: entry(item.segments) } : {});
     assert.equal(resolved.model, item.expected.model, `${item.name}: row model`);
     assert.deepEqual(resolved.models, item.expected.models, `${item.name}: models`);
     assert.equal(resolved.modelResolved, item.expected.modelResolved, `${item.name}: modelResolved`);
     assert.equal(resolved.modelUnrecorded, item.expected.modelUnrecorded, `${item.name}: modelUnrecorded`);
     assert.deepEqual(resolved.runs.map((entryRun) => entryRun.model), item.expected.runs, `${item.name}: run models`);
   }
+});
+
+test("competing spend generations leave a lone dispatch profile unassigned", () => {
+  const rows = [
+    { task: "t", spawn_gen: "s500.1", runs: [run("early", 550, { spawn_gen: "s500.1" })] },
+    { task: "t", spawn_gen: "s700.2", runs: [] },
+  ];
+  const [early, late] = resolveSpendModels(rows, { t: entry([untimedAtlas]) });
+  assert.equal(early.runs[0].model, null);
+  assert.equal(late.model, null);
 });
