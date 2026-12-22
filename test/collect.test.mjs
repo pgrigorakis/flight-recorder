@@ -28,9 +28,9 @@ if (entry.fail) {
 }
 if (args.includes("--paginate")) {
   const pages = entry.pages ?? [entry.files ?? []];
-  console.log(JSON.stringify(pages.map((files) => files.map((filename) => ({ filename })))));
+  console.log(JSON.stringify(entry.payload ?? pages.map((files) => files.map((file) => typeof file === "string" ? { filename: file } : file))));
 } else {
-  console.log(JSON.stringify({ state: entry.state ?? "open", merged: entry.state === "merged", head: { sha: entry.head ?? "head-" + match[3] } }));
+  console.log(JSON.stringify({ state: entry.state === "merged" ? "closed" : entry.state ?? "open", merged: entry.state === "merged", head: { sha: entry.head ?? "head-" + match[3] }, changed_files: entry.count ?? (entry.pages ?? [entry.files ?? []]).flat().length }));
 }
 `;
 
@@ -179,7 +179,7 @@ test("collect finds PR URLs in every home source and saves read metadata with st
   }
 });
 
-test("collect keeps good data on failure, saves reasons, and never re-reads merged or closed PRs", async () => {
+test("collect keeps good data on failure, saves reasons, and re-reads closed PRs and skips merged PRs", async () => {
   const workspace = await makeWorkspace();
   const { home } = workspace;
   try {
@@ -187,15 +187,17 @@ test("collect keeps good data on failure, saves reasons, and never re-reads merg
       first: "https://github.com/example-org/alpha/pull/21",
       closed: "https://github.com/example-org/alpha/pull/22",
       later: "https://github.com/example-org/beta/pull/23",
+      reopened: "https://github.com/example-org/beta/pull/24",
     };
     await put(home, "state/task.meta", `harness=pi\nmodel=atlas\npr=${urls.first}\n`);
     await put(home, "state/closed.status", `done [at=100]: merged ${urls.closed}\n`);
-    await put(home, "data/later/status.log", `done [at=100]: PR ${urls.later}\n`);
+    await put(home, "data/later/status.log", `done [at=100]: PR ${urls.later} and ${urls.reopened}\n`);
 
     const run1 = await runCollect(workspace, 1000, {
       "example-org/alpha/21": { state: "open", head: "head-21", files: ["old.js"] },
       "example-org/alpha/22": { state: "merged", head: "head-22", files: ["merged.js"] },
       "example-org/beta/23": { fail: "network down" },
+      "example-org/beta/24": { state: "closed", files: ["old.js"] },
     });
     assert.equal(run1.status, 0, run1.stderr);
     let saved = await readSaved(home, "pr-files.json");
@@ -204,7 +206,16 @@ test("collect keeps good data on failure, saves reasons, and never re-reads merg
     assert.deepEqual(byUrl.get(urls.first).files, ["old.js"]);
     assert.equal(byUrl.get(urls.closed).state, "merged");
     assert.equal(byUrl.get(urls.later).measured, false);
-    assert.match(byUrl.get(urls.later).reason, /network down/);
+    assert.equal(byUrl.get(urls.later).reason, "GitHub read failed");
+    assert.equal(byUrl.get(urls.reopened).state, "closed");
+    const output = join(home, "data", "flight-recorder");
+    assert.equal((await stat(output)).mode & 0o777, 0o700);
+    for (const name of ["models.json", "pr-files.json"]) {
+      const path = join(output, name);
+      assert.equal((await stat(path)).mode & 0o777, 0o600);
+      await chmod(path, 0o644);
+    }
+    await chmod(output, 0o755);
     assert.equal(byUrl.get(urls.later).read_at, 1000);
 
     const run2 = await runCollect(workspace, 2000, {
@@ -224,10 +235,14 @@ test("collect keeps good data on failure, saves reasons, and never re-reads merg
     assert.equal(byUrl.get(urls.later).measured, true);
     assert.deepEqual(byUrl.get(urls.later).files, ["new.js"]);
     assert.equal(byUrl.get(urls.later).read_at, 2000);
+    assert.equal(byUrl.get(urls.reopened).state, "open");
+    assert.equal(byUrl.get(urls.reopened).read_at, 2000);
+    assert.equal((await stat(output)).mode & 0o777, 0o700);
+    for (const name of ["models.json", "pr-files.json"]) assert.equal((await stat(join(output, name))).mode & 0o777, 0o600);
     const run2Calls = metadataCalls(run2.log);
     assert.ok(run2Calls.some((call) => call.endsWith("/pulls/21")));
     assert.ok(run2Calls.some((call) => call.endsWith("/pulls/23")));
-    assert.ok(!run2Calls.some((call) => call.endsWith("/pulls/22")), "closed/merged PR causes no gh call");
+    assert.ok(!run2Calls.some((call) => call.endsWith("/pulls/22")), "merged PR causes no gh call");
 
     const run3 = await runCollect(workspace, 3000, {
       "example-org/alpha/21": { state: "open", head: "head-21b", files: ["updated.js"] },
@@ -351,5 +366,56 @@ test("collect saves an unreadable PR as not measured when gh is absent", async (
     assert.ok(saved.prs[0].reason.length > 0);
   } finally {
     await rm(workspace.root, { recursive: true, force: true });
+  }
+});
+
+test("collector rejects incomplete GitHub file lists and records rename paths", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  await put(workspace.home, "state/task.status", [1, 2, 3, 4].map((id) =>
+    `done [at=100]: https://github.com/example-org/alpha/pull/${id}`).join("\n"));
+  const result = await runCollect(workspace, 1000, {
+    "example-org/alpha/1": { count: 3001, files: ["a.js"] },
+    "example-org/alpha/2": { count: 1, payload: [{ filename: "a.js" }] },
+    "example-org/alpha/3": { files: ["a.js", "a.js"] },
+    "example-org/alpha/4": { files: [{ status: "renamed", filename: "src/a.js", previous_filename: "test/a.js" }] },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { prs } = await readSaved(workspace.home, "pr-files.json");
+  assert.deepEqual(prs.map(({ measured }) => measured), [false, false, false, true]);
+  assert.equal(prs[0].reason, "Incomplete PR file list");
+  assert.deepEqual(prs[3].files, [{ path: "src/a.js", previousPath: "test/a.js" }]);
+});
+
+for (const [name, invalid] of [
+  ["models.json", '{"version":1,"tasks":{"lost":{"segments":[null]}}}'],
+  ["pr-files.json", '{"version":2,"prs":[]}'],
+]) {
+  test(`collector preserves invalid ${name}`, async (t) => {
+    const workspace = await makeWorkspace();
+    t.after(() => rm(workspace.root, { recursive: true, force: true }));
+    const relative = `data/flight-recorder/${name}`;
+    await put(workspace.home, relative, invalid);
+    const result = await runCollect(workspace, 1000, {});
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(name));
+    assert.equal(await readFile(join(workspace.home, relative), "utf8"), invalid);
+  });
+}
+
+test("collector preserves own task IDs and reports malformed dispatch JSON", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  await put(workspace.home, "state/constructor.meta", "model=atlas\n");
+  await put(workspace.home, "state/__proto__.meta", "model=nimbus\n");
+  await put(workspace.home, "data/bad/dispatch-resolution.json", "{");
+  for (const now of [1000, 2000]) {
+    const result = await runCollect(workspace, now, {});
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /data\/bad\/dispatch-resolution\.json.*invalid JSON/);
+    const { tasks } = await readSaved(workspace.home, "models.json");
+    assert.deepEqual(Object.keys(tasks).sort(), ["__proto__", "constructor"]);
+    assert.equal(tasks.constructor.model, "atlas");
+    assert.equal(tasks.__proto__.model, "nimbus");
   }
 });

@@ -747,7 +747,8 @@ test("the task drawer and full page show PR file marks, file lists, and saved mo
     "the old-task page",
   );
   assert.ok(oldTask.headings.includes("Spend records"));
-  assert.deepEqual(oldTask.modelCells, ["nimbus-x1"]);
+  assert.equal(oldTask.modelCells.length, 1);
+  assert.match(oldTask.modelCells[0], /^nimbus-x1/);
   assert.match(oldTask.modelTime, /dispatch-resolution\.json/);
   assert.match(oldTask.modelTime, /observed /);
   assert.ok(oldTask.badges.includes("nimbus-x1"));
@@ -771,7 +772,7 @@ test("the task drawer and full page show PR file marks, file lists, and saved mo
     "the windsock-main not-measured PR block",
   );
   assert.match(windsock.text, /PR files: not measured/);
-  assert.match(windsock.text, /fixture read failure/);
+  assert.match(windsock.text, /GitHub read failed/);
   assert.match(windsock.readAt, /read /);
   assert.equal(windsock.marks, 0);
 
@@ -792,9 +793,21 @@ test("the task drawer and full page show PR file marks, file lists, and saved mo
     10_000,
     "the orphan-survey spend records",
   );
-  assert.ok(orphan.modelCells.includes("ember-mini / cirrus-pro"));
-  assert.ok(orphan.modelCells.includes("cirrus-pro"));
+  assert.ok(orphan.modelCells.some((cell) => cell.includes("mixed models") && cell.includes("FIXTURE-ORPHAN-1: ember-mini") && cell.includes("FIXTURE-ORPHAN-2: cirrus-pro")));
+  assert.ok(orphan.modelCells.includes("ember-mini"));
   assert.match(orphan.modelTime, /observed /);
+
+  axi("open", `${baseUrl}/#/board?task=orphan-survey`);
+  const drawerSpend = await waitFor(
+    () => axiEval(`() => {
+      const row = [...document.querySelectorAll(".fr-drawer .fr-log__text")]
+        .find((node) => node.textContent.includes("FIXTURE-ORPHAN-1"));
+      return row?.textContent ?? null;
+    }`),
+    10_000,
+    "the orphan-survey drawer spend records",
+  );
+  assert.match(drawerSpend, /mixed models.*FIXTURE-ORPHAN-1: ember-mini.*FIXTURE-ORPHAN-2: cirrus-pro/);
 });
 
 test("the board and list show compact PR file marks and the insights table uses saved models", async (t) => {
@@ -901,7 +914,7 @@ test("changed views do not overflow horizontally at 375px and 1440px", async (t)
   skipIfNoAxi(t);
   for (const viewport of ["375x812x1", "1440x900x1"]) {
     axi("emulate", "--viewport", viewport);
-    for (const view of ["board", "list", "insights", "task/kite-alpha", "task/old-task", "task/orphan-survey", "task/windsock-main"]) {
+    for (const [view, heading] of [["board", "Board"], ["list", "List"], ["insights", "Insights"], ["task/kite-alpha", "kite-alpha"], ["task/old-task", "old-task"], ["task/orphan-survey", "orphan-survey"], ["task/windsock-main", "windsock-main"]]) {
       axi("open", `${baseUrl}/#/${view}`);
       const result = await waitFor(
         () => {
@@ -911,7 +924,7 @@ test("changed views do not overflow horizontally at 375px and 1440px", async (t)
             scrollW: document.documentElement.scrollWidth,
             innerW: window.innerWidth,
           })`);
-          return r.hash === `#/${view}` && r.heading && r.heading !== "Loading…" ? r : null;
+          return r.hash === `#/${view}` && r.heading === heading ? r : null;
         },
         10_000,
         `${view} at ${viewport}`,

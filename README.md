@@ -120,14 +120,14 @@ The collector finds GitHub pull request URLs already recorded in the home:
 - PR URLs in `data/backlog.md`
 - PR URLs in `state/secondmate-summary-cache/*.json`
 
-For each PR, it reads PR metadata and every page of changed files through the installed `gh` command, read-only. It saves the URL, head commit, state (`open`, `merged`, or `closed`), read time, and file paths. A merged or closed PR is not read again on later runs. A PR that cannot be read is saved as `measured: false` with the reason and read time. One failed read does not stop the other PRs, and a failed read never replaces an earlier measured record. Existing records for URLs no longer found in the home stay in the file.
+For each PR, it reads PR metadata and every page of changed files through the installed `gh` command, read-only. It saves the URL, head commit, state (`open`, `merged`, or `closed`), read time, and file paths. The collector skips later reads for merged PRs with a saved measurement. It reads closed, unmerged PRs again. It accepts a file list only when the unique paths match the changed-file count from GitHub. A PR that cannot be read is saved as `measured: false` with a short reason and the read time. One failed read does not stop the other PRs, and a failed read never replaces an earlier measured record. Existing records for URLs no longer found in the home stay in the file.
 
-`pr-files.json` has `version: 1`, `updated_at`, and `prs`. A measured record has `url`, `measured: true`, `state`, `head`, `read_at`, and `files`. An unmeasured record has `url`, `measured: false`, `read_at`, and `reason`.
+`pr-files.json` has `version: 1`, `updated_at`, and `prs`. A measured record has `url`, `measured: true`, `state`, `head`, `read_at`, and `files`. A file is a path string, or an object with `path` and `previousPath` for a rename. A rename counts as one changed file and can get marks from both paths. An unmeasured record has `url`, `measured: false`, `read_at`, and `reason`.
 
 The `lib/pr-files.mjs` module owns the path rules for the three marks. Path segment and file name matching is case-insensitive, except the trailing `Test`/`Tests` form requires a capital `T`:
 
 - **Tests:** a directory segment named `test`, `tests`, `__tests__`, `spec`, or `specs`; or a file name matching `*.test.*`, `*.spec.*`, `test_*.*`, `*_test.*`, `*Test.*`, or `*Tests.*`.
-- **Baselines:** a directory segment named `baseline`, `baselines`, `__snapshots__`, or `snapshots`; or an image file (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.avif`, `.heic`) whose name contains `baseline`, `snapshot`, or `reference`.
+- **Baselines:** an image file (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.avif`, `.heic`) in a directory named `baseline`, `baselines`, `__snapshots__`, or `snapshots`, or with `baseline`, `snapshot`, or `reference` in its file name.
 - **CI workflows:** a file under `.github/workflows/`; or `.gitlab-ci.yml`, `.circleci/config.yml`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, or `Jenkinsfile`.
 
 A file can match more than one mark. The app counts matching files per mark and keeps the full file list available.
@@ -139,13 +139,13 @@ For each task, the collector saves harness, model, effort, source, observed time
 - `state/*.meta` while the task lives; its `spawn_gen=s<epoch>...` value records the launch time
 - `data/<id>/dispatch-resolution.json` after cleanup, when its status is `clear` and its profile carries a value
 
-The collector keeps entries already saved when their source files are gone. A relaunch that changes the profile adds a history segment instead of overwriting the old one. `models.json` has `version: 1`, `updated_at`, and `tasks`, keyed by task id. Each task has `harness`, `model`, `effort`, `source`, `observed_at`, and `segments[]`, where each segment has the same profile fields, `source`, `since` (recorded launch time or `null`), and `observed_at`.
+The collector keeps entries already saved when their source files are gone. A relaunch that changes the profile adds a history segment instead of overwriting the old one. `models.json` has `version: 1`, `updated_at`, and `tasks`, keyed by task id. Each task has `harness`, `model`, `effort`, `source`, `observed_at`, and `segments[]`, where each segment has the same profile fields, `source`, `since` (recorded launch time or `null`), `observed_at`, and `spawn_gen` when the source records it.
 
-When a task has one saved profile, that profile supplies the model for the task and its spend records, including cleaned-up tasks whose dispatch resolution remains. When saved history holds more than one profile, a spend run gets a profile only when a recorded launch time covers its recorded run time; other runs stay `model not recorded`. A row that spans several models shows all of them instead of one model for every run. The app never guesses a model from a repository, branch, or current task record.
+Spend runs use their recorded launch generation or start time to select a saved profile. A single untimed profile can cover earlier spend, including spend for a cleaned-up task with a dispatch resolution. A conflicting untimed profile can leave runs without a recorded model. The drawer and full page show the model for each run. Insights counts each run under its model and reports unsplit token and purpose totals under “mixed models.”
 
 ### Collector guarantees
 
-The collector opens home files for reading only. It writes `pr-files.json` and `models.json` through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its only network or external call is the read-only `gh` command for PR metadata and changed files. It changes no other file in the home.
+The collector uses mode `0700` for `data/flight-recorder/` and `0600` for both cache files and their temporary files. Anyone who can open the dashboard can see the file paths of private PRs in the cache. An invalid existing cache stops collection before either cache is replaced. It writes `pr-files.json` and `models.json` through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its only network or external call is the read-only `gh` command for PR metadata and changed files. It changes no other file in the home.
 
 ## Capacity and quota files
 

@@ -41,6 +41,14 @@
       "files": [
         "docs/study.md"
       ]
+    },
+    {
+      "url": "https://github.com/example-org/paper-kites/pull/42",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-42",
+      "read_at": 1797889300,
+      "files": ["tests/followup.spec.js"]
     }
   ]
 }

@@ -332,7 +332,7 @@ function prFilesDetail(prFiles) {
         return el(
           "li",
           { class: "fr-prfile__item" },
-          el("span", { class: "fr-prfile__path mono", text: file.path }),
+          el("span", { class: "fr-prfile__path mono", text: file.previousPath ? `${file.previousPath} → ${file.path}` : file.path }),
           tags.length ? el("span", { class: "fr-prfile__tags", text: tags.join(" · ") }) : null,
         );
       });
@@ -350,13 +350,15 @@ function prFilesDetail(prFiles) {
   return el("div", { class: "fr-prfiles", "data-pr-files": "detail" }, ...blocks);
 }
 
-function spendModelLabel(row, task = null) {
-  if (!row.modelResolved) return task?.model ?? "model not recorded";
-  const models = Array.isArray(row.models) ? row.models : [];
-  const missing = row.modelUnrecorded === true;
-  if (models.length === 0) return "model not recorded";
-  const joined = models.join(" / ");
-  return missing ? `${joined} / model not recorded` : joined;
+function modelLabel(model, mixed = false) {
+  return mixed ? "mixed models" : model ?? "model not recorded";
+}
+
+function spendModelLabel(row) {
+  const label = modelLabel(row.model, row.models?.length > 1);
+  const runs = (row.runs ?? []).map((run) => `${run.id}: ${modelLabel(run.model)}`);
+  if (!runs.length) return label;
+  return [label, ...runs].join(" · ");
 }
 
 function modelDataNote(task) {
@@ -894,7 +896,7 @@ function taskPage(detail) {
                 "tr",
                 { style: { cursor: "default" } },
                 el("td", { "data-label": "Recorded", class: "nowrap mono", text: fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null) }),
-                el("td", { "data-label": "Model", class: "mono", text: spendModelLabel(row, task) }),
+                el("td", { "data-label": "Model", class: "mono fr-spend-model", text: spendModelLabel(row) }),
                 el(
                   "td",
                   { "data-label": "Source" },
@@ -1181,8 +1183,8 @@ function drawerBody(detail) {
                   "span",
                   { class: "fr-log__text" },
                   measured
-                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${spendModelLabel(row, task)} · ${row.total.invocations === undefined ? "invocations unrecorded" : row.total.invocations + " invocations"} · ${row.total.duration_ms === undefined ? "duration unrecorded" : fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
-                    : `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${spendModelLabel(row, task)} · unmeasured`,
+                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${spendModelLabel(row)} · ${row.total.invocations === undefined ? "invocations unrecorded" : row.total.invocations + " invocations"} · ${row.total.duration_ms === undefined ? "duration unrecorded" : fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
+                    : `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${spendModelLabel(row)} · unmeasured`,
                 ),
                 measured ? el("span", { class: "fm-badge fm-badge--online", text: "measured" }) : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured" }),
               );
@@ -1277,9 +1279,9 @@ function breakdownPanel(title, rows, emptyText) {
             el(
               "div",
               { class: "fr-brow" },
-              el("span", { class: "fr-brow__name", title: row.key, text: row.key ?? "model not recorded" }),
+              el("span", { class: "fr-brow__name", title: modelLabel(row.key, row.mixed), text: modelLabel(row.key, row.mixed) }),
               el("span", { class: "fr-brow__bar" }, el("span", { class: "fr-brow__fill", style: { width: `${((sumRecorded([row.tokensIn, row.tokensOut])) / maxTokens) * 100}%` } })),
-              el("span", { class: "fr-brow__val", text: `${fmtTokens(sumRecorded([row.tokensIn, row.tokensOut]))} tok · ${row.runs} runs` }),
+              el("span", { class: "fr-brow__val", text: `${fmtTokens(sumRecorded([row.tokensIn, row.tokensOut]))} tok${row.mixed ? "" : ` · ${row.runs} runs`}` }),
             ),
           ),
         );
@@ -1439,7 +1441,7 @@ function insightsView() {
             "div",
             { class: "fr-panel" },
             el("p", { class: "fr-panel__note", text: `Models come from saved task model data and recorded run times; runs without a recorded model stay unrecorded.${state.snap.saved?.modelsUpdatedAt ? ` Model data saved ${fmtEpoch(state.snap.saved.modelsUpdatedAt)}.` : ""}` }),
-            el("ul", {}, ...win.byModel.map((row) => el("li", { text: `${row.key ?? "model not recorded"} · ${row.runs} rounds` }))),
+            el("ul", {}, ...win.byModel.filter((row) => !row.mixed).map((row) => el("li", { text: `${modelLabel(row.key, row.mixed)} · ${row.runs} rounds` }))),
             win.matrix.length ? el(
               "div",
               { class: "fr-matrixwrap" },
@@ -1454,7 +1456,7 @@ function insightsView() {
                     el(
                       "tr",
                       {},
-                      el("td", { text: row.model ?? "model not recorded" }),
+                      el("td", { text: modelLabel(row.model, row.mixed) }),
                       el("td", { text: row.purpose }),
                       el("td", { text: String(row.invocations ?? "—") }),
                       el("td", { text: fmtDuration(row.durationMs) }),

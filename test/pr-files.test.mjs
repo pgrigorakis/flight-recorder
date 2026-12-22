@@ -20,6 +20,8 @@ test("classifyPrFile marks tests, baselines, and CI workflows by path rule", () 
     ["test/baselines/frame.png", { tests: true, baselines: true, ci: false }],
     ["snapshots/home.webp", { tests: false, baselines: true, ci: false }],
     ["design/home-baseline.png", { tests: false, baselines: true, ci: false }],
+    ["baselines/README.md", { tests: false, baselines: false, ci: false }],
+    ["__snapshots__/a.txt", { tests: false, baselines: false, ci: false }],
     ["docs/baseline-notes.md", { tests: false, baselines: false, ci: false }],
     ["assets/logo.png", { tests: false, baselines: false, ci: false }],
     [".github/workflows/ci.yml", { tests: false, baselines: false, ci: true }],
@@ -67,7 +69,7 @@ test("summarizePrFiles and detailPrFiles distinguish measured, failed, and missi
         files: ["test/a.test.js", "assets/baselines/a.png", ".github/workflows/ci.yml"],
       },
     ],
-    ["https://github.com/example-org/a/pull/2", { url: "https://github.com/example-org/a/pull/2", measured: false, read_at: 200, reason: "rate limited" }],
+    ["https://github.com/example-org/a/pull/2", { url: "https://github.com/example-org/a/pull/2", measured: false, read_at: 200, reason: "GitHub read failed" }],
   ]);
   const summary = summarizePrFiles(
     [
@@ -102,7 +104,7 @@ test("summarizePrFiles and detailPrFiles distinguish measured, failed, and missi
   assert.deepEqual(detail[0].counts, { tests: 1, baselines: 1, ci: 1 });
   assert.deepEqual(detail[0].files[0], { path: "test/a.test.js", marks: { tests: true, baselines: false, ci: false } });
   assert.equal(detail[1].measured, false);
-  assert.equal(detail[1].reason, "rate limited");
+  assert.equal(detail[1].reason, "GitHub read failed");
   assert.equal(detail[1].readAt, 200);
   assert.equal(detail[2].missing, true);
   assert.equal(detail[2].measured, false);
@@ -122,7 +124,7 @@ test("parsePrFilesData validates JSON, records, duplicates, and state", () => {
     version: 1,
     updated_at: 100,
     prs: [
-      { url: "https://github.com/example-org/a/pull/1", measured: true, state: "open", head: "abc", read_at: 100, files: ["a.js", "a.js"] },
+      { url: "https://github.com/example-org/a/pull/1", measured: true, state: "open", head: "abc", read_at: 100, files: ["a.js"] },
       { url: "https://github.com/example-org/a/pull/2", measured: false, read_at: 100, reason: "gh failed" },
     ],
   };
@@ -170,4 +172,19 @@ test("parseModelsData validates task entries and segments", () => {
   assert.match(bad.errors[0].message, /segment 1/);
   const badEntry = parseModelsData(JSON.stringify({ version: 1, tasks: { task: { model: 7, segments: [] } } }), "models.json");
   assert.equal(badEntry.errors[0].severity, "error");
+});
+
+test("PR file details and counts include marks from both sides of a rename", () => {
+  const url = "https://github.com/example-org/a/pull/1";
+  const saved = new Map([[url, { measured: true, files: [
+    { path: "src/a.js", previousPath: "test/a.js" },
+    { path: "assets/a.png", previousPath: "baselines/a.png" },
+    { path: ".github/workflows/build.yml", previousPath: ".github/workflows/ci.yml" },
+  ] }]]);
+  const [detail] = detailPrFiles([url], saved);
+  assert.equal(detail.total, 3);
+  assert.deepEqual(detail.counts, { tests: 1, baselines: 1, ci: 1 });
+  assert.equal(detail.files[0].previousPath, "test/a.js");
+  const compact = summarizePrFiles([url], saved);
+  assert.deepEqual([compact.files, compact.tests, compact.baselines, compact.ci], [3, 1, 1, 1]);
 });

@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { extractPrUrls, parseMetaFile, parsePrFilesData, parseModelsData } from "../lib/parse.mjs";
+
+import { normalizeProfile, spawnEpoch } from "../lib/saved.mjs";
+import { PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
 
 const GH_TIMEOUT_MS = 30_000;
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([0-9]+)$/;
@@ -62,10 +65,10 @@ async function readOptional(path) {
 }
 
 async function writeJsonAtomic(dir, name, value) {
-  await mkdir(dir, { recursive: true });
   const tmp = join(dir, `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-  const handle = await open(tmp, "w", 0o644);
+  const handle = await open(tmp, "wx", 0o600);
   try {
+    await handle.chmod(0o600);
     await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
     await handle.sync();
     await handle.close();
@@ -118,75 +121,64 @@ function execGh(args) {
       "gh",
       args,
       { timeout: GH_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: process.env },
-      (error, stdout, stderr) => {
-        resolvePromise({ error, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
-      },
+      (error, stdout) => resolvePromise({ error, stdout }),
     );
   });
 }
 
-function ghFailure(result) {
-  if (result.error?.code === "ENOENT") return "gh command not found";
-  const line = result.stderr.trim().split("\n").find((item) => item.trim() !== "");
-  if (line) return `gh api failed: ${line.trim()}`;
-  if (result.error) return `gh api failed: ${result.error.message}`;
-  return "gh api failed with an unknown error";
+async function ghJson(args, invalidReason) {
+  const { error, stdout } = await execGh(args);
+  if (error) throw new Error(error.code === "ENOENT" ? PR_READ_FAILURE.unavailable : PR_READ_FAILURE.read);
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw new Error(invalidReason);
+  }
 }
 
 async function readPr(url) {
-  const match = PR_URL_RE.exec(url);
-  if (!match) throw new Error("unsupported PR URL");
-  const [, owner, repo, number] = match;
-  const metaResult = await execGh(["api", `repos/${owner}/${repo}/pulls/${number}`]);
-  if (metaResult.error) throw new Error(ghFailure(metaResult));
-  let meta;
-  try {
-    meta = JSON.parse(metaResult.stdout);
-  } catch {
-    throw new Error("gh api returned invalid PR metadata JSON");
+  const [, owner, repo, number] = PR_URL_RE.exec(url);
+  const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
+  const meta = await ghJson(["api", endpoint], PR_READ_FAILURE.metadata);
+  const head = typeof meta?.head?.sha === "string" ? meta.head.sha.trim() : "";
+  if (!["open", "closed"].includes(meta?.state) || typeof meta.merged !== "boolean" ||
+    (meta.merged && meta.state !== "closed") || !head || !Number.isSafeInteger(meta.changed_files) || meta.changed_files < 0) {
+    throw new Error(PR_READ_FAILURE.metadata);
   }
-  if (meta === null || typeof meta !== "object" || Array.isArray(meta)) throw new Error("gh api returned invalid PR metadata JSON");
-  const rawState = typeof meta.state === "string" ? meta.state.toLowerCase() : "";
-  const state = meta.merged === true || rawState === "merged" ? "merged" : rawState === "closed" ? "closed" : rawState === "open" ? "open" : null;
-  if (!state) throw new Error("gh api PR metadata has no recognized state");
-  const head = typeof meta.head?.sha === "string" ? meta.head.sha.trim() : typeof meta.headRefOid === "string" ? meta.headRefOid.trim() : "";
-  if (!head) throw new Error("gh api PR metadata has no head commit");
-  const filesResult = await execGh(["api", "--paginate", "--slurp", `repos/${owner}/${repo}/pulls/${number}/files?per_page=100`]);
-  if (filesResult.error) throw new Error(ghFailure(filesResult));
-  let payload;
-  try {
-    payload = JSON.parse(filesResult.stdout);
-  } catch {
-    throw new Error("gh api returned invalid PR files JSON");
-  }
-  const pages = Array.isArray(payload) ? payload : [];
-  const items = [];
-  for (const page of pages) {
-    if (Array.isArray(page)) items.push(...page);
-    else if (page !== null && typeof page === "object") items.push(page);
-    else throw new Error("gh api PR files JSON has an invalid page");
-  }
-  const files = [];
-  for (const item of items) {
-    if (item === null || typeof item !== "object" || typeof item.filename !== "string" || item.filename.trim() === "") {
-      throw new Error("gh api PR files JSON has an entry without a filename");
+  const pages = await ghJson(["api", "--paginate", "--slurp", `${endpoint}/files?per_page=100`], PR_READ_FAILURE.files);
+  if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) throw new Error(PR_READ_FAILURE.files);
+  const files = new Map();
+  for (const item of pages.flat()) {
+    const path = item?.filename;
+    if (typeof path !== "string" || !path.trim() || files.has(path)) throw new Error(PR_READ_FAILURE.files);
+    if (item.status === "renamed") {
+      const previousPath = item.previous_filename;
+      if (typeof previousPath !== "string" || !previousPath.trim()) throw new Error(PR_READ_FAILURE.files);
+      files.set(path, { path, previousPath });
+    } else {
+      files.set(path, path);
     }
-    files.push(item.filename);
   }
-  files.sort();
-  return { state, head, files: [...new Set(files)] };
+  if (files.size !== meta.changed_files) throw new Error(PR_READ_FAILURE.files);
+  return { state: meta.merged ? "merged" : meta.state, head, files: [...files.keys()].sort().map((path) => files.get(path)) };
 }
 
-async function loadExistingPrs(path) {
-  const text = await readOptional(path);
-  if (text === null) return [];
-  const parsed = parsePrFilesData(text, "data/flight-recorder/pr-files.json");
-  return parsed.data?.prs ?? [];
+async function loadCache(path, parse, empty) {
+  let text;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return empty;
+    throw error;
+  }
+  const { data, errors } = parse(text, path);
+  if (errors.length || !data) throw new Error(`${path}: ${errors.map((error) => error.message).join("; ")}`);
+  return data;
 }
 
 async function collectPrFiles(home, now) {
   const path = join(home, "data", "flight-recorder", "pr-files.json");
-  const existing = await loadExistingPrs(path);
+  const { prs: existing } = await loadCache(path, parsePrFilesData, { prs: [] });
   const records = new Map(existing.map((record) => [record.url, record]));
   const discovered = await discoverPrUrls(home);
   let measured = 0;
@@ -194,7 +186,7 @@ async function collectPrFiles(home, now) {
   let skipped = 0;
   for (const url of discovered) {
     const previous = records.get(url);
-    if (previous?.measured === true && (previous.state === "merged" || previous.state === "closed")) {
+    if (previous?.measured === true && previous.state === "merged") {
       skipped += 1;
       continue;
     }
@@ -203,7 +195,7 @@ async function collectPrFiles(home, now) {
       records.set(url, { url, measured: true, state: info.state, head: info.head, read_at: now, files: info.files });
       measured += 1;
     } catch (err) {
-      const reason = String(err?.message ?? err).slice(0, 400);
+      const reason = prReadReason(err.message);
       failed += 1;
       if (previous?.measured === true) continue;
       records.set(url, { url, measured: false, read_at: now, reason });
@@ -211,25 +203,12 @@ async function collectPrFiles(home, now) {
   }
   return {
     data: { version: 1, updated_at: now, prs: [...records.values()].sort((a, b) => a.url.localeCompare(b.url)) },
-    stats: { discovered: discovered.length, measured, failed, skipped },
+    stats: { measured, failed, skipped },
   };
-}
-
-function profileOf(value) {
-  const clean = (field) => (typeof field === "string" && field.trim() !== "" ? field.trim() : null);
-  return { harness: clean(value?.harness), model: clean(value?.model), effort: clean(value?.effort) };
 }
 
 function profileKey(profile) {
   return JSON.stringify([profile.harness, profile.model, profile.effort]);
-}
-
-function parseSpawnGen(value) {
-  if (typeof value !== "string") return null;
-  const match = /^s(\d+)(?:\.|$)/.exec(value.trim());
-  if (!match) return null;
-  const epoch = Number(match[1]);
-  return Number.isSafeInteger(epoch) && epoch > 0 ? epoch : null;
 }
 
 async function observeMetas(home, now) {
@@ -240,13 +219,14 @@ async function observeMetas(home, now) {
     if (text === null) continue;
     const parsed = parseMetaFile(text, `state/${entry.name}`);
     if (parsed.meta.kind === "secondmate") continue;
-    const profile = profileOf(parsed.meta);
+    const profile = normalizeProfile(parsed.meta);
     if (!profile.harness && !profile.model && !profile.effort) continue;
     observations.push({
       task: entry.name.slice(0, -".meta".length),
       ...profile,
       source: `state/${entry.name}`,
-      since: parseSpawnGen(parsed.meta.spawn_gen),
+      since: spawnEpoch(parsed.meta.spawn_gen),
+      ...(parsed.meta.spawn_gen ? { spawn_gen: parsed.meta.spawn_gen } : {}),
       observed_at: now,
     });
   }
@@ -263,11 +243,12 @@ async function observeDispatchResolutions(home, now) {
     try {
       parsed = JSON.parse(text);
     } catch {
+      console.error(`data/${entry.name}/dispatch-resolution.json: invalid JSON`);
       continue;
     }
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     if (parsed.status !== "clear" || parsed.profile === null || typeof parsed.profile !== "object" || Array.isArray(parsed.profile)) continue;
-    const profile = profileOf(parsed.profile);
+    const profile = normalizeProfile(parsed.profile);
     if (!profile.harness && !profile.model && !profile.effort) continue;
     observations.push({
       task: entry.name,
@@ -280,19 +261,12 @@ async function observeDispatchResolutions(home, now) {
   return observations;
 }
 
-async function loadExistingModels(path) {
-  const text = await readOptional(path);
-  if (text === null) return { tasks: {} };
-  const parsed = parseModelsData(text, "data/flight-recorder/models.json");
-  return parsed.data ?? { tasks: {} };
-}
-
 function segmentProfile(segment) {
-  return profileKey(profileOf(segment));
+  return profileKey(normalizeProfile(segment));
 }
 
 function mergeModels(existing, observations, now) {
-  const tasks = {};
+  const tasks = Object.create(null);
   for (const [name, entry] of Object.entries(existing.tasks ?? {})) {
     tasks[name] = { ...entry, segments: (entry.segments ?? []).map((segment) => ({ ...segment })) };
   }
@@ -301,24 +275,27 @@ function mergeModels(existing, observations, now) {
       tasks[observation.task] = { harness: null, model: null, effort: null, source: null, observed_at: null, segments: [] };
     }
     const entry = tasks[observation.task];
-    const profile = profileOf(observation);
+    const profile = normalizeProfile(observation);
     const key = profileKey(profile);
     const sameSource = entry.segments.find(
       (segment) =>
         segment.source === observation.source &&
         segmentProfile(segment) === key &&
-        (observation.since === null ? segment.since === null || segment.since === undefined : segment.since === observation.since),
+        segment.since === observation.since &&
+        (!segment.spawn_gen || segment.spawn_gen === observation.spawn_gen),
     );
     if (sameSource) {
       sameSource.observed_at = observation.observed_at;
+      if (observation.spawn_gen) sameSource.spawn_gen = observation.spawn_gen;
       continue;
     }
-    const sameProfile = entry.segments.some((segment) => segmentProfile(segment) === key);
-    if (sameProfile && observation.since === null) continue;
+    if (observation.since === null && entry.segments.some((segment) =>
+      segment.since !== null && segment.observed_at === now && segmentProfile(segment) === key)) continue;
     entry.segments.push({
       ...profile,
       source: observation.source,
       since: observation.since,
+      ...(observation.spawn_gen ? { spawn_gen: observation.spawn_gen } : {}),
       observed_at: observation.observed_at,
     });
   }
@@ -351,9 +328,9 @@ function mergeModels(existing, observations, now) {
 
 async function collectModels(home, now) {
   const path = join(home, "data", "flight-recorder", "models.json");
-  const existing = await loadExistingModels(path);
+  const existing = await loadCache(path, parseModelsData, { tasks: Object.create(null) });
   const observations = [...(await observeMetas(home, now)), ...(await observeDispatchResolutions(home, now))];
-  return { data: mergeModels(existing, observations, now), stats: { tasks: Object.keys(existing.tasks ?? {}).length } };
+  return mergeModels(existing, observations, now);
 }
 
 async function main() {
@@ -366,12 +343,21 @@ async function main() {
   const home = resolve(opts.home);
   const now = opts.now ?? Math.floor(Date.now() / 1000);
   const outputDir = join(home, "data", "flight-recorder");
+  await mkdir(outputDir, { recursive: true, mode: 0o700 });
+  await chmod(outputDir, 0o700);
+  for (const file of ["pr-files.json", "models.json"]) {
+    try {
+      await chmod(join(outputDir, file), 0o600);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
   const prResult = await collectPrFiles(home, now);
   const modelsResult = await collectModels(home, now);
   await writeJsonAtomic(outputDir, "pr-files.json", prResult.data);
-  await writeJsonAtomic(outputDir, "models.json", modelsResult.data);
+  await writeJsonAtomic(outputDir, "models.json", modelsResult);
   console.log(
-    `collected ${prResult.data.prs.length} PR records (${prResult.stats.measured} read, ${prResult.stats.failed} failed, ${prResult.stats.skipped} merged/closed skipped) and ${Object.keys(modelsResult.data.tasks).length} task models`,
+    `collected ${prResult.data.prs.length} PR records (${prResult.stats.measured} read, ${prResult.stats.failed} failed, ${prResult.stats.skipped} merged skipped) and ${Object.keys(modelsResult.tasks).length} task models`,
   );
 }
 

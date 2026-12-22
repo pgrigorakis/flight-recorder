@@ -309,5 +309,5 @@ test("summary cache omits links outside GitHub pull requests", () => {
       { id: "elsewhere", pr_url: "https://example.com/kites/pull/42" },
     ],
   }), "fixture.json");
-  assert.deepEqual(summary.landed.map((ticket) => ticket.prUrl), ["https://github.com/example-org/kites/pull/42", null, null]);
+  assert.deepEqual(summary.landed.map((ticket) => ticket.prUrls), [["https://github.com/example-org/kites/pull/42"], [], []]);
 });

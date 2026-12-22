@@ -309,15 +309,15 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   const w30 = body.insights.windows[30];
   assert.equal(w30.totals.runs, 4);
   assert.equal(w30.totals.tokensIn, 2_001_000);
-  assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["claude", "pi", "unknown"]);
+  assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["pi", "unknown"]);
 
   const w90 = body.insights.windows[90];
   assert.equal(w90.totals.runs, 6);
   assert.equal(w90.totals.tokensIn, 2_181_000);
-  assert.deepEqual(w90.matrix.filter((m) => m.purpose === "review").map((m) => [m.model, m.tokensIn, m.cacheHitPct]), [
-    ["atlas-7b", 600_000, 80],
-    [null, 430_000, 50],
-    ["nimbus-x1", 1_000, 50],
+  assert.deepEqual(w90.matrix.filter((m) => m.purpose === "review").map((m) => [m.model, m.mixed ?? false, m.tokensIn, m.cacheHitPct]), [
+    ["atlas-7b", false, 600_000, 80],
+    [null, false, 401_000, 50],
+    [null, true, 30_000, 50],
   ]);
 
   assert.equal(w90.cycle.tasks, 6);
@@ -918,8 +918,13 @@ test("saved PR files and models drive tasks, spend records, and insights", async
     ],
   );
   const windsockDetail = (await getJson("/api/task/windsock-main")).body;
+  assert.equal(windsockDetail.task.model, "nimbus-x1");
+  assert.equal(windsockDetail.spendRows[0].runs[0].model, null);
   assert.equal(windsockDetail.prFiles[0].measured, false);
-  assert.match(windsockDetail.prFiles[0].reason, /fixture read failure/);
+  assert.equal(windsockDetail.prFiles[0].reason, "GitHub read failed");
+  const followup = (await getJson("/api/task/kite-followup")).body;
+  assert.equal(followup.prFiles[0].files[0].path, "tests/followup.spec.js");
+  assert.equal(taskBy(body, "kite-followup").prFiles.tests, 1);
   assert.equal(windsockDetail.prFiles[0].readAt, 1797889200);
   const betaDetail = (await getJson("/api/task/kite-beta")).body;
   assert.equal(betaDetail.prFiles[0].missing, true);
@@ -936,13 +941,13 @@ test("saved PR files and models drive tasks, spend records, and insights", async
   const w90 = body.insights.windows[90];
   const oldGroup = w90.byModel.find((row) => row.key === "nimbus-x1");
   assert.ok(oldGroup, "saved model appears in the Insights model breakdown");
-  assert.equal(oldGroup.tokensIn, 81_000);
+  assert.equal(oldGroup.tokensIn, 80_000);
   const lintRow = w90.matrix.find((row) => row.model === "nimbus-x1" && row.purpose === "lint");
   assert.equal(lintRow.tokensIn, 80_000);
   assert.equal(body.saved.prFilesUpdatedAt, 1797889300);
   assert.equal(body.saved.modelsUpdatedAt, 1797889500);
   const sources = body.health.sources;
-  assert.equal(sources.find((source) => source.name === "PR files").rows, 4);
+  assert.equal(sources.find((source) => source.name === "PR files").rows, 5);
   assert.equal(sources.find((source) => source.name === "task models").rows, 3);
 });
 
@@ -957,6 +962,11 @@ test("saved model history assigns each run by recorded time instead of one model
   assert.equal(measured.model, null, "a row spanning models is not given one model");
   assert.deepEqual(measured.models, ["ember-mini", "cirrus-pro"]);
   assert.equal(measured.modelUnrecorded, false);
+  const groups = body.insights.windows[90].byModel;
+  assert.equal(groups.find((row) => row.key === "ember-mini").runs, 1);
+  assert.equal(groups.find((row) => row.key === "cirrus-pro").runs, 1);
+  assert.equal(groups.find((row) => row.mixed).runs, 0);
+  assert.equal(groups.find((row) => row.mixed).tokensIn, measured.total.input_tokens.total);
   assert.deepEqual(measured.runs.map((run) => [run.id, run.model]), [
     ["FIXTURE-ORPHAN-1", "ember-mini"],
     ["FIXTURE-ORPHAN-2", "cirrus-pro"],

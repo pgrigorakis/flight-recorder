@@ -75,9 +75,28 @@ test("a row without runs resolves from its recorded time", () => {
   assert.equal(before.modelUnrecorded, true);
 });
 
-test("no saved model data leaves rows unresolved for the task fallback", () => {
+test("no saved model data leaves runs without a recorded model", () => {
   const resolved = resolveSpendRowModels({ task: "t", runs: [run("a", 100)] }, null);
   assert.equal(resolved.modelResolved, false);
   assert.equal(resolved.modelUnrecorded, true);
   assert.equal(resolved.runs[0].model, null);
+});
+
+test("a later untimed dispatch profile leaves the possible relaunch interval unrecorded", () => {
+  const segments = [
+    { model: "atlas", source: "state/t.meta", since: 500, observed_at: 600 },
+    { model: "nimbus", source: "data/t/dispatch-resolution.json", since: null, observed_at: 900 },
+  ];
+  const resolved = resolveSpendRowModels({ runs: [run("known", 550), run("uncertain", 800)] }, entry(segments));
+  assert.deepEqual(resolved.runs.map(({ model }) => model), ["atlas", null]);
+});
+
+test("launch generation and start time resolve delayed summaries", () => {
+  const segments = [
+    { model: "atlas", source: "state/t.meta", since: 500, spawn_gen: "s500.1", observed_at: 600 },
+    { model: "nimbus", source: "state/t.meta", since: 1000, spawn_gen: "s1000.2", observed_at: 1200 },
+  ];
+  const delayed = { runs: [], recorded_at: iso(1300), since: iso(550) };
+  assert.equal(resolveSpendRowModels(delayed, entry(segments)).model, "atlas");
+  assert.equal(resolveSpendRowModels({ ...delayed, since: iso(1200), spawn_gen: "s500.1" }, entry(segments)).model, "atlas");
 });
