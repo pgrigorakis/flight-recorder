@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { cp, mkdtemp, readFile, readdir, stat, rm, appendFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -485,6 +485,64 @@ test("appending a status line triggers a live SSE update and a refold", async ()
   assert.equal(beta.counts.lines, 7);
   assert.match(beta.lastEvent.text, /e2e live probe line/);
   assert.equal(beta.stage, "working");
+});
+
+async function waitForChangeEvent() {
+  const controller = new AbortController();
+  let markConnected;
+  const connected = new Promise((resolve) => {
+    markConnected = resolve;
+  });
+  const ssePromise = (async () => {
+    const res = await fetch(`${baseUrl}/api/events`, { signal: controller.signal });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    await reader.read();
+    markConnected();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return false;
+      buf += decoder.decode(value, { stream: true });
+      if (buf.includes("event: change")) return true;
+    }
+  })();
+  await connected;
+  const settled = ssePromise.catch(() => false);
+  return {
+    async changed() {
+      const timeout = new Promise((resolve) => setTimeout(() => resolve("timeout"), 8000));
+      const result = await Promise.race([settled, timeout]);
+      controller.abort();
+      return result;
+    },
+  };
+}
+
+test("adding slot-capacity and quota files triggers a live SSE update", async () => {
+  const slotPath = join(tmpHome, "data", "slots-live-test.json");
+  const quotaPath = join(tmpHome, "data", "quota-live-test.json");
+  try {
+    const slotsWatch = await waitForChangeEvent();
+    await writeFile(slotPath, JSON.stringify({ hosts: [{ name: "test-host", role: "runner" }], caps: [{ provider: "LiveQwen", slots: 2, in_use: 0 }] }));
+    assert.equal(await slotsWatch.changed(), true, "SSE change event arrives after adding a slot file");
+    const afterSlots = await getJson("/api/snapshot");
+    assert.equal(afterSlots.body.fleet.slots.caps[0].provider, "LiveQwen");
+
+    const quotaWatch = await waitForChangeEvent();
+    await writeFile(
+      quotaPath,
+      JSON.stringify({
+        providers: [{ provider: "LiveQwen", window: "1h", since: "2026-12-21T23:00:00Z", resets_at: "2026-12-22T00:00:00Z", used: 1, limit: 10, unit: "requests" }],
+      }),
+    );
+    assert.equal(await quotaWatch.changed(), true, "SSE change event arrives after adding a quota file");
+    const afterQuota = await getJson("/api/snapshot");
+    assert.equal(afterQuota.body.quota.available, true);
+    assert.equal(afterQuota.body.quota.providers[0].provider, "LiveQwen");
+  } finally {
+    await Promise.all([unlink(slotPath).catch(() => {}), unlink(quotaPath).catch(() => {})]);
+  }
 });
 
 test("the home directory is never written by the server", async () => {

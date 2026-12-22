@@ -6,10 +6,10 @@ One server process serves the app and the data. No build step, no framework, no 
 
 ## Run it
 
-Requires Node 22 or newer. Point `--home` at a Firstmate home directory.
+Requires Node 22 or newer. Replace the example path with your Firstmate home directory.
 
 ```sh
-node server.mjs --home <FM_HOME> --port 4317
+node server.mjs --home "/path/to/firstmate-home" --port 4317
 ```
 
 Then open http://127.0.0.1:4317. The default bind address is 127.0.0.1; use `--host` to change it.
@@ -20,13 +20,15 @@ npm test    # unit and E2E tests against a synthetic fixture home
 npm run lint
 ```
 
+The browser suite uses `chrome-devtools-axi` from PATH.
+
 ## Views
 
 - **Inbox** — open needs-decision and blocked items with age, plus open secondmate decisions.
-- **Board / List** — tickets by stage, or a flat list. The toggle is remembered in localStorage; filters live in the URL. The board shows Done from the last 7 days and says how many older ones are hidden; tickets whose stage no source carries are counted in a note and shown in List.
+- **Board / List** — tickets by stage or in a table. When a URL has no fragment, the app opens the last view selected with the Board/List toggle, or Inbox if no choice is saved. Filters live in the URL. Board counts and hides Done tickets with a recorded completion time more than 7 days old. It also counts tickets with no known stage and directs users to List to see them.
 - **Task drawer and full page** — stage timeline, status log, meta, pipeline runs, tokens, cache hit percent.
 - **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and project; cycle-time p50/p90; loop counts; a purpose-by-model matrix.
-- **Fleet** — hosts and secondmates: cached summary as-of time with a stale flag past 24 hours, open decisions, and the tickets each secondmate carries. Slot capacity comes from `data/slots*.json` (host topology and provider caps such as the 2-slot Qwen cap). Quota runway comes from `data/quota*.json`: per-provider windows with used/limit, computed runway, reset clocks, and markers where a task moved provider.
+- **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. See [Ticket model](#ticket-model) for summary freshness and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
 - **Activity** — newest-first outcome log.
 - **Health** — parse errors, warnings, and data freshness.
 - **Cmd+K** — jump palette.
@@ -40,10 +42,10 @@ A ticket is one record, merged by home plus task id across every source:
 1. `state/*.status` wins for the current stage. A record with `kind=secondmate` is not a ticket; it appears in Fleet, and its open decisions appear in Inbox.
 2. `data/backlog.md` contributes Queued, In flight, and Done tickets. A `[x]` item is Done whatever its section says. An expired `hold-until` is not an open hold.
 3. `state/secondmate-summary-cache/` contributes active children, queued items, and landed items, with the secondmate as host. A cached queued item with a captain hold that is actionable is Needs you; other holds are Blocked. A cache older than 24 hours is flagged stale, and every remote ticket shows its `as of` time.
-4. `data/pipeline-spend.jsonl` contributes past tickets with timings and tokens. A task that exists only here has no stage: it shows Unknown, and its durations stay unmeasured.
+4. `data/pipeline-spend.jsonl` contributes past tickets with pipeline run timings and tokens. A task that exists only here shows Unknown for its stage and has no measured stage durations.
 5. `state/branch-outcomes.jsonl` never creates a ticket; it annotates the Activity feed.
 
-The app never invents a stage or a duration. A source that carries no date carries no age, and the view says so.
+The app never invents a stage or a duration. When a hold has no date, its card shows the age reported by the source or “age unknown,” and its timeline omits the hold marker.
 
 ## Data sources
 
@@ -58,17 +60,27 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `data/projects.md` | project registry |
 | `data/secondmates.md` | secondmate registry: host, scope |
 | `data/backlog.md` | backlog tickets: Queued, In flight, Done, with holds |
-| `state/secondmate-summary-cache/` | remote secondmate summaries: children, queued, landed, holds, decisions; tickets carry the secondmate as host and an as-of time |
-| `data/slots*.json` | host and slot topology: `hosts` (`name`, `role`, `location`) and `caps` (`provider`, `slots`, `in_use`, `host`, `note`) |
-| `data/quota*.json` | quota runway: `providers` (`provider`, `window`, `since`, `resets_at`, `used`, `limit`, `unit`) and `switches` (`task`, `at`, `from`, `to`, `reason`) |
+| `state/secondmate-summary-cache/` | remote summaries, holds, and decisions. See [Ticket model](#ticket-model). |
 
-Quota files are read only from the home. No live quota calls are made; when no quota file carries provider windows, the panel shows "no data".
-Malformed or truncated lines never crash the app; they surface in the Health panel with file, line, and snippet.
+Health lists parse errors with the file and line. It includes a snippet when the parser captures one.
+
+### Capacity and quota files
+
+Fleet matches these JSON file names in `data/` without regard to case.
+
+| File name | Arrays and fields |
+| --- | --- |
+| `slot*.json` | `hosts` (`name`, `role`, `location`) and `caps` (`provider`, `slots`, `in_use`, `host`, `note`) |
+| `quota*.json` | `providers` (`provider`, `window`, `since`, `resets_at`, `used`, `limit`, `unit`) and `switches` (`task`, `at`, `from`, `to`, `reason`) |
+
+Slot capacity shows the hosts and provider caps in these files. The [slot fixture](test/fixtures/fmhome/data/slots.json) shows how to record a 2-slot Qwen cap. If the files supply neither hosts nor caps, the panel shows “No data.”
+
+Quota runway estimates the time until a provider reaches its limit at the observed usage rate, capped at the time until reset. With remaining quota and a reset time but no observed rate, it shows the time until reset. Provider switches are listed even when no quota windows are available.
 
 ## Read-only guarantee
 
 The app never writes, locks, moves, or deletes anything under the home directory. It opens files for reading only.
-It runs no Firstmate scripts, spawns no agents, and makes no network or SSH calls.
+The server runs no Firstmate scripts, spawns no agents, and makes no outbound network calls. See the [font notice](THIRD-PARTY-NOTICES.md#fonts) for browser font requests.
 The HTTP server answers GET and HEAD only; every other method gets 405.
 
 ## Design
