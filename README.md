@@ -35,10 +35,13 @@ Every container on the same Docker network can read all data without a sign-in. 
 
 Put Flight Recorder on a dedicated Docker network. Share that network only with a proxy that controls access. Create the `flight-recorder-proxy` network before deploying this Compose example, and attach your proxy to it.
 
+Set `FR_UID` and `FR_GID` to the collector account's numeric IDs on the Docker host. Run `id -u` and `id -g` as that account to get the values. The saved files are readable only by their owner. Health reports caches the dashboard cannot read.
+
 ```yaml
 services:
   flight-recorder:
     build: https://git.example.com/owner/flight-recorder.git#<commit>
+    user: "${FR_UID:-1000}:${FR_GID:-1000}"
     ports:
       - "127.0.0.1:4317:4317"
     volumes:

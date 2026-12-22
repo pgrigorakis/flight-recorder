@@ -188,7 +188,7 @@ test("parseModelsData validates task entries and segments", () => {
         effort: "max",
         source: "state/task.meta",
         observed_at: 100,
-        segments: [{ harness: "pi", model: "atlas", effort: "max", source: "state/task.meta", since: 50, spawn_gen: "s50.1", observed_at: 100 }],
+        segments: [{ harness: "pi", model: "atlas", effort: "max", source: "state/task.meta", since: 50, spawn_gen: " s50.1 ", observed_at: 100 }],
       },
     },
   };
@@ -196,6 +196,7 @@ test("parseModelsData validates task entries and segments", () => {
   assert.deepEqual(ok.errors, []);
   assert.equal(ok.data.tasks.task.model, "atlas");
   assert.equal(ok.data.tasks.task.segments[0].since, 50);
+  assert.equal(ok.data.tasks.task.segments[0].spawn_gen, "s50.1");
   const bad = parseModelsData(JSON.stringify({ version: 1, tasks: { task: { segments: [{ source: "", observed_at: null }] } } }), "models.json");
   assert.equal(bad.errors.length, 1);
   assert.match(bad.errors[0].message, /segment 1/);

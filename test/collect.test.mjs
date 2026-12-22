@@ -293,7 +293,7 @@ test("collect saves models from meta and dispatch-resolution, keeps history, and
   const workspace = await makeWorkspace();
   const { home } = workspace;
   try {
-    await put(home, "state/live.meta", "harness=pi\nmodel=atlas\neffort=max\nspawn_gen=s1000.1.2\n");
+    await put(home, "state/live.meta", "harness=pi\nmodel=atlas\neffort=max\nspawn_gen= s1000.1.2 \n");
     await put(home, "state/dual.meta", "harness=pi\nmodel=new-model\neffort=max\nspawn_gen=s1300.1.2\n");
     await put(home, "state/relaunch.meta", "harness=codex\nmodel=cirrus-pro\neffort=high\nspawn_gen=s1500.3.4\n");
     await put(home, "data/clean/dispatch-resolution.json", JSON.stringify({ task: "clean", status: "clear", profile: { harness: "claude", model: "nimbus", effort: "medium" } }));
@@ -334,6 +334,7 @@ test("collect saves models from meta and dispatch-resolution, keeps history, and
     assert.equal(models.tasks.live.observed_at, 2000);
     assert.equal(models.tasks.live.segments.length, 1);
     assert.equal(models.tasks.live.segments[0].since, 1000);
+    assert.equal(models.tasks.live.segments[0].spawn_gen, "s1000.1.2");
     assert.equal(models.tasks.clean.harness, "claude");
     assert.equal(models.tasks.clean.model, "nimbus");
     assert.equal(models.tasks.clean.effort, "medium");

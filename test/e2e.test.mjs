@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { cp, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename } from "node:fs/promises";
+import { chmod, cp, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -981,6 +981,41 @@ test("saved model history assigns each run by recorded time instead of one model
     ["FIXTURE-ORPHAN-1", "ember-mini"],
     ["FIXTURE-ORPHAN-2", "cirrus-pro"],
   ]);
+});
+
+test("unreadable saved caches appear in Health without stopping startup", async (t) => {
+  if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
+  const home = await mkdtemp(join(tmpdir(), "fr-unreadable-caches-"));
+  const cacheDir = join(home, "data", "flight-recorder");
+  let proc;
+  t.after(async () => {
+    proc?.kill("SIGTERM");
+    await chmod(cacheDir, 0o700).catch(() => {});
+    await rm(home, { recursive: true, force: true });
+  });
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  await chmod(cacheDir, 0o000);
+  proc = spawn(process.execPath, [SERVER_PATH, "--home", home, "--port", "0", "--now", String(NOW)], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const url = await waitForListening(proc);
+  const health = await fetch(url + "/api/health", { signal: AbortSignal.timeout(5000) });
+  assert.equal(health.status, 200);
+  const { errors, sources } = await health.json();
+  for (const name of ["pr-files.json", "models.json"]) {
+    const path = "data/flight-recorder/" + name;
+    assert.equal(errors.find((error) => error.file === path)?.severity, "error");
+    assert.equal(sources.find((source) => source.path === path)?.ok, false);
+  }
+  const response = await fetch(url + "/api/snapshot", { signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  assert.equal(taskBy(await response.json(), "kite-alpha").prFiles.measured, 0);
+
+  await chmod(cacheDir, 0o700);
+  await chmod(join(cacheDir, "models.json"), 0o000);
+  const recovered = await createHomeStore({ home, nowRef: NOW }).scan();
+  assert.equal(taskBy(recovered, "kite-alpha").prFiles.measured, 1);
+  assert.equal(recovered.health.sources.find((source) => source.name === "task models").ok, false);
 });
 
 test("saved data parse errors appear in Health and saved file writes trigger live SSE", async () => {
