@@ -11,7 +11,7 @@
     {"id": "c2", "kind": "scout", "state": "blocked", "repo": "paper-kites", "name": "#13 Material scan", "doing": "waiting on hold"}
   ],
   "holds": [
-    {"id": "h1", "title": "#13 Material scan", "reason": "waiting on the frame study", "source": "child", "blocked_by_ids": ["c1"]},
+    {"id": "c2", "title": "#13 Material scan", "reason": "waiting on the frame study", "source": "child", "blocked_by_ids": ["c1"]},
     {"id": "h2", "title": "Omitted blocker", "reason": "references a child this cache omitted", "source": "child", "blocked_by_ids": ["cX"]}
   ],
   "decisions_open": [],

@@ -462,7 +462,7 @@ test("the drawer and full page show an undated hold without a timeline marker", 
     schema: "fm-secondmate-home-summary.v1",
     home: "local",
     valid: true,
-    holds: [{ id: "fixture-undated-hold", blocked_by_ids: ["kite-alpha"], reason: "Confirm the fixture color" }],
+    holds: [{ id: "kite-alpha", blocked_by_ids: [], reason: "Confirm the fixture color" }],
   }));
   t.after(() => unlink(summaryPath));
   axi("open", `${baseUrl}/#/board?task=kite-alpha`);
@@ -517,4 +517,62 @@ test("a failed drawer request keeps the error message and Close button", async (
     const drawer = document.querySelector(".fr-drawer");
     return drawer?.textContent.includes("Detail unavailable") && Boolean(drawer.querySelector("button.fr-drawer__close"));
   }`), 10_000, "the failed drawer request");
+});
+
+test("Fleet refreshes the displayed runway without rebuilding its controls", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  axi("open", `${baseUrl}/#/fleet`);
+  await waitFor(() => axiEval(`() => Boolean(document.querySelector(".fr-quota__runway"))`), 10000, "Fleet");
+  await waitFor(() => axiEval(`() => {
+    if (document.querySelector("#clock-fixture")) return true;
+    const frame = document.createElement("iframe");
+    frame.id = "clock-fixture";
+    document.body.append(frame);
+    fetch("/").then((response) => response.text()).then((shell) => {
+      const setup = () => {
+        location.hash = "#/fleet";
+        window.EventSource = class { addEventListener() {} };
+        window.setInterval = (callback) => { window.tickDashboard = callback; };
+        const fetchSnapshot = window.fetch;
+        let epoch = 1797901140;
+        window.advanceClock = () => { epoch += 30; };
+        window.fetch = async (...args) => {
+          const response = await fetchSnapshot(...args);
+          if (args[0] !== "/api/snapshot") return response;
+          const snapshot = await response.json();
+          snapshot.generatedAt = epoch;
+          snapshot.fixedClock = false;
+          const qwen = snapshot.quota.providers.find((provider) => provider.provider === "Qwen");
+          qwen.resetInSeconds = qwen.resetAt - epoch;
+          qwen.runwaySeconds = qwen.resetInSeconds;
+          return new Response(JSON.stringify(snapshot));
+        };
+      };
+      frame.srcdoc = shell.replace("<head>", "<head><script>(" + setup + ")()</" + "script>");
+    });
+    return true;
+  }`), 10000, "the browser clock fixture");
+  const probe = `() => {
+    const frame = document.querySelector("#clock-fixture");
+    const doc = frame.contentDocument;
+    const runway = doc.querySelector(".fr-quota__runway");
+    if (!runway) return null;
+    return runway.textContent;
+  }`;
+  assert.equal(await waitFor(() => axiEval(probe), 10000, "the initial runway"), "runway 1m");
+  axiEval(`() => {
+    const frame = document.querySelector("#clock-fixture");
+    const doc = frame.contentDocument;
+    const button = doc.getElementById("palette-btn");
+    button.focus();
+    frame.contentWindow.advanceClock();
+    frame.contentWindow.tickDashboard();
+    return true;
+  }`);
+  await waitFor(() => axiEval(probe) === "runway 30s", 10000, "the refreshed runway");
+  assert.equal(axiEval(`() => {
+    const doc = document.querySelector("#clock-fixture").contentDocument;
+    return doc.activeElement === doc.getElementById("palette-btn");
+  }`), true);
 });

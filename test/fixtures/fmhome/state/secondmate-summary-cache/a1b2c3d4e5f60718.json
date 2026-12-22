@@ -11,10 +11,10 @@
     {"id": "k2", "kind": "scout", "state": "blocked", "repo": "windsock", "name": "#22 Survey tooling", "doing": "waiting on hold"}
   ],
   "holds": [
-    {"id": "kh1", "title": "#22 Survey tooling", "reason": "blocked by the field rig build", "source": "child", "blocked_by_ids": ["k2"]}
+    {"id": "k2", "title": "#22 Survey tooling", "reason": "blocked by the field rig build", "source": "child", "blocked_by_ids": ["k1"]}
   ],
   "decisions_open": [
-    {"id": "kd1", "title": "Survey budget", "question": "Approve the spring survey budget?", "hold_kind": "captain", "hold_until": null, "since": "2026-12-20"}
+    {"id": "kd1", "summary": "Approve the spring survey budget?", "hold_kind": "captain", "hold_until": null, "since": "2026-12-20"}
   ],
   "queued": [
     {"id": "kq1", "title": "Windsock calibration run", "question": null, "blocked_by": [], "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": null, "hold_kind": null, "hold_until": null, "hold_bucket": null, "hold_age_days": 0, "captain_actionable": false, "repo": "windsock", "kind": "ops", "since": "2026-12-19"},

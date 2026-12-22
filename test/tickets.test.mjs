@@ -169,6 +169,7 @@ test("buildTicketSet maps cached queued holds to stages and expires lapsed holds
           { id: "cq2", title: "plain item", question: null, blockedBy: [], blockedReason: null, holdReason: null, holdKind: null, holdUntil: null, holdBucket: null, holdAgeDays: 0, captainActionable: false, repo: null, kind: "ops", since: "2026-12-19" },
           { id: "cq3", title: "lapsed hold", question: null, blockedBy: [], blockedReason: null, holdReason: "Old hold", holdKind: "captain", holdUntil: "2026-12-01", holdBucket: null, holdAgeDays: 20, captainActionable: true, repo: null, kind: "ship", since: "2026-11-01" },
         ],
+        holds: [{ id: "cq1", reason: "duplicate", blockedBy: [] }, { id: "cq3", reason: "expired", blockedBy: [] }],
       }),
     ],
     backlogSections: [],
@@ -178,6 +179,7 @@ test("buildTicketSet maps cached queued holds to stages and expires lapsed holds
   });
   const byName = Object.fromEntries(set.tickets.map((t) => [t.name, t]));
   assert.equal(byName.cq1.stage, "needs_you");
+  assert.equal(byName.cq1.holds.length, 1);
   assert.equal(byName.cq1.holds[0].key, "cq1");
   assert.equal(byName.cq1.holds[0].at, 1797552000);
   assert.equal(byName.cq2.stage, "queued");
@@ -186,7 +188,7 @@ test("buildTicketSet maps cached queued holds to stages and expires lapsed holds
   assert.equal(byName.cq3.holds.length, 0);
 });
 
-test("buildTicketSet attaches summary holds to blocked children and keeps orphans", () => {
+test("buildTicketSet attaches summary holds to their owners and keeps orphans", () => {
   const set = buildTicketSet({
     statusTickets: [],
     registry: [],
@@ -197,7 +199,8 @@ test("buildTicketSet attaches summary holds to blocked children and keeps orphan
           { id: "child-2", kind: "ship", state: "blocked", repo: null, name: "#2", doing: null },
         ],
         holds: [
-          { id: "hold-a", title: "hold a", reason: "waiting", source: "child", blockedBy: ["child-2"] },
+          { id: "child-2", title: "hold a", reason: "waiting", source: "child", blockedBy: ["child-1"] },
+          { id: "child-1", title: "hold c", reason: "waiting", source: "child", blockedBy: [] },
           { id: "hold-b", title: "hold b", reason: "gone", source: "child", blockedBy: ["child-x"] },
         ],
       }),
@@ -209,7 +212,8 @@ test("buildTicketSet attaches summary holds to blocked children and keeps orphan
   });
   const child2 = set.tickets.find((t) => t.name === "child-2");
   assert.equal(child2.holds.length, 1);
-  assert.equal(child2.holds[0].key, "hold-a");
+  assert.equal(child2.holds[0].key, "child-2");
+  assert.deepEqual(set.tickets.find((t) => t.name === "child-1").holds.map((hold) => hold.key), ["child-1"]);
   assert.equal(child2.holds[0].at, null);
   assert.equal(set.orphanHolds.length, 1);
   assert.equal(set.orphanHolds[0].hold.key, "hold-b");

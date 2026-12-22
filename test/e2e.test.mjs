@@ -221,9 +221,8 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.equal(c1.secondmate, "harrier");
   assert.equal(c1.asOf, 1797661234);
   assert.equal(c1.stale, true);
-  assert.equal(c1.holds.length, 1);
-  assert.equal(c1.holds[0].key, "h1");
-  assert.equal(c1.holds[0].at, null);
+  assert.equal(c1.holds.length, 0);
+  assert.equal(taskBy(body, "c2").holds[0].at, null);
 
   const k1 = taskBy(body, "k1");
   assert.equal(k1.stale, false, "a cache younger than 24h is not stale");
@@ -254,8 +253,8 @@ test("snapshot lists open holds oldest first with ages", async () => {
       ["q1", "q1", 338000],
       ["kq2", "kq2", 251600],
       ["kite-alpha", "hold-alpha", DAY],
-      ["c1", "h1", null],
-      ["k2", "kh1", null],
+      ["c2", "c2", null],
+      ["k2", "k2", null],
     ],
   );
 });
@@ -724,9 +723,69 @@ test("live polling ignores clock ticks and publishes a quota reset", async (t) =
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
+  assert.equal(controller.snapshot.quota.providers[0].runwaySeconds, 60);
   await poll(reset - 30);
+  assert.equal(controller.snapshot.quota.providers[0].runwaySeconds, 30);
   assert.deepEqual(updates, [], "age, cycle and countdown changes alone do not trigger a rebuild");
   await poll(reset);
   assert.equal(updates.length, 1);
   assert.equal(updates[0].quota.providers[0].resetInSeconds, 0);
+});
+
+test("partial legacy spend preserves absent metrics and measured zero", async () => {
+  const name = "fixture-partial-spend";
+  const statusPath = join(tmpHome, "state", `${name}.status`);
+  const metaPath = join(tmpHome, "state", `${name}.meta`);
+  const spendPath = join(tmpHome, "data", "pipeline-spend.jsonl");
+  const original = await readFile(spendPath, "utf8");
+  const recordedAt = "2026-12-19T12:00:00Z";
+  const common = { task: name, recorded_at: recordedAt, since: null, source: "no-mistakes-state" };
+  try {
+    const event = await waitForChangeEvent();
+    await Promise.all([
+      writeFile(statusPath, `working [at=${NOW - 100}]: fixture work\n`),
+      writeFile(metaPath, "model=\n"),
+      appendFile(spendPath, [
+        { ...common, total: { duration_ms: 5000 }, repo: "repos/partial-fixture", purposes: [{ purpose: "fixture", invocations: 0 }] },
+        { ...common, total: {}, purposes: [{ purpose: "empty" }] },
+        { ...common, source: "unavailable", total: null },
+      ].map((row) => JSON.stringify(row) + "\n").join("")),
+    ]);
+    assert.equal(await event.changed(), true);
+    const { body: detail } = await getJson(`/api/task/${name}`);
+    assert.equal(detail.task.model, null);
+    assert.equal(detail.task.verificationMeasured, false);
+    assert.deepEqual(detail.spendRows.map((row) => row.measured), [true, false, false]);
+    const { body } = await getJson("/api/snapshot");
+    const window = body.insights.windows[7];
+    const day = window.perDay.find((row) => row.day === "2026-12-19");
+    assert.deepEqual([day.pipelineMs, day.tokensIn], [5000, null]);
+    const group = window.byProject.find((row) => row.key === "partial-fixture");
+    assert.deepEqual([group.pipelineMs, group.tokensIn], [5000, null]);
+    const purpose = window.matrix.find((row) => row.purpose === "fixture");
+    assert.deepEqual([purpose.model, purpose.invocations, purpose.durationMs, purpose.tokensIn], [null, 0, null, null]);
+    assert.equal(body.health.sources.find((source) => source.name === "pipeline spend").unmeasured, 4);
+  } finally {
+    await Promise.all([unlink(statusPath), unlink(metaPath), writeFile(spendPath, original)]);
+  }
+});
+
+test("resolving a hold starts a stage only when the stage changes", async () => {
+  const mixed = join(tmpHome, "state", "fixture-mixed.status");
+  const same = join(tmpHome, "state", "fixture-same.status");
+  const older = `needs-decision [key=older] [at=${NOW - 90}]: choose a color\n`;
+  try {
+    const event = await waitForChangeEvent();
+    await Promise.all([
+      writeFile(mixed, older + `blocked [key=newer] [at=${NOW - 80}]: waiting on parts\nresolved [key=newer] [at=${NOW - 70}]: parts arrived\n`),
+      writeFile(same, older + `needs-decision [key=newer] [at=${NOW - 80}]: choose a trim\nresolved [key=older] [at=${NOW - 70}]: color chosen\n`),
+    ]);
+    assert.equal(await event.changed(), true);
+    const changed = (await getJson("/api/task/fixture-mixed")).body.task;
+    const continuous = (await getJson("/api/task/fixture-same")).body.task;
+    assert.deepEqual([changed.stage, changed.stageSince, changed.holds[0].at], ["needs_you", NOW - 70, NOW - 90]);
+    assert.deepEqual([continuous.stage, continuous.stageSince, continuous.holds[0].at], ["needs_you", NOW - 90, NOW - 80]);
+  } finally {
+    await Promise.all([unlink(mixed), unlink(same)]);
+  }
 });

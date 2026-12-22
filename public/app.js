@@ -122,6 +122,14 @@ function fmtTokens(n) {
   return String(n);
 }
 
+function sumRecorded(values) {
+  return values.reduce((total, value) => value == null ? total : (total ?? 0) + value, null);
+}
+
+function fmtDuration(ms) {
+  return ms == null ? "—" : fmtAge(ms / 1000);
+}
+
 function fmtPct(part, whole) {
   if (!whole || whole <= 0 || part === null || part === undefined) return "—";
   return `${Math.round((part / whole) * 1000) / 10}%`;
@@ -164,7 +172,12 @@ function updateAges() {
   const now = nowSec();
   for (const node of document.querySelectorAll("[data-age]")) {
     const epoch = Number(node.dataset.age);
-    if (Number.isFinite(epoch) && epoch > 0) node.textContent = fmtAge(now - epoch);
+    const age = now - epoch;
+    node.textContent = fmtAge(age) + (node.hasAttribute("data-ago") ? " ago" : "");
+    if (node.hasAttribute("data-hold-age")) {
+      node.className = ageClass(age);
+      node.closest("[data-hold-card]")?.classList.toggle("fr-hold--aged", age > 72 * 3600);
+    }
   }
   for (const node of document.querySelectorAll("[data-reset-at]")) {
     const resetAt = Number(node.dataset.resetAt);
@@ -321,8 +334,7 @@ function boardView() {
   const query = state.route.query;
   const snap = state.snap;
   const tasks = filterTasks(snap.tasks, query);
-  const doneCutoff = snap.generatedAt - 7 * 86400;
-  const isOldDone = (task) => task.stage === "done" && task.endedAt !== null && task.endedAt < doneCutoff;
+  const isOldDone = (task) => task.stage === "done" && task.endedAt !== null && task.endedAt < snap.generatedAt - 7 * 86400;
   const hiddenDone = tasks.filter(isOldDone).length;
   const boardTasks = tasks.filter((task) => !isOldDone(task));
   const unknownCount = boardTasks.filter((task) => task.stage === null).length;
@@ -348,7 +360,7 @@ function boardView() {
   if (unknownCount > 0) notes.push(`${unknownCount} ticket${unknownCount === 1 ? "" : "s"} without a stage — open List to see them`);
   return el(
     "div",
-    {},
+    { "data-hidden-done": hiddenDone },
     viewHead("Fleet board", "Board", "Every ticket by stage. Click a ticket for its lifetime drawer."),
     filterToolbar(`${boardTasks.length} of ${snap.tasks.length} tickets`),
     notes.length > 0 ? el("p", { class: "fr-board__note", text: notes.join(" · ") }) : null,
@@ -426,7 +438,7 @@ function inboxView() {
   const holdCard = (hold) =>
     el(
       "div",
-      { class: `fr-hold${hold.ageSeconds !== null && hold.ageSeconds > 72 * 3600 ? " fr-hold--aged" : ""}` },
+      { "data-hold-card": hold.at !== null, class: `fr-hold${hold.ageSeconds !== null && hold.ageSeconds > 72 * 3600 ? " fr-hold--aged" : ""}` },
       el(
         "div",
         { class: "fr-hold__main" },
@@ -444,7 +456,7 @@ function inboxView() {
         "div",
         { class: "fr-hold__side" },
         hold.at !== null
-          ? el("span", { class: ageClass(hold.ageSeconds), "data-age": hold.at, text: fmtAge(hold.ageSeconds) })
+          ? el("span", { "data-hold-age": true, class: ageClass(hold.ageSeconds), "data-age": hold.at, text: fmtAge(hold.ageSeconds) })
           : el("span", { class: "fr-age", text: hold.ageDays !== null && hold.ageDays !== undefined ? `${hold.ageDays}d per source` : "age unknown" }),
         hold.at !== null ? el("span", { class: "fr-meta-mono", text: `open since ${fmtEpoch(hold.at)}` }) : null,
       ),
@@ -471,7 +483,7 @@ function inboxView() {
         "div",
         { class: "fr-hold__side" },
         item.at !== null
-          ? el("span", { class: ageClass(nowSec() - item.at), "data-age": item.at, text: fmtAge(nowSec() - item.at) })
+          ? el("span", { "data-hold-age": true, class: ageClass(nowSec() - item.at), "data-age": item.at, text: fmtAge(nowSec() - item.at) })
           : el("span", { class: "fr-age", text: "age unknown" }),
       ),
     );
@@ -502,6 +514,10 @@ function inboxView() {
       : null,
   );
 }
+function ticketTiming(task, part) {
+  return el("div", { "data-timing": part, "data-ticket-key": task.key }, part === "timeline" ? gantt(task) : splitBar(task.split));
+}
+
 function gantt(task) {
   const segments = task.segments ?? [];
   const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
@@ -701,7 +717,7 @@ function taskPage(detail) {
             "tbody",
             {},
             ...spendRows.map((row) => {
-              const measured = row.source !== "unavailable" && row.total !== null;
+              const measured = row.measured;
               return el(
                 "tr",
                 { style: { cursor: "default" } },
@@ -713,7 +729,7 @@ function taskPage(detail) {
                     ? el("span", { class: "fm-badge fm-badge--online", text: "measured" })
                     : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured", title: row.reason ?? "source unavailable" }),
                 ),
-                el("td", { "data-label": "Invocations", text: measured ? String(row.total.invocations ?? 0) : "—" }),
+                el("td", { "data-label": "Invocations", text: measured ? String(row.total.invocations ?? "—") : "—" }),
                 el("td", { "data-label": "Duration", class: "mono", text: measured && row.total.duration_ms !== undefined ? fmtAge(row.total.duration_ms / 1000) : "—" }),
                 el("td", { "data-label": "Tokens in", class: "mono", text: measured ? fmtTokens(row.total.input_tokens?.total) : "—" }),
                 el("td", { "data-label": "Tokens out", class: "mono", text: measured ? fmtTokens(row.total.output_tokens?.total) : "—" }),
@@ -780,14 +796,14 @@ function taskPage(detail) {
       "div",
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Lifetime" })),
-      gantt(task),
+      ticketTiming(task, "timeline"),
       el("p", { class: "fr-panel__note", text: "PR files: not measured" }),
     ),
     el(
       "div",
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Cycle split" })),
-      el("div", { class: "fr-panel" }, splitBar(task.split)),
+      el("div", { class: "fr-panel" }, ticketTiming(task, "split")),
       el("p", { class: "fr-panel__note", text: "Cycle time counts recorded verification first, then captain waits and CI. The lifetime shows the recorded windows." }),
     ),
     task.holds.length
@@ -859,7 +875,7 @@ function holdCardMini(hold) {
       { class: "fr-hold__side" },
       stageBadge(hold.stage),
       hold.at !== null && hold.at !== undefined
-        ? el("span", { class: ageClass(Math.max(0, nowSec() - hold.at)), "data-age": hold.at, text: fmtAge(Math.max(0, nowSec() - hold.at)) })
+        ? el("span", { "data-hold-age": true, class: ageClass(Math.max(0, nowSec() - hold.at)), "data-age": hold.at, text: fmtAge(Math.max(0, nowSec() - hold.at)) })
         : el("span", { class: "fr-age", text: hold.ageDays !== null && hold.ageDays !== undefined ? `${hold.ageDays}d per source` : "age unknown" }),
     ),
   );
@@ -930,10 +946,10 @@ function renderDrawer() {
 
 function drawerBody(detail) {
   const { task, entries, meta, spendRows } = detail;
-  const measuredRows = spendRows.filter((row) => row.source !== "unavailable" && row.total !== null);
-  const tokensIn = measuredRows.reduce((acc, row) => acc + (row.total.input_tokens?.total ?? 0), 0);
-  const tokensOut = measuredRows.reduce((acc, row) => acc + (row.total.output_tokens?.total ?? 0), 0);
-  const cacheRead = measuredRows.reduce((acc, row) => acc + (row.total.cache_read_tokens?.total ?? 0), 0);
+  const measuredRows = spendRows.filter((row) => row.measured);
+  const tokensIn = sumRecorded(measuredRows.map((row) => row.total.input_tokens?.total));
+  const tokensOut = sumRecorded(measuredRows.map((row) => row.total.output_tokens?.total));
+  const cacheRead = sumRecorded(measuredRows.map((row) => row.total.cache_read_tokens?.total));
   return [
     el(
       "div",
@@ -955,8 +971,8 @@ function drawerBody(detail) {
       statCard(fmtTokens(tokensOut), "tokens out"),
       statCard(fmtPct(cacheRead, tokensIn), "cache hit"),
     ),
-    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), gantt(task), el("p", { class: "fr-panel__note", text: "PR files: not measured" })),
-    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Cycle split" }), splitBar(task.split)),
+    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), ticketTiming(task, "timeline"), el("p", { class: "fr-panel__note", text: "PR files: not measured" })),
+    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Cycle split" }), ticketTiming(task, "split")),
     task.holds.length ? el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Open holds" }), el("div", { class: "fr-holdlist" }, ...task.holds.map(holdCardMini))) : null,
     el(
       "div",
@@ -968,7 +984,7 @@ function drawerBody(detail) {
             "div",
             { class: "fr-log" },
             ...spendRows.slice(-5).reverse().map((row) => {
-              const measured = row.source !== "unavailable" && row.total !== null;
+              const measured = row.measured;
               return el(
                 "div",
                 { class: "fr-log__row", style: { gridTemplateColumns: "1fr auto" } },
@@ -976,7 +992,7 @@ function drawerBody(detail) {
                   "span",
                   { class: "fr-log__text" },
                   measured
-                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${row.total.invocations ?? 0} invocations · ${row.total.duration_ms === undefined ? "duration unrecorded" : fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
+                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${row.total.invocations === undefined ? "invocations unrecorded" : row.total.invocations + " invocations"} · ${row.total.duration_ms === undefined ? "duration unrecorded" : fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
                     : `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · unmeasured`,
                 ),
                 measured ? el("span", { class: "fm-badge fm-badge--online", text: "measured" }) : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured" }),
@@ -1013,6 +1029,9 @@ function drawerBody(detail) {
 }
 
 function stackedDayChart(perDay, series, valueFmt) {
+  if (!perDay.some((day) => series.some(({ key }) => day[key] !== null && day[key] !== undefined))) {
+    return emptyState("No measurements in this window");
+  }
   const W = 960;
   const H = 210;
   const padL = 44;
@@ -1057,7 +1076,7 @@ function legend(items) {
 }
 
 function breakdownPanel(title, rows, emptyText) {
-  const maxTokens = Math.max(...rows.map((row) => row.tokensIn + row.tokensOut), 1);
+  const maxTokens = Math.max(...rows.map((row) => sumRecorded([row.tokensIn, row.tokensOut])), 1);
   const body =
     rows.length === 0
       ? el("p", { class: "fr-panel__note", text: emptyText })
@@ -1069,22 +1088,62 @@ function breakdownPanel(title, rows, emptyText) {
               "div",
               { class: "fr-brow" },
               el("span", { class: "fr-brow__name", title: row.key, text: row.key ?? "model not recorded" }),
-              el("span", { class: "fr-brow__bar" }, el("span", { class: "fr-brow__fill", style: { width: `${((row.tokensIn + row.tokensOut) / maxTokens) * 100}%` } })),
-              el("span", { class: "fr-brow__val", text: `${fmtTokens(row.tokensIn + row.tokensOut)} tok · ${row.runs} runs` }),
+              el("span", { class: "fr-brow__bar" }, el("span", { class: "fr-brow__fill", style: { width: `${((sumRecorded([row.tokensIn, row.tokensOut])) / maxTokens) * 100}%` } })),
+              el("span", { class: "fr-brow__val", text: `${fmtTokens(sumRecorded([row.tokensIn, row.tokensOut]))} tok · ${row.runs} runs` }),
             ),
           ),
         );
   return el("div", { class: "fr-panel" }, el("h3", { text: title }), body);
 }
 
+function insightWindow() {
+  const days = Number(state.route.query.w);
+  return state.snap.insights.windows[[7, 30, 90].includes(days) ? days : 30];
+}
+
+function cyclePanel(cycle) {
+  const perTask = cycle.perTask.slice().sort((a, b) => b.total - a.total).slice(0, 12);
+  return el(
+    "div",
+    { class: "fr-section", "data-cycle-panel": true },
+    el("div", { class: "fr-section__head" }, el("h2", { text: "Cycle time" }), el("span", { class: "fr-meta-mono", text: `${cycle.tasks} measured tickets` })),
+    el(
+      "div",
+      { class: "fr-panel" },
+      ...["p50", "p90"].map((q) =>
+        el(
+          "div",
+          { style: { marginBottom: "14px" } },
+          el("h3", { text: `${q} cycle` }),
+          cycle[q].total === null
+            ? el("p", { class: "fr-panel__note", text: "No measurable window yet." })
+            : el("p", { class: "fr-panel__note", text: Object.entries(cycle[q]).map(([label, value]) => `${label}: ${fmtAge(value)}`).join(" · ") }),
+        ),
+      ),
+      perTask.length
+        ? el(
+            "div",
+            { class: "fr-log" },
+            ...perTask.map((row) =>
+              el(
+                "div",
+                { class: "fr-log__row", style: { gridTemplateColumns: "minmax(120px, 220px) 1fr auto" } },
+                el("a", { href: taskHref(row.key), style: { fontWeight: 700, fontSize: "var(--fs-sm)", overflowWrap: "anywhere" }, text: row.name }),
+                splitBar({ agent: row.agent, verify: row.verify, ci: row.ci, waiting: row.waiting, unattributed: row.unattributed }, { legend: false }),
+                el("span", { class: "fr-meta-mono", text: fmtAge(row.total) }),
+              ),
+            ),
+          )
+        : el("p", { class: "fr-panel__note", text: "No ticket has a measurable window yet." }),
+    ),
+  );
+}
+
 function insightsView() {
-  const snap = state.snap;
-  const w = Number(state.route.query.w);
-  const days = [7, 30, 90].includes(w) ? w : 30;
-  const win = snap.insights.windows[days];
+  const win = insightWindow();
+  const days = win.days;
   const totals = win.totals;
   const cacheHit = fmtPct(totals.cacheRead, totals.tokensIn);
-  const perTask = win.cycle.perTask.slice().sort((a, b) => b.total - a.total).slice(0, 12);
   return el(
     "div",
     {},
@@ -1114,7 +1173,7 @@ function insightsView() {
       statCard(fmtTokens(totals.tokensIn), "input tokens"),
       statCard(fmtTokens(totals.tokensOut), "output tokens"),
       statCard(cacheHit, "cache hit"),
-      statCard(fmtAge(totals.pipelineMs / 1000), "pipeline time"),
+      statCard(fmtDuration(totals.pipelineMs), "pipeline time"),
     ),
     el(
       "div",
@@ -1156,40 +1215,7 @@ function insightsView() {
         breakdownPanel("By repo", win.byProject, "No measured pipeline runs in this window."),
       ),
     ),
-    el(
-      "div",
-      { class: "fr-section" },
-      el("div", { class: "fr-section__head" }, el("h2", { text: "Cycle time" }), el("span", { class: "fr-meta-mono", text: `${win.cycle.tasks} measured tickets` })),
-      el(
-        "div",
-        { class: "fr-panel" },
-        ...["p50", "p90"].map((q) =>
-          el(
-            "div",
-            { style: { marginBottom: "14px" } },
-            el("h3", { text: `${q} cycle` }),
-            win.cycle[q].total === null
-              ? el("p", { class: "fr-panel__note", text: "No measurable window yet." })
-              : el("p", { class: "fr-panel__note", text: Object.entries(win.cycle[q]).map(([label, value]) => `${label}: ${fmtAge(value)}`).join(" · ") }),
-          ),
-        ),
-        perTask.length
-          ? el(
-              "div",
-              { class: "fr-log" },
-              ...perTask.map((row) =>
-                el(
-                  "div",
-                  { class: "fr-log__row", style: { gridTemplateColumns: "minmax(120px, 220px) 1fr auto" } },
-                  el("a", { href: taskHref(row.key), style: { fontWeight: 700, fontSize: "var(--fs-sm)", overflowWrap: "anywhere" }, text: row.name }),
-                  splitBar({ agent: row.agent, verify: row.verify, ci: row.ci, waiting: row.waiting, unattributed: row.unattributed }, { legend: false }),
-                  el("span", { class: "fr-meta-mono", text: fmtAge(row.total) }),
-                ),
-              ),
-            )
-          : el("p", { class: "fr-panel__note", text: "No ticket has a measurable window yet." }),
-      ),
-    ),
+    cyclePanel(win.cycle),
     el(
       "div",
       { class: "fr-section" },
@@ -1231,8 +1257,8 @@ function insightsView() {
                       {},
                       el("td", { text: row.model ?? "model not recorded" }),
                       el("td", { text: row.purpose }),
-                      el("td", { text: String(row.invocations) }),
-                      el("td", { text: fmtAge(row.durationMs / 1000) }),
+                      el("td", { text: String(row.invocations ?? "—") }),
+                      el("td", { text: fmtDuration(row.durationMs) }),
                       el("td", { text: fmtTokens(row.tokensIn) }),
                       el("td", { text: fmtTokens(row.tokensOut) }),
                       el("td", { text: row.cacheHitPct === null ? "—" : `${row.cacheHitPct}%` }),
@@ -1260,7 +1286,7 @@ function fleetView() {
         el("h2", { style: { fontFamily: "var(--font-display)", margin: 0, fontSize: "var(--fs-h4)" }, text: host.local ? "this machine" : host.name }),
         host.local ? el("span", { class: "fm-badge fm-badge--online", text: "local" }) : el("span", { class: "fm-badge fm-badge--info", text: "remote" }),
       ),
-      el("div", { class: "fr-ticket__sub", text: `${host.taskCount} tickets · last activity ${host.lastActivity ? fmtAge(nowSec() - host.lastActivity) + " ago" : "none"}` }),
+      el("div", { class: "fr-ticket__sub", text: `${host.taskCount} tickets · last activity ` }, host.lastActivity !== null ? el("span", { "data-age": host.lastActivity, "data-ago": true }) : "none"),
       el(
         "div",
         { class: "fr-hostcard__stages" },
@@ -1321,7 +1347,7 @@ function fleetView() {
                     "div",
                     { class: "fr-hold__side" },
                     decision.at !== null
-                      ? el("span", { class: ageClass(nowSec() - decision.at), "data-age": decision.at, text: fmtAge(nowSec() - decision.at) })
+                      ? el("span", { "data-hold-age": true, class: ageClass(nowSec() - decision.at), "data-age": decision.at, text: fmtAge(nowSec() - decision.at) })
                       : el("span", { class: "fr-age", text: "age unknown" }),
                   ),
                 ),
@@ -1398,7 +1424,7 @@ function fleetView() {
       : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "No slot-capacity file source under data/; caps are not shown rather than guessed.");
 
   const quota = snap.quota;
-  const quotaProviderCard = (provider) => {
+  const quotaProviderCard = (provider, index) => {
     const fillPct = provider.usedPct !== null ? Math.min(100, Math.max(0, provider.usedPct)) : 0;
     const badgeClass = provider.usedPct >= 90 ? "fm-badge--danger" : provider.usedPct >= 75 ? "fm-badge--warn" : "fm-badge--online";
     return el(
@@ -1421,7 +1447,7 @@ function fleetView() {
       el(
         "div",
         { class: "fr-quota__facts" },
-        provider.runwaySeconds !== null ? el("span", { class: "fr-quota__runway", text: `runway ${fmtAge(provider.runwaySeconds)}` }) : null,
+        provider.runwaySeconds !== null ? el("span", { class: "fr-quota__runway", "data-runway": index, text: `runway ${fmtAge(provider.runwaySeconds)}` }) : null,
         provider.resetAt !== null
           ? el("span", {
               class: "fr-quota__reset",
@@ -1596,7 +1622,7 @@ function healthView() {
       el("span", { class: "mono", text: source.path }),
       source.missing ? el("span", { class: "fm-badge fm-badge--warn", text: "missing" }) : el("span", { class: "fm-badge fm-badge--online", text: "ok" }),
       el("span", { class: "mono", text: source.files !== undefined ? `${source.files} files` : source.rows !== undefined ? `${source.rows} rows` : "—" }),
-      el("span", { class: "mono", text: source.lastMtimeMs ? `${fmtAge(nowSec() - Math.floor(source.lastMtimeMs / 1000))} ago` : "—" }),
+      el("span", { class: "mono", "data-age": source.lastMtimeMs ? Math.floor(source.lastMtimeMs / 1000) : null, "data-ago": true, text: source.lastMtimeMs ? `${fmtAge(nowSec() - Math.floor(source.lastMtimeMs / 1000))} ago` : "—" }),
     );
   return el(
     "div",
@@ -1608,7 +1634,7 @@ function healthView() {
       statCard(String(health.errorCount), "parse errors", health.errorCount > 0 ? "fr-stat--danger" : ""),
       statCard(String(health.warningCount), "warnings", health.warningCount > 0 ? "fr-stat--warn" : ""),
       statCard(String(health.sources.length), "sources"),
-      statCard(fmtAge(nowSec() - health.startedAt), "server uptime"),
+      statCard(fmtAge(nowSec() - health.startedAt), "server uptime", "", health.startedAt),
     ),
     el(
       "div",
@@ -1849,6 +1875,49 @@ async function refresh() {
   }
 }
 
+async function refreshClock() {
+  const previous = state.snap;
+  if (!previous || previous.fixedClock) return;
+  updateAges();
+  try {
+    const res = await fetch("/api/snapshot", { cache: "no-store" });
+    if (!res.ok) throw new Error(`snapshot http ${res.status}`);
+    const snapshot = await res.json();
+    if (state.snap !== previous || snapshot.generatedAt === previous.generatedAt) return;
+    state.snap = snapshot;
+    state.receivedAt = performance.now();
+
+    const board = document.querySelector("[data-hidden-done]");
+    if (board) {
+      const replacement = boardView();
+      if (replacement.dataset.hiddenDone !== board.dataset.hiddenDone) {
+        const previousWrap = board.querySelector(".fr-board-wrap");
+        const scroll = previousWrap.scrollLeft;
+        const wrap = replacement.querySelector(".fr-board-wrap");
+        previousWrap.replaceWith(wrap);
+        wrap.scrollLeft = scroll;
+        board.querySelector(".fr-toolbar > .fr-meta-mono").textContent = replacement.querySelector(".fr-toolbar > .fr-meta-mono").textContent;
+        board.querySelector(".fr-board__note")?.remove();
+        const note = replacement.querySelector(".fr-board__note");
+        if (note) wrap.before(note);
+        board.dataset.hiddenDone = replacement.dataset.hiddenDone;
+        updateBoardScrollAffordance();
+      }
+    }
+    for (const node of document.querySelectorAll("[data-timing]")) {
+      const task = snapshot.tasks.find((item) => item.key === node.dataset.ticketKey);
+      if (task?.endedAt === null) node.replaceWith(ticketTiming(task, node.dataset.timing));
+    }
+    document.querySelector("[data-cycle-panel]")?.replaceWith(cyclePanel(insightWindow().cycle));
+    for (const node of document.querySelectorAll("[data-runway]")) {
+      node.textContent = `runway ${fmtAge(snapshot.quota.providers[Number(node.dataset.runway)]?.runwaySeconds)}`;
+    }
+    updateAges();
+  } catch (err) {
+    console.error("flight recorder: clock refresh failed", err);
+  }
+}
+
 function connectLive() {
   const events = new EventSource("/api/events");
   events.onopen = scheduleRefresh;
@@ -1884,4 +1953,4 @@ function defaultView() {
 if (!location.hash) history.replaceState(null, "", `#/${defaultView()}`);
 refresh();
 connectLive();
-setInterval(updateAges, 30_000);
+setInterval(refreshClock, 30_000);
