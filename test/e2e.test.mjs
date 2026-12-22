@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1057,10 +1057,11 @@ test("optional sources with the wrong path type do not stop the dashboard scan",
   };
   const directories = await store.scan();
   assertCacheErrors(directories);
-  for (const path of ["state/kite-alpha.meta", "state/kite-followup.meta", "data/kite-alpha/status.log", "data/projects.md/status.log"]) {
+  for (const path of ["state/kite-alpha.meta", "state/kite-followup.meta", "data/kite-alpha/status.log"]) {
     assert.equal(directories.health.errors.find((error) => error.file === path)?.severity, "error");
   }
   assert.equal(directories.health.sources.find((source) => source.name === "task meta").ok, false);
+  assert.equal(directories.health.errors.some((error) => error.file === "data/projects.md/status.log"), false);
   assert.deepEqual(taskBy(directories, "projects.md").prUrls, ["https://github.com/example-org/paper-kites/pull/42"]);
 
   await rename(cacheDir, cacheDir + "-old");
@@ -1068,6 +1069,45 @@ test("optional sources with the wrong path type do not stop the dashboard scan",
   const nondirectory = await store.scan();
   assertCacheErrors(nondirectory);
   assert.equal(taskBy(nondirectory, "kite-alpha").prUrls.includes("https://github.com/example-org/paper-kites/pull/12"), true);
+});
+
+test("symlink loops in optional source paths produce Health errors", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-looped-sources-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  await rename(join(home, "data", "flight-recorder"), join(home, "data", "saved-caches"));
+  await unlink(join(home, "state", "kite-alpha.meta"));
+  await mkdir(join(home, "data", "kite-alpha"));
+  for (const [path, name] of [
+    ["data/flight-recorder", "flight-recorder"],
+    ["state/kite-alpha.meta", "kite-alpha.meta"],
+    ["state/kite-followup.meta", "kite-followup.meta"],
+    ["data/kite-alpha/status.log", "status.log"],
+  ]) {
+    await symlink(name, join(home, path));
+  }
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  for (const path of [
+    "data/flight-recorder/pr-files.json", "data/flight-recorder/models.json",
+    "state/kite-alpha.meta", "state/kite-followup.meta", "data/kite-alpha/status.log",
+  ]) {
+    assert.equal(snapshot.health.errors.find((error) => error.file === path)?.severity, "error");
+  }
+  assert.deepEqual(taskBy(snapshot, "kite-alpha").prUrls, ["https://github.com/example-org/paper-kites/pull/12"]);
+});
+
+test("backlog metadata reports malformed lines alongside valid PR links", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-backlog-meta-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const url = "https://github.com/example-org/paper-kites/pull/61";
+  const path = "state/kite-followup.meta";
+  await writeFile(join(home, path), "pr missing separator\npr=" + url + "\n");
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const ticket = taskBy(snapshot, "kite-followup");
+  assert.ok(ticket.prUrls.includes(url));
+  const diagnostics = snapshot.health.errors.filter((error) => error.file === path);
+  assert.deepEqual(diagnostics.map(({ line, severity }) => [line, severity]), [[1, "error"]]);
 });
 
 test("saved data parse errors appear in Health and saved file writes trigger live SSE", async () => {
