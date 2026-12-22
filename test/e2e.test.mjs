@@ -116,6 +116,21 @@ test("serves the app shell and static assets", async () => {
   assert.match(css.headers.get("content-type"), /text\/css/);
 });
 
+test("the served page names an icon that decodes to the approved drawing", async () => {
+  const res = await fetch(`${baseUrl}/`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const link = /<link\b[^>]*\brel=["']icon["'][^>]*>/i.exec(html);
+  assert.ok(link, "the page has a rel=icon link");
+  const href = /\bhref=(["'])([\s\S]*?)\1/i.exec(link[0]);
+  assert.ok(href, "the icon link has an href");
+  const prefix = "data:image/svg+xml,";
+  assert.ok(href[2].startsWith(prefix), "the icon is an inline SVG data URI");
+  const decoded = decodeURIComponent(href[2].slice(prefix.length));
+  const approved = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='#C0452A'/><g fill='none' stroke='#FBF4E2' stroke-width='4'><circle cx='9' cy='15' r='5'/><circle cx='23' cy='15' r='5'/><path d='M9 20h14'/></g></svg>";
+  assert.equal(decoded, approved);
+});
+
 test("snapshot folds fixture tasks into stages with holds and counts", async () => {
   const { status, body } = await getJson("/api/snapshot");
   assert.equal(status, 200);
