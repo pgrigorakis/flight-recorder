@@ -114,13 +114,15 @@ Health lists parse errors with the file and line. It includes a snippet when the
 
 ## Collected data
 
-`scripts/collect.mjs` is the only writer of `data/flight-recorder/`. Run it as a person or from Firstmate:
+`scripts/collect.mjs` writes only `data/flight-recorder/pr-files.json` and `data/flight-recorder/models.json`. Run it as a person or from Firstmate:
 
 ```sh
 node scripts/collect.mjs --home <path> [--now <epoch>]
 ```
 
 It writes atomically only `data/flight-recorder/pr-files.json` and `data/flight-recorder/models.json` under the given home. It never changes another file in the home. `--now` overrides the current time in epoch seconds, for deterministic runs.
+
+The mirror `data/flight-recorder/history/<home>/` is not written by `scripts/collect.mjs`. A job outside this repository saves the status histories and copies them into that mirror from the project homes.
 
 ### PR files
 
