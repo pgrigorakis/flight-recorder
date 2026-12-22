@@ -794,7 +794,7 @@ test("the task drawer and full page show PR file marks, file lists, and saved mo
     "the orphan-survey spend records",
   );
   assert.ok(orphan.modelCells.some((cell) => cell.includes("mixed models") && cell.includes("FIXTURE-ORPHAN-1: ember-mini") && cell.includes("FIXTURE-ORPHAN-2: cirrus-pro")));
-  assert.ok(orphan.modelCells.includes("ember-mini"));
+  assert.ok(orphan.modelCells.includes("model not recorded"));
   assert.match(orphan.modelTime, /observed /);
 
   axi("open", `${baseUrl}/#/board?task=orphan-survey`);
