@@ -1033,6 +1033,43 @@ test("unreadable caches and optional PR sources appear in Health without stoppin
   assert.equal(recovered.health.sources.find((source) => source.name === "task models").ok, false);
 });
 
+test("optional sources with the wrong path type do not stop the dashboard scan", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-optional-path-types-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const cacheDir = join(home, "data", "flight-recorder");
+  const prPath = "data/flight-recorder/pr-files.json";
+  const modelsPath = "data/flight-recorder/models.json";
+  await appendFile(join(home, "data", "backlog.md"),
+    "\n## Queued\n- [ ] projects.md - Review the projects registry\n  https://github.com/example-org/paper-kites/pull/42\n");
+  await unlink(join(home, "state", "kite-alpha.meta"));
+  for (const path of [prPath, modelsPath]) await unlink(join(home, path));
+  for (const path of [prPath, modelsPath, "state/kite-alpha.meta", "state/kite-followup.meta", "data/kite-alpha/status.log"]) {
+    await mkdir(join(home, path), { recursive: true });
+  }
+
+  const store = createHomeStore({ home, nowRef: NOW });
+  const assertCacheErrors = (snapshot) => {
+    for (const path of [prPath, modelsPath]) {
+      assert.equal(snapshot.health.sources.find((source) => source.path === path)?.ok, false);
+      assert.equal(snapshot.health.errors.find((error) => error.file === path)?.severity, "error");
+    }
+  };
+  const directories = await store.scan();
+  assertCacheErrors(directories);
+  for (const path of ["state/kite-alpha.meta", "state/kite-followup.meta", "data/kite-alpha/status.log", "data/projects.md/status.log"]) {
+    assert.equal(directories.health.errors.find((error) => error.file === path)?.severity, "error");
+  }
+  assert.equal(directories.health.sources.find((source) => source.name === "task meta").ok, false);
+  assert.deepEqual(taskBy(directories, "projects.md").prUrls, ["https://github.com/example-org/paper-kites/pull/42"]);
+
+  await rename(cacheDir, cacheDir + "-old");
+  await writeFile(cacheDir, "");
+  const nondirectory = await store.scan();
+  assertCacheErrors(nondirectory);
+  assert.equal(taskBy(nondirectory, "kite-alpha").prUrls.includes("https://github.com/example-org/paper-kites/pull/12"), true);
+});
+
 test("saved data parse errors appear in Health and saved file writes trigger live SSE", async () => {
   const prPath = join(tmpHome, "data", "flight-recorder", "pr-files.json");
   const modelsPath = join(tmpHome, "data", "flight-recorder", "models.json");
@@ -1047,11 +1084,13 @@ test("saved data parse errors appear in Health and saved file writes trigger liv
     assert.ok(prError, "corrupt PR files data is a Health parse error");
     assert.match(prError.message, /not valid JSON/);
     assert.equal(prError.severity, "error");
+    assert.equal(health.sources.find((source) => source.name === "PR files").ok, false);
 
     event = await waitForChangeEvent();
     await writeFile(prPath, prOriginal);
     assert.equal(await event.changed(), true);
     event = await waitForChangeEvent();
+    assert.equal((await getJson("/api/health")).body.sources.find((source) => source.name === "PR files").ok, true);
     await writeFile(modelsPath, JSON.stringify({ version: 1, updated_at: "bad", tasks: [] }));
     assert.equal(await event.changed(), true);
     health = (await getJson("/api/health")).body;
@@ -1059,6 +1098,7 @@ test("saved data parse errors appear in Health and saved file writes trigger liv
     assert.ok(modelsErrors.length >= 1, "invalid models data is a Health parse error");
     const snapshot = (await getJson("/api/snapshot")).body;
     assert.equal(snapshot.saved.modelsUpdatedAt, null);
+    assert.equal(health.sources.find((source) => source.name === "task models").ok, false);
     assert.equal(snapshot.health.sources.find((source) => source.name === "task models").rows, 0);
   } finally {
     await writeFile(prPath, prOriginal);
