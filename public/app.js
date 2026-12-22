@@ -519,6 +519,45 @@ function ticketTiming(task, part) {
   return el("div", { "data-timing": part, "data-ticket-key": task.key }, part === "timeline" ? gantt(task) : splitBar(task.split));
 }
 
+const timelineObserver = typeof ResizeObserver === "function"
+  ? new ResizeObserver((entries) => {
+      for (const entry of entries) fitTimelineSegment(entry.target);
+    })
+  : null;
+const timelineLabels = new WeakMap();
+
+function timelineSegmentContentWidth(seg) {
+  const rect = seg.getBoundingClientRect();
+  const style = getComputedStyle(seg);
+  return rect.width - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
+}
+
+function fitTimelineSegment(seg) {
+  let label = seg.querySelector(".fr-timeline__seglabel");
+  if (!label) label = timelineLabels.get(seg);
+  if (!label) return;
+  seg.append(label);
+  label.classList.remove("is-visible");
+  label.classList.add("is-measuring");
+  const required = label.getBoundingClientRect().width;
+  label.classList.remove("is-measuring");
+  if (required <= timelineSegmentContentWidth(seg) + 0.01) label.classList.add("is-visible");
+  else label.remove();
+}
+
+function fitTimelineLabels() {
+  const segments = [...document.querySelectorAll(".fr-timeline__seg")];
+  if (!timelineObserver) {
+    for (const seg of segments) fitTimelineSegment(seg);
+    return;
+  }
+  timelineObserver.disconnect();
+  for (const seg of segments) {
+    fitTimelineSegment(seg);
+    timelineObserver.observe(seg);
+  }
+}
+
 function gantt(task) {
   const segments = task.segments ?? [];
   const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
@@ -531,21 +570,23 @@ function gantt(task) {
   const pct = (t) => ((t - start) / span) * 100;
   const lane = el(
     "div",
-    { class: "fr-timeline__lane", role: "img", "aria-label": `Lifetime timeline for ${task.name}` },
+    { class: "fr-timeline__lane", role: "group", "aria-label": `Lifetime timeline for ${task.name}` },
     ...segments.map((seg) => {
       const label = STAGE_LABEL[seg.stage] ?? seg.stage;
       const share = ((seg.end - seg.start) / span) * 100;
-      return el(
-        "div",
-        {
-          class: "fr-timeline__seg",
-          style: { left: `${pct(seg.start)}%`, width: `${share}%`, background: STAGE_COLOR[seg.stage] ?? "#9c8a6c" },
-          title: `${label}: ${fmtAge(seg.end - seg.start)}`,
-        },
-        share >= 15
-          ? el("span", { class: `fr-timeline__seglabel${LIGHT_STAGE_TEXT.has(seg.stage) ? " fr-timeline__seglabel--light" : ""}`, text: label })
-          : null,
+      const description = `${label}: ${fmtAge(seg.end - seg.start)}`;
+      const segment = el("div", {
+        class: "fr-timeline__seg",
+        style: { left: `${pct(seg.start)}%`, width: `${share}%`, background: STAGE_COLOR[seg.stage] ?? "#9c8a6c" },
+        role: "img",
+        "aria-label": description,
+        title: description,
+      });
+      timelineLabels.set(
+        segment,
+        el("span", { class: `fr-timeline__seglabel${LIGHT_STAGE_TEXT.has(seg.stage) ? " fr-timeline__seglabel--light" : ""}`, text: label }),
       );
+      return segment;
     }),
     ...(task.holds ?? [])
       .filter((hold) => hold.at !== null && hold.at !== undefined)
@@ -909,6 +950,7 @@ async function renderTaskView(name) {
   }
   view.replaceChildren(taskPage(detail));
   updateAges();
+  fitTimelineLabels();
 }
 
 function loadingPanel() {
@@ -942,6 +984,7 @@ function renderDrawer() {
       ),
       el("div", { class: "fr-drawer__body" }, ...body),
     );
+    fitTimelineLabels();
   });
 }
 
@@ -1748,6 +1791,7 @@ function render() {
   renderDrawer();
   updateAges();
   updateBoardScrollAffordance();
+  fitTimelineLabels();
 }
 
 function paletteResults(query) {
@@ -1949,6 +1993,7 @@ async function refreshClock() {
       const task = snapshot.tasks.find((item) => item.key === node.dataset.ticketKey);
       if (task?.endedAt === null) node.replaceWith(ticketTiming(task, node.dataset.timing));
     }
+    fitTimelineLabels();
     document.querySelector("[data-cycle-panel]")?.replaceWith(cyclePanel(insightWindow().cycle));
     for (const node of document.querySelectorAll("[data-waiting-key]")) {
       const task = snapshot.tasks.find((item) => encodeURIComponent(item.key) === node.dataset.waitingKey);
@@ -1985,8 +2030,15 @@ function globalKeys(event) {
 }
 
 window.addEventListener("hashchange", render);
-window.addEventListener("resize", updateBoardScrollAffordance);
+window.addEventListener("resize", () => {
+  updateBoardScrollAffordance();
+  fitTimelineLabels();
+});
 window.addEventListener("keydown", globalKeys);
+if (document.fonts?.ready) {
+  document.fonts.ready.then(() => fitTimelineLabels());
+  document.fonts.addEventListener?.("loadingdone", () => fitTimelineLabels());
+}
 document.getElementById("palette-btn").addEventListener("click", openPalette);
 
 function defaultView() {

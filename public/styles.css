@@ -264,7 +264,9 @@ table.fr-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm)
 .fr-timeline__lane { position: relative; display: flex; height: 34px; border: 2px solid var(--ink-900); border-radius: var(--radius-xs); overflow: hidden; background: var(--paper-200); }
 .fr-timeline__seg { position: absolute; display: flex; align-items: center; justify-content: center; height: 100%; min-width: 0; overflow: hidden; }
 .fr-timeline__seg + .fr-timeline__seg { border-left: 1.5px solid var(--ink-900); }
-.fr-timeline__seglabel { font-size: var(--fs-2xs); font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; color: #fbf4e2; padding: 0 5px; }
+.fr-timeline__seglabel { display: none; font-size: var(--fs-2xs); font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; color: #fbf4e2; padding: 0 5px; }
+.fr-timeline__seglabel.is-measuring, .fr-timeline__seglabel.is-visible { display: block; }
+.fr-timeline__seglabel.is-measuring { visibility: hidden; }
 .fr-timeline__seglabel--light { color: var(--ink-900); }
 .fr-timeline__hold { position: absolute; top: 3px; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--ink-900); transform: translateX(-50%); }
 .fr-timeline__end { position: absolute; top: 0; bottom: 0; border-left: 2px dashed var(--ink-900); }
