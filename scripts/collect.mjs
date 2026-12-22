@@ -315,11 +315,10 @@ function mergeModels(existing, observations, now) {
         segmentProfile(segment) === key &&
         (observation.since !== null || segment.observed_at === latestObservation) &&
         segment.since === observation.since &&
-        (!segment.spawn_gen || segment.spawn_gen === observation.spawn_gen),
+        segment.spawn_gen === observation.spawn_gen,
     );
     if (sameSource) {
       sameSource.observed_at = Math.max(sameSource.observed_at, observation.observed_at);
-      if (observation.spawn_gen) sameSource.spawn_gen = observation.spawn_gen;
       continue;
     }
     entry.segments.push({

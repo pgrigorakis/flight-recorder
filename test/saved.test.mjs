@@ -16,7 +16,6 @@ function run(id, epoch, extra = {}) {
 const untimedAtlas = { harness: "pi", model: "atlas", effort: "max", source: "data/t/dispatch-resolution.json", since: null, observed_at: 1300 };
 const generationAtlas = { harness: "pi", model: "atlas", effort: "max", source: "state/t.meta", since: 500, spawn_gen: "s500.1", observed_at: 600 };
 const generationNimbus = { harness: "codex", model: "nimbus", effort: "high", source: "state/t.meta", since: 1000, spawn_gen: "s1000.2", observed_at: 1200 };
-const legacyAtlas = { harness: "pi", model: "atlas", effort: "max", source: "state/t.meta", since: 500, observed_at: 600 };
 
 const cases = [
   {
@@ -28,8 +27,8 @@ const cases = [
   {
     name: "single timed profile leaves earlier runs not recorded",
     row: { task: "t", runs: [run("before", 900), run("after", 1100)] },
-    segments: [{ harness: "pi", model: "new-model", effort: "max", source: "state/t.meta", since: 1000, observed_at: 1200 }],
-    expected: { model: null, models: ["new-model"], modelResolved: true, modelUnrecorded: true, runs: [null, "new-model"] },
+    segments: [generationNimbus],
+    expected: { model: null, models: ["nimbus"], modelResolved: true, modelUnrecorded: true, runs: [null, "nimbus"] },
   },
   {
     name: "no saved model data leaves runs unrecorded",
@@ -74,28 +73,10 @@ const cases = [
     expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
   },
   {
-    name: "a legacy timed profile must match the explicit generation launch time",
-    row: { task: "t", runs: [run("legacy", 750, { spawn_gen: "s700.2" })] },
-    segments: [legacyAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
-  },
-  {
-    name: "earlier runs in one row keep a legacy profile before the row launch",
+    name: "earlier runs keep a saved profile before an unmatched row launch",
     row: { task: "t", spawn_gen: "s700.2", runs: [run("early", 550), run("late", 750)] },
-    segments: [legacyAtlas],
+    segments: [generationAtlas],
     expected: { model: null, models: ["atlas"], modelResolved: true, modelUnrecorded: true, runs: ["atlas", null] },
-  },
-  {
-    name: "a row without runs does not use a timed profile without a generation",
-    row: { task: "t", runs: [], recorded_at: iso(700) },
-    segments: [legacyAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [] },
-  },
-  {
-    name: "a row without runs before a single legacy profile launch stays unrecorded",
-    row: { task: "t", runs: [], recorded_at: iso(400) },
-    segments: [legacyAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [] },
   },
   {
     name: "runs use the latest launch at their start time",

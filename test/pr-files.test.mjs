@@ -188,7 +188,7 @@ test("parseModelsData validates task entries and segments", () => {
         effort: "max",
         source: "state/task.meta",
         observed_at: 100,
-        segments: [{ harness: "pi", model: "atlas", effort: "max", source: "state/task.meta", since: 50, observed_at: 100 }],
+        segments: [{ harness: "pi", model: "atlas", effort: "max", source: "state/task.meta", since: 50, spawn_gen: "s50.1", observed_at: 100 }],
       },
     },
   };

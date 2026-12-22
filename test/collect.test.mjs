@@ -318,7 +318,7 @@ test("collect saves models from meta and dispatch-resolution, keeps history, and
           effort: "low",
           source: "state/relaunch.meta",
           observed_at: 950,
-          segments: [{ harness: "pi", model: "ember-mini", effort: "low", source: "state/relaunch.meta", since: 900, observed_at: 950 }],
+          segments: [{ harness: "pi", model: "ember-mini", effort: "low", source: "state/relaunch.meta", since: 900, spawn_gen: "s900.1", observed_at: 950 }],
         },
       },
     };
@@ -430,6 +430,23 @@ for (const [name, invalid] of [
     assert.equal(await readFile(join(workspace.home, relative), "utf8"), invalid);
   });
 }
+
+test("collector rejects a saved launch time without a generation", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const relative = "data/flight-recorder/models.json";
+  const invalid = JSON.stringify({
+    version: 1,
+    tasks: {
+      task: { segments: [{ model: "atlas", source: "state/task.meta", since: 500, observed_at: 600 }] },
+    },
+  });
+  await put(workspace.home, relative, invalid);
+  const result = await runCollect(workspace, 1000, {});
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /model segment is missing spawn_gen/);
+  assert.equal(await readFile(join(workspace.home, relative), "utf8"), invalid);
+});
 
 test("collector preserves own task IDs and reports malformed dispatch JSON", async (t) => {
   const workspace = await makeWorkspace();

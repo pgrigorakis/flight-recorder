@@ -310,11 +310,18 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   assert.equal(w30.totals.runs, 4);
   assert.equal(w30.totals.tokensIn, 2_001_000);
   assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["claude", "pi", "unknown"]);
-  assert.equal(w30.byHarness.find((h) => h.key === "claude").runs, 1);
+  const windsockHarness = w30.byHarness.find((h) => h.key === "claude");
+  assert.equal(windsockHarness.runs, 1);
+  assert.equal(windsockHarness.tokensIn, 1_000);
 
   const w90 = body.insights.windows[90];
   assert.equal(w90.totals.runs, 6);
   assert.equal(w90.totals.tokensIn, 2_181_000);
+  const unknown30 = w30.byHarness.find((h) => h.key === "unknown");
+  const unknown90 = w90.byHarness.find((h) => h.key === "unknown");
+  assert.equal(unknown90.runs - unknown30.runs, 2);
+  assert.equal(unknown90.tokensIn - unknown30.tokensIn, 100_000);
+  assert.equal(unknown90.pipelineMs - unknown30.pipelineMs, 120_000);
   assert.deepEqual(w90.matrix.filter((m) => m.purpose === "review").map((m) => [m.model, m.mixed ?? false, m.tokensIn, m.cacheHitPct]), [
     ["atlas-7b", false, 600_000, 80],
     [null, false, 401_000, 50],
