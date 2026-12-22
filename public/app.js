@@ -240,8 +240,8 @@ function viewHead(eyebrow, title, subtitle) {
   );
 }
 
-function statCard(num, label, modifier = "", epoch = null) {
-  return el("div", { class: `fr-stat ${modifier}`.trim() }, el("div", { class: "fr-stat__num", text: num, "data-age": epoch }), el("div", { class: "fr-stat__label", text: label }));
+function statCard(num, label, modifier = "", epoch = null, attrs = {}) {
+  return el("div", { class: `fr-stat ${modifier}`.trim(), ...attrs }, el("div", { class: "fr-stat__num", text: num, "data-age": epoch }), el("div", { class: "fr-stat__label", text: label }));
 }
 
 function emptyState(title, body) {
@@ -266,6 +266,7 @@ function ticketCard(task, query) {
     {
       class: `fr-ticket${selected ? " is-selected" : ""}`,
       type: "button",
+      "data-ticket-card": encodeURIComponent(task.key),
       onclick: () => setQuery({ task: selected ? null : task.key }),
       "aria-pressed": selected ? "true" : "false",
     },
@@ -740,7 +741,7 @@ function taskPage(detail) {
           ),
         ),
       )
-    : emptyState("No pipeline runs recorded", "This task has no rows in the pipeline spend log.");
+    : emptyState("No spend records recorded", "This task has no rows in the pipeline spend log.");
 
   return el(
     "div",
@@ -786,11 +787,11 @@ function taskPage(detail) {
       { class: "fr-stats", style: { marginTop: "18px" } },
       statCard(task.startedAt !== null ? fmtAge(nowSec() - task.startedAt) : "—", "ticket age", "", task.startedAt),
       statCard(String(task.counts.lines), "status lines"),
-      statCard(`${task.counts.rounds}`, `pipeline runs (${task.counts.unmeasuredRows} unmeasured rows)`),
+      statCard(`${task.counts.rounds}`, `attempts (${task.counts.unmeasuredRows} unmeasured spend rows)`),
       statCard(String(task.counts.blocks), "blocks"),
       statCard(String(task.counts.cancels), "cancels"),
       statCard(String(task.counts.failedRuns), "failed runs"),
-      statCard(fmtAge(task.split.waiting), "waiting on captain", task.split.waiting > 86400 ? "fr-stat--warn" : ""),
+      statCard(fmtAge(task.split.waiting), "waiting on captain", task.split.waiting > 86400 ? "fr-stat--warn" : "", null, { "data-waiting-key": encodeURIComponent(task.key) }),
     ),
     el(
       "div",
@@ -817,7 +818,7 @@ function taskPage(detail) {
     el(
       "div",
       { class: "fr-section" },
-      el("div", { class: "fr-section__head" }, el("h2", { text: "Pipeline runs" })),
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Spend records" })),
       spendTable,
     ),
     el(
@@ -944,12 +945,24 @@ function renderDrawer() {
   });
 }
 
+function pairedCachePct(rows) {
+  let input = null;
+  let read = null;
+  for (const row of rows) {
+    const i = row.total?.input_tokens?.total;
+    const r = row.total?.cache_read_tokens?.total;
+    if (i == null || r == null) continue;
+    input = input === null ? i : input + i;
+    read = read === null ? r : read + r;
+  }
+  return fmtPct(read, input);
+}
+
 function drawerBody(detail) {
   const { task, entries, meta, spendRows } = detail;
   const measuredRows = spendRows.filter((row) => row.measured);
   const tokensIn = sumRecorded(measuredRows.map((row) => row.total.input_tokens?.total));
   const tokensOut = sumRecorded(measuredRows.map((row) => row.total.output_tokens?.total));
-  const cacheRead = sumRecorded(measuredRows.map((row) => row.total.cache_read_tokens?.total));
   return [
     el(
       "div",
@@ -967,9 +980,10 @@ function drawerBody(detail) {
       "div",
       { class: "fr-stats", style: { gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", marginBottom: 0 } },
       statCard(task.startedAt !== null ? fmtAge(nowSec() - task.startedAt) : "—", "age", "", task.startedAt),
+      statCard(String(task.counts.rounds), `attempts (${task.counts.unmeasuredRows} unmeasured spend rows)`),
       statCard(fmtTokens(tokensIn), "tokens in"),
       statCard(fmtTokens(tokensOut), "tokens out"),
-      statCard(fmtPct(cacheRead, tokensIn), "cache hit"),
+      statCard(pairedCachePct(measuredRows), "cache hit"),
     ),
     el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), ticketTiming(task, "timeline"), el("p", { class: "fr-panel__note", text: "PR files: not measured" })),
     el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Cycle split" }), ticketTiming(task, "split")),
@@ -977,9 +991,9 @@ function drawerBody(detail) {
     el(
       "div",
       {},
-      el("h3", { class: "fm-sign fm-sign--muted", text: "Pipeline runs" }),
+      el("h3", { class: "fm-sign fm-sign--muted", text: "Spend records" }),
       spendRows.length === 0
-        ? el("p", { class: "fr-panel__note", text: "No pipeline runs recorded." })
+        ? el("p", { class: "fr-panel__note", text: "No spend records recorded." })
         : el(
             "div",
             { class: "fr-log" },
@@ -1117,7 +1131,13 @@ function cyclePanel(cycle) {
           el("h3", { text: `${q} cycle` }),
           cycle[q].total === null
             ? el("p", { class: "fr-panel__note", text: "No measurable window yet." })
-            : el("p", { class: "fr-panel__note", text: Object.entries(cycle[q]).map(([label, value]) => `${label}: ${fmtAge(value)}`).join(" · ") }),
+            : [
+                el("p", { class: "fr-panel__note", text: `total elapsed: ${fmtAge(cycle[q].total)}` }),
+                el("p", {
+                  class: "fr-panel__note",
+                  text: `component percentiles: ${["agent", "verify", "ci", "waiting", "unattributed"].map((key) => `${key}: ${key === "verify" && cycle[q][key] === null ? "unmeasured" : fmtAge(cycle[q][key])}`).join(" · ")}`,
+                }),
+              ],
         ),
       ),
       perTask.length
@@ -1130,7 +1150,7 @@ function cyclePanel(cycle) {
                 { class: "fr-log__row", style: { gridTemplateColumns: "minmax(120px, 220px) 1fr auto" } },
                 el("a", { href: taskHref(row.key), style: { fontWeight: 700, fontSize: "var(--fs-sm)", overflowWrap: "anywhere" }, text: row.name }),
                 splitBar({ agent: row.agent, verify: row.verify, ci: row.ci, waiting: row.waiting, unattributed: row.unattributed }, { legend: false }),
-                el("span", { class: "fr-meta-mono", text: fmtAge(row.total) }),
+                el("span", { class: "fr-meta-mono", style: { whiteSpace: "normal", textAlign: "right" }, text: `${fmtAge(row.total)}${row.verificationMeasured ? "" : " · verify unmeasured"}` }),
               ),
             ),
           )
@@ -1143,7 +1163,7 @@ function insightsView() {
   const win = insightWindow();
   const days = win.days;
   const totals = win.totals;
-  const cacheHit = fmtPct(totals.cacheRead, totals.tokensIn);
+  const cacheHit = totals.cacheHitPct === null || totals.cacheHitPct === undefined ? "—" : `${totals.cacheHitPct}%`;
   return el(
     "div",
     {},
@@ -1875,10 +1895,30 @@ async function refresh() {
   }
 }
 
+function focusMarkerFor(node) {
+  if (!node || node === document.body) return null;
+  if (node.id) return { id: node.id };
+  const href = node.getAttribute?.("href");
+  if (href) return { href };
+  const card = node.closest?.("[data-ticket-card]");
+  if (card) return { card: card.dataset.ticketCard };
+  return null;
+}
+
+function findFocusTarget(marker) {
+  if (!marker) return null;
+  if (marker.id) return document.getElementById(marker.id);
+  if (marker.href) return [...document.querySelectorAll("a[href]")].find((node) => node.getAttribute("href") === marker.href) ?? null;
+  if (marker.card) return [...document.querySelectorAll("[data-ticket-card]")].find((node) => node.dataset.ticketCard === marker.card) ?? null;
+  return null;
+}
+
 async function refreshClock() {
   const previous = state.snap;
   if (!previous || previous.fixedClock) return;
   updateAges();
+  const active = document.activeElement;
+  const marker = focusMarkerFor(active);
   try {
     const res = await fetch("/api/snapshot", { cache: "no-store" });
     if (!res.ok) throw new Error(`snapshot http ${res.status}`);
@@ -1892,10 +1932,11 @@ async function refreshClock() {
       const replacement = boardView();
       if (replacement.dataset.hiddenDone !== board.dataset.hiddenDone) {
         const previousWrap = board.querySelector(".fr-board-wrap");
-        const scroll = previousWrap.scrollLeft;
+        const scroll = previousWrap.querySelector(".fr-board")?.scrollLeft ?? 0;
         const wrap = replacement.querySelector(".fr-board-wrap");
         previousWrap.replaceWith(wrap);
-        wrap.scrollLeft = scroll;
+        const nextBoard = wrap.querySelector(".fr-board");
+        if (nextBoard) nextBoard.scrollLeft = scroll;
         board.querySelector(".fr-toolbar > .fr-meta-mono").textContent = replacement.querySelector(".fr-toolbar > .fr-meta-mono").textContent;
         board.querySelector(".fr-board__note")?.remove();
         const note = replacement.querySelector(".fr-board__note");
@@ -1909,10 +1950,18 @@ async function refreshClock() {
       if (task?.endedAt === null) node.replaceWith(ticketTiming(task, node.dataset.timing));
     }
     document.querySelector("[data-cycle-panel]")?.replaceWith(cyclePanel(insightWindow().cycle));
+    for (const node of document.querySelectorAll("[data-waiting-key]")) {
+      const task = snapshot.tasks.find((item) => encodeURIComponent(item.key) === node.dataset.waitingKey);
+      if (!task) continue;
+      const num = node.querySelector(".fr-stat__num");
+      if (num) num.textContent = fmtAge(task.split.waiting);
+      node.classList.toggle("fr-stat--warn", task.split.waiting > 86400);
+    }
     for (const node of document.querySelectorAll("[data-runway]")) {
       node.textContent = `runway ${fmtAge(snapshot.quota.providers[Number(node.dataset.runway)]?.runwaySeconds)}`;
     }
     updateAges();
+    if (active && !active.isConnected && marker) findFocusTarget(marker)?.focus({ preventScroll: true });
   } catch (err) {
     console.error("flight recorder: clock refresh failed", err);
   }

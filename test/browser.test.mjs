@@ -97,6 +97,7 @@ test("the task drawer renders the full ticket detail", async (t) => {
           logRows: drawer.querySelectorAll(".fr-log > *").length,
           metaKeys: drawer.querySelectorAll(".fr-kv dt").length,
           metaValues: drawer.querySelectorAll(".fr-kv dd").length,
+          stats: [...drawer.querySelectorAll(".fr-stat")].map((stat) => [stat.querySelector(".fr-stat__num")?.textContent ?? "", stat.querySelector(".fr-stat__label")?.textContent ?? ""]),
         };
       }`);
       return result;
@@ -105,14 +106,56 @@ test("the task drawer renders the full ticket detail", async (t) => {
     "drawer body content",
   );
   assert.equal(state.title, "kite-alpha");
-  for (const heading of ["Lifetime", "Cycle split", "Pipeline runs", "Meta"]) {
+  for (const heading of ["Lifetime", "Cycle split", "Spend records", "Meta"]) {
     assert.ok(state.headings.includes(heading), `drawer shows the ${heading} section`);
   }
+  assert.ok(!state.headings.includes("Pipeline runs"), "spend rows are not labelled as pipeline runs");
+  assert.ok(state.stats.some(([num, label]) => num === "3" && label.startsWith("attempts")), "the drawer shows the runs[] attempt count");
   assert.ok(state.headings.some((h) => h.startsWith("Status log")), "drawer shows the status log section");
   assert.ok(state.segCount >= 5, `drawer shows the lifetime timeline with all segments (got ${state.segCount})`);
   assert.ok(state.logRows >= 5, "drawer shows status log rows");
   assert.equal(state.metaKeys, 8, "meta shows every key from the fixture meta file");
   assert.equal(state.metaKeys, state.metaValues, "every meta key has a value");
+});
+
+test("the full page shows the same attempt count and spend records heading", async (t) => {
+  skipIfNoAxi(t);
+  axi("open", `${baseUrl}/#/task/kite-alpha`);
+  const result = await waitFor(() => {
+    const r = axiEval(`() => {
+      if (document.querySelector("#view h1")?.textContent !== "kite-alpha") return null;
+      return {
+        headings: [...document.querySelectorAll("#view h2")].map((h) => h.textContent),
+        stats: [...document.querySelectorAll("#view .fr-stat")].map((stat) => [stat.querySelector(".fr-stat__num")?.textContent ?? "", stat.querySelector(".fr-stat__label")?.textContent ?? ""]),
+      };
+    }`);
+    return r;
+  }, 10_000, "the full ticket page");
+  assert.ok(result.headings.includes("Spend records"));
+  assert.ok(!result.headings.includes("Pipeline runs"));
+  assert.ok(result.stats.some(([num, label]) => num === "3" && label.startsWith("attempts")));
+});
+
+test("the bare root URL renders the Inbox with the stylesheet applied", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/inbox`);
+  axiEval(`() => { localStorage.removeItem("fr-view"); return true; }`);
+  axi("open", `${baseUrl}/`);
+  const result = await waitFor(() => axiEval(`() => {
+    const heading = document.querySelector("#view h1")?.textContent ?? "";
+    if (heading !== "Needs the captain") return null;
+    return {
+      hash: location.hash,
+      title: document.title,
+      background: getComputedStyle(document.body).backgroundColor,
+      sheets: document.styleSheets.length,
+    };
+  }`), 10_000, "the Inbox rendered from the root URL");
+  assert.equal(result.hash, "#/inbox");
+  assert.equal(result.title, "Flight Recorder");
+  assert.equal(result.background, "rgb(246, 236, 211)");
+  assert.ok(result.sheets >= 1, "the stylesheet is loaded");
 });
 
 test("the bare task route shows the not-found view without a detail fetch", async (t) => {
@@ -575,4 +618,89 @@ test("Fleet refreshes the displayed runway without rebuilding its controls", asy
     const doc = document.querySelector("#clock-fixture").contentDocument;
     return doc.activeElement === doc.getElementById("palette-btn");
   }`), true);
+});
+
+test("clock refresh keeps the focused cycle link and the board scroll position", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/inbox`);
+  await waitFor(() => axiEval(`() => {
+    if (document.querySelector("#clock-nav-fixture")) return true;
+    const frame = document.createElement("iframe");
+    frame.id = "clock-nav-fixture";
+    frame.style.width = "1440px";
+    frame.style.height = "900px";
+    document.body.append(frame);
+    fetch("/").then((response) => response.text()).then((shell) => {
+      const setup = () => {
+        location.hash = "#/insights";
+        window.EventSource = class { addEventListener() {} };
+        window.setInterval = (callback) => { window.tickDashboard = callback; };
+        const fetchSnapshot = window.fetch;
+        let epoch = 1797901140;
+        window.advanceClock = (seconds = 0) => { epoch += seconds; };
+        window.fetch = async (...args) => {
+          const response = await fetchSnapshot(...args);
+          if (args[0] !== "/api/snapshot") return response;
+          const snapshot = await response.json();
+          snapshot.generatedAt = epoch;
+          snapshot.fixedClock = false;
+          return new Response(JSON.stringify(snapshot));
+        };
+      };
+      frame.srcdoc = shell.replace("<head>", "<head><script>(" + setup + ")()</" + "script>");
+    });
+    return true;
+  }`), 10000, "the clock navigation fixture");
+  const cycleLink = await waitFor(() => axiEval(`() => {
+    const doc = document.querySelector("#clock-nav-fixture").contentDocument;
+    const link = doc.querySelector("[data-cycle-panel] a[href]");
+    if (!link) return null;
+    link.focus();
+    return link.getAttribute("href");
+  }`), 10000, "the cycle link");
+  axiEval(`() => {
+    const frame = document.querySelector("#clock-nav-fixture");
+    frame.contentWindow.advanceClock(30);
+    frame.contentWindow.tickDashboard();
+    return true;
+  }`);
+  await waitFor(() => axiEval(`() => {
+    const doc = document.querySelector("#clock-nav-fixture").contentDocument;
+    return doc.activeElement?.getAttribute?.("href") === ${JSON.stringify(cycleLink)};
+  }`), 10000, "the restored cycle link focus");
+  axiEval(`() => {
+    document.querySelector("#clock-nav-fixture").contentWindow.location.hash = "#/board";
+    return true;
+  }`);
+  const before = await waitFor(() => axiEval(`() => {
+    const doc = document.querySelector("#clock-nav-fixture").contentDocument;
+    const board = doc.querySelector(".fr-board");
+    const cards = [...doc.querySelectorAll(".fr-ticket")];
+    const holder = doc.querySelector("[data-hidden-done]");
+    if (!board || !cards.length || !holder) return null;
+    const card = cards[0];
+    card.focus();
+    board.scrollLeft = 200;
+    return { scroll: board.scrollLeft, card: card.dataset.ticketCard, hidden: holder.dataset.hiddenDone };
+  }`), 10000, "the board before the tick");
+  assert.ok(before.scroll > 0, "the board is scrolled sideways");
+  axiEval(`() => {
+    const frame = document.querySelector("#clock-nav-fixture");
+    frame.contentWindow.advanceClock(5 * 86400);
+    frame.contentWindow.tickDashboard();
+    return true;
+  }`);
+  const after = await waitFor(() => axiEval(`() => {
+    const doc = document.querySelector("#clock-nav-fixture").contentDocument;
+    const holder = doc.querySelector("[data-hidden-done]");
+    if (!holder || holder.dataset.hiddenDone === ${JSON.stringify(before.hidden)}) return null;
+    return {
+      scroll: doc.querySelector(".fr-board")?.scrollLeft ?? null,
+      focused: doc.activeElement?.dataset?.ticketCard ?? null,
+    };
+  }`), 10000, "the refreshed board");
+  assert.equal(after.scroll, before.scroll);
+  assert.equal(after.focused, before.card);
 });
