@@ -12,7 +12,10 @@ import {
   validateSpendRow,
   normalizeState,
   isKnownState,
+  parseSlotsFile,
+  parseQuotaFile,
 } from "../lib/parse.mjs";
+import { buildSlots, buildQuota } from "../lib/model.mjs";
 
 test("status line: bracketed key, corr and at", () => {
   const { entries, errors } = parseStatusFile(
@@ -310,4 +313,127 @@ test("summary cache omits links outside GitHub pull requests", () => {
     ],
   }), "fixture.json");
   assert.deepEqual(summary.landed.map((ticket) => ticket.prUrls), [["https://github.com/example-org/kites/pull/42"], [], []]);
+});
+
+test("slot capacity parser and builder track measurement times, failures, and old data", () => {
+  const now = 2000;
+  const text = JSON.stringify({
+    version: 1,
+    updated_at: now,
+    hosts: [{ name: "studio", role: "runner", location: "local" }],
+    caps: [
+      { provider: "A", slots: 4, in_use: 1, measured: true, measured_at: 1900 },
+      { provider: "B", slots: 2, in_use: 0, measured: true, measured_at: 1399 },
+      { provider: "C", measured: false, measured_at: 1990, reason: "offline" },
+    ],
+  });
+  const parsed = parseSlotsFile(text, "data/slots.json");
+  assert.deepEqual(parsed.errors, []);
+  const slots = buildSlots([parsed.slots], now);
+  assert.equal(slots.available, true);
+  assert.equal(slots.caps[0].old, false);
+  assert.equal(slots.caps[0].ageSeconds, 100);
+  assert.equal(slots.caps[1].old, true);
+  assert.equal(slots.caps[1].ageSeconds, 601);
+  assert.deepEqual(
+    { measured: slots.caps[2].measured, slots: slots.caps[2].slots, inUse: slots.caps[2].inUse, reason: slots.caps[2].reason },
+    { measured: false, slots: null, inUse: null, reason: "offline" },
+  );
+  const boundary = parseSlotsFile(JSON.stringify({ caps: [{ provider: "A", slots: 1, in_use: 0, measured: true, measured_at: 1400 }] }), "f");
+  assert.equal(buildSlots([boundary.slots], now).caps[0].old, false, "exactly ten minutes is not old");
+  const missingReason = parseSlotsFile('{"caps":[{"provider":"A","measured":false}]}', "data/slots.json");
+  assert.equal(missingReason.slots.caps.length, 0);
+  assert.ok(missingReason.errors.some((error) => error.message.includes("reason")));
+  const bad = parseSlotsFile("{broken", "data/slots.json");
+  assert.equal(bad.slots, null);
+  assert.match(bad.errors[0].message, /not valid JSON/);
+});
+
+test("quota parser and builder keep a given runway instead of computing another", () => {
+  const now = 2000;
+  const doc = {
+    version: 1,
+    updated_at: now,
+    measured: true,
+    measured_at: 1900,
+    providers: [
+      {
+        provider: "Fresh",
+        measured: true,
+        measured_at: 1900,
+        state: "fresh",
+        percent_remaining: 67,
+        used: 100,
+        limit: 100,
+        since: 1000,
+        resets_at: 3000,
+        runway: { status: "projected_exhaustion", usable_runway_seconds: 123, projected_exhausted_at: "2026-12-21T22:00:00Z", scope: "all_models" },
+        windows: [
+          { id: "five_hour", label: "session", kind: "session", resets_at: "2026-12-21T23:00:00Z", percent_remaining: 67 },
+          { id: "weekly", label: "week", kind: "weekly", resets_at: "2026-12-28T00:00:00Z", percent_remaining: 90 },
+        ],
+      },
+      {
+        provider: "Through",
+        measured: true,
+        measured_at: 1900,
+        state: "fresh",
+        percent_remaining: 82,
+        runway: { status: "through_reset" },
+      },
+      {
+        provider: "Legacy",
+        window: "1h",
+        since: 1900,
+        resets_at: 3000,
+        used: 50,
+        limit: 100,
+        unit: "requests",
+      },
+    ],
+    switches: [{ task: "ticket-a", at: 2450, from: "Legacy", to: "Legacy", reason: "fixture" }],
+  };
+  const parsed = parseQuotaFile(JSON.stringify(doc), "data/quota.json");
+  assert.deepEqual(parsed.errors, []);
+  const quota = buildQuota([parsed.quota], now);
+  assert.equal(quota.available, true);
+  assert.equal(quota.measured, true);
+  const fresh = quota.providers[0];
+  assert.equal(fresh.runwayGiven, true);
+  assert.equal(fresh.runwayStatus, "projected_exhaustion");
+  assert.equal(fresh.runwaySeconds, 123, "the given runway is shown even when used, limit, and since are present");
+  assert.equal(fresh.projectedExhaustedAt, Math.floor(Date.parse("2026-12-21T22:00:00Z") / 1000));
+  assert.equal(fresh.state, "fresh");
+  assert.equal(fresh.percentRemaining, 67);
+  assert.equal(fresh.usedPct, 33);
+  assert.equal(fresh.old, false);
+  assert.deepEqual(fresh.windows.map((window) => [window.id, window.percentRemaining, window.resetAt]), [
+    ["five_hour", 67, Math.floor(Date.parse("2026-12-21T23:00:00Z") / 1000)],
+    ["weekly", 90, Math.floor(Date.parse("2026-12-28T00:00:00Z") / 1000)],
+  ]);
+  const through = quota.providers[1];
+  assert.equal(through.runwayStatus, "through_reset");
+  assert.equal(through.runwaySeconds, null, "through_reset has no numeric runway to invent");
+  const legacy = quota.providers[2];
+  assert.equal(legacy.runwayGiven, false);
+  assert.equal(legacy.runwaySeconds, 100, "legacy files still compute a runway from used, limit, and start");
+  assert.equal(legacy.percentRemaining, 50);
+  assert.equal(legacy.old, false);
+  assert.deepEqual(quota.switches.map((marker) => [marker.task, marker.provider, marker.position]), [["ticket-a", "Legacy", 0.5]]);
+  assert.equal(legacy.markers.length, 1);
+  const failed = parseQuotaFile(JSON.stringify({
+    version: 1,
+    updated_at: 2000,
+    measured: false,
+    measured_at: 1300,
+    reason: "quota-axi is not installed",
+    providers: [],
+    switches: [],
+  }), "data/quota.json");
+  assert.deepEqual(failed.errors, []);
+  const noQuota = buildQuota([failed.quota], now);
+  assert.equal(noQuota.available, true);
+  assert.equal(noQuota.measured, false);
+  assert.equal(noQuota.reason, "quota-axi is not installed");
+  assert.equal(noQuota.old, true);
 });

@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
+import { chmod, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { extractPrUrls, parseBacklogMd, parseMetaFile, parsePrFilesData, parseModelsData, parseSummaryCache } from "../lib/parse.mjs";
-
+import { listDir, readOptional, writeJsonAtomic } from "../lib/io.mjs";
 import { normalizeProfile, spawnEpoch } from "../lib/saved.mjs";
 import { normalizePrUrl, PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
 import { selectTicketSummaries, summaryTicketPrUrls } from "../lib/tickets.mjs";
@@ -46,40 +45,6 @@ function parseArgs(argv) {
     process.exit(2);
   }
   return opts;
-}
-
-async function listDir(path) {
-  try {
-    return await readdir(path, { withFileTypes: true });
-  } catch (err) {
-    if (err.code === "ENOENT") return [];
-    throw err;
-  }
-}
-
-async function readOptional(path) {
-  try {
-    return await readFile(path, "utf8");
-  } catch (err) {
-    if (err.code === "ENOENT" || err.code === "EISDIR") return null;
-    throw err;
-  }
-}
-
-async function writeJsonAtomic(dir, name, value) {
-  const tmp = join(dir, `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-  const handle = await open(tmp, "wx", 0o600);
-  try {
-    await handle.chmod(0o600);
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
-    await handle.sync();
-    await handle.close();
-    await rename(tmp, join(dir, name));
-  } catch (err) {
-    await handle.close().catch(() => {});
-    await unlink(tmp).catch(() => {});
-    throw err;
-  }
 }
 
 async function discoverPrUrls(home) {

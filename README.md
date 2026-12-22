@@ -17,11 +17,14 @@ Then open http://127.0.0.1:4317. The default bind address is `127.0.0.1`, and th
 
 ```sh
 node scripts/collect.mjs --home "/path/to/firstmate-home"
+node scripts/snapshot.mjs --home "/path/to/firstmate-home" --slot "Studio A=/path/to/status.json"
 npm test    # unit and E2E tests against a synthetic fixture home
 npm run lint
 ```
 
 The collector is separate from the dashboard. It updates `data/flight-recorder/` in the given home and reads PR changed files with the installed `gh` command. It is not scheduled and does not run in the background. See [Collected data](#collected-data).
+
+The snapshot command is separate too. It updates `data/slots.json` and `data/quota.json` in the given home for the Fleet slot-capacity and quota-runway panels. It is not scheduled and does not run in the background. See [Capacity and quota files](#capacity-and-quota-files).
 
 The browser suite uses `chrome-devtools-axi` from PATH.
 
@@ -100,6 +103,8 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `state/secondmate-summary-cache/` | remote summaries, holds, and decisions. See [Ticket model](#ticket-model). |
 | `data/flight-recorder/pr-files.json` | collected PR changed-file lists written by `scripts/collect.mjs` |
 | `data/flight-recorder/models.json` | collected task model history written by `scripts/collect.mjs` |
+| `data/slots*.json` | slot capacity measurements written by `scripts/snapshot.mjs`, plus optional hosts |
+| `data/quota*.json` | quota runway measurements written by `scripts/snapshot.mjs` |
 
 Health lists parse errors with the file and line. It includes a snippet when the parser captures one.
 
@@ -154,16 +159,32 @@ The collector uses mode `0700` for `data/flight-recorder/` and `0600` for all fi
 
 ## Capacity and quota files
 
+`scripts/snapshot.mjs` is the writer of `data/slots.json` and `data/quota.json`. Run it as a person or from Firstmate about once a minute:
+
+```sh
+node scripts/snapshot.mjs --home <path> [--now <epoch>] [--slot <name>=<source>]...
+```
+
+`--slot` is repeatable. Each value gives a display name and a source for a Splash model server status JSON, either an `http` or `https` URL or a file path. The command supplies no default host or address. For each slot source, in use is the length of `active_requests` and the maximum is `memory_plan.budget.concurrent_requests`. It runs the installed `quota-axi --json` once per call for quota. It writes only `data/slots.json` and `data/quota.json` under the home, through a temporary file and an atomic rename, with mode `0600`. It changes no other file in the home. `--now` overrides the current time in epoch seconds, for deterministic runs.
+
 Fleet matches these JSON file names in `data/` without regard to case.
 
 | File name | Arrays and fields |
 | --- | --- |
-| `slot*.json` | `hosts` (`name`, `role`, `location`) and `caps` (`provider`, `slots`, `in_use`, `host`, `note`) |
-| `quota*.json` | `providers` (`provider`, `window`, `since`, `resets_at`, `used`, `limit`, `unit`) and `switches` (`task`, `at`, `from`, `to`, `reason`) |
+| `slot*.json` | `hosts` (`name`, `role`, `location`) and `caps` (`provider`, `slots`, `in_use`, `measured`, `measured_at`, `reason`, optional `host`, `note`) |
+| `quota*.json` | `providers` (`provider`, `state`, `measured`, `measured_at`, `percent_remaining`, `runway` with `status`, `usable_runway_seconds`, `projected_exhausted_at`, `windows` with `id`, `label`, `kind`, `resets_at`, `percent_remaining`, plus legacy `window`, `since`, `resets_at`, `used`, `limit`, `unit`) and `switches` (`task`, `at`, `from`, `to`, `reason`) |
 
-Slot capacity shows the hosts and provider caps in these files. The [slot fixture](test/fixtures/fmhome/data/slots.json) shows how to record a 2-slot Qwen cap. If the files supply neither hosts nor caps, the panel shows “No data.”
+Each slot cap and quota provider entry records its measurement time in `measured_at` as epoch seconds. The Fleet panels show that time. Data older than 10 minutes is marked old and is not shown as current.
 
-Quota runway estimates the time until a provider reaches its limit at the observed usage rate, capped at the time until reset. With remaining quota and a reset time but no observed rate, it shows the time until reset. Provider switches are listed even when no quota windows are available.
+A slot source that fails is saved with `measured: false`, `measured_at`, and a short `reason`. One failed source does not change the other sources. A slot cap with `measured: true` shows in-use slots against the configured maximum.
+
+The quota snapshot saves only what the panel needs: the provider id, measurement time, state, effective percent remaining, the primary runway from `quotaSemantics.effectiveAvailability[]`, and each window's id, label, kind, reset time, and percent remaining. It never saves account keys, account names, e-mail addresses, or credentials.
+
+When a quota provider entry carries `runway`, Fleet shows that quota-axi result and does not compute a second runway from `used`, `limit`, and `since`. `projected_exhaustion` shows `usable_runway_seconds` and `projected_exhausted_at`; `through_reset` shows that state; `exhausted_now` shows exhausted now. Files that supply only `used`, `limit`, `since`, and `resets_at` still show the computed runway until reset or exhaustion.
+
+A provider that is stale, signed out, unavailable, or not measurable is saved with that `state` and shows that state instead of a number. When `quota-axi --json` fails, `data/quota.json` has `measured: false`, `measured_at`, and a short `reason`; Fleet shows that quota is not measured with its attempt time. Invalid JSON or malformed entries in slot or quota files appear in Health as parse errors and mark the source failed.
+
+Provider-switch markers have no confirmed source. The snapshot writes `switches: []`, and Fleet shows an honest empty state for provider switches unless another quota file supplies markers. Slot files can also list `hosts`, which Fleet shows as host badges.
 
 ## Read-only guarantee
 
@@ -171,6 +192,7 @@ The app never writes, locks, moves, or deletes anything under the home directory
 The server runs no Firstmate scripts, spawns no agents, and makes no outbound network calls. See the [font notice](THIRD-PARTY-NOTICES.md#fonts) for browser font requests.
 The HTTP server answers GET and HEAD only; every other method gets 405.
 `scripts/collect.mjs` is separate: the server and app never run it and never call `gh`. The collector writes only its own files in `data/flight-recorder/` as described in [Collected data](#collected-data).
+`scripts/snapshot.mjs` is separate too: the server and app never run it, call `quota-axi`, or fetch slot status URLs. The snapshot command writes only `data/slots.json` and `data/quota.json` under the home as described in [Capacity and quota files](#capacity-and-quota-files). Its only external calls are `quota-axi --json` and the slot source URLs that the caller supplies.
 
 ## Design
 

@@ -1,4 +1,6 @@
 {
+  "version": 1,
+  "updated_at": 1797890000,
   "hosts": [
     {"name": "this Mac", "role": "firstmate", "location": "local"},
     {"name": "heron", "role": "runner", "location": "remote"},
@@ -8,7 +10,8 @@
     {"name": "robin", "role": "secondmate", "location": "remote"}
   ],
   "caps": [
-    {"provider": "Qwen", "slots": 2, "in_use": 1, "host": "this Mac", "note": "2-slot Qwen cap"},
-    {"provider": "Claude", "slots": 4, "in_use": 1, "host": "this Mac"}
+    {"provider": "Qwen", "slots": 2, "in_use": 1, "host": "this Mac", "note": "2-slot Qwen cap", "measured": true, "measured_at": 1797889940},
+    {"provider": "Claude", "slots": 4, "in_use": 1, "host": "this Mac", "measured": true, "measured_at": 1797888800},
+    {"provider": "Lark", "measured": false, "measured_at": 1797889970, "reason": "status request returned HTTP 503"}
   ]
 }
