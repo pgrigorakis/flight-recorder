@@ -516,10 +516,12 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
   assert.equal(staleQuota.state, "stale");
   assert.match(staleQuota.text, /stale/);
   assert.doesNotMatch(staleQuota.text, /% left|runway [0-9]/);
-  const signedOutQuota = result.quotaCards.find((card) => card.provider === "Dock");
-  assert.equal(signedOutQuota.state, "signed_out");
-  assert.match(signedOutQuota.text, /signed out/);
-  assert.doesNotMatch(signedOutQuota.text, /% left|runway [0-9]/);
+  assert.deepEqual(
+    result.quotaCards.map((card) => card.provider),
+    ["Qwen", "Claude", "Cirrus", "Beacon"],
+    "signed-out providers have no quota card and the other providers stay",
+  );
+  assert.doesNotMatch(result.quotaText, /signed out/, "Fleet shows no signed-out card or all-signed-out sentence while other providers are shown");
   const unmeasuredQuota = result.quotaCards.find((card) => card.provider === "Beacon");
   assert.equal(unmeasuredQuota.state, "not_measured");
   assert.match(unmeasuredQuota.text, /not measurable/);
@@ -527,6 +529,58 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
   assert.match(result.switchesText, /No confirmed source for provider-switch markers/);
   assert.doesNotMatch(result.quotaText, /kite-alpha moved/);
   assert.equal(result.quotaMarkers, 0);
+});
+
+test("Fleet shows one sentence when every quota provider is signed out", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  t.after(() => {
+    axiEval(`() => {
+      document.querySelector("#quota-signed-out-fixture")?.remove();
+      return true;
+    }`);
+  });
+  axi("open", `${baseUrl}/#/inbox`);
+  await waitFor(() => axiEval(`() => {
+    if (document.querySelector("#quota-signed-out-fixture")) return true;
+    const frame = document.createElement("iframe");
+    frame.id = "quota-signed-out-fixture";
+    frame.style.width = "1440px";
+    frame.style.height = "900px";
+    document.body.append(frame);
+    fetch("/").then((response) => response.text()).then((shell) => {
+      const setup = () => {
+        location.hash = "#/fleet";
+        window.EventSource = class { addEventListener() {} };
+        const fetchSnapshot = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await fetchSnapshot(...args);
+          if (args[0] !== "/api/snapshot") return response;
+          const snapshot = await response.json();
+          snapshot.quota.providers = [
+            { provider: "Harbor", state: "signed_out", measured: true, percentRemaining: null, windows: [], markers: [] },
+            { provider: "Quarry", state: "signed_out", measured: true, percentRemaining: null, windows: [], markers: [] },
+          ];
+          return new Response(JSON.stringify(snapshot));
+        };
+      };
+      frame.srcdoc = shell.replace("<head>", "<head><script>(" + setup + ")()</" + "script>");
+    });
+    return true;
+  }`), 10000, "the all-signed-out quota fixture");
+  const result = await waitFor(() => axiEval(`() => {
+    const doc = document.querySelector("#quota-signed-out-fixture")?.contentDocument;
+    if (!doc) return null;
+    const section = [...doc.querySelectorAll(".fr-section")].find((node) => node.querySelector("h2")?.textContent === "Quota runway");
+    if (!section || !section.textContent.includes("All providers are signed out.")) return null;
+    return {
+      cards: [...doc.querySelectorAll(".fr-quota")].map((card) => card.dataset.quotaProvider),
+      text: section.textContent,
+    };
+  }`), 10000, "the all-signed-out sentence");
+  assert.deepEqual(result.cards, [], "no quota card is shown when every provider is signed out");
+  assert.match(result.text, /All providers are signed out\./);
+  assert.doesNotMatch(result.text, /Harbor|Quarry/);
 });
 
 test("the Fleet and Health views do not overflow at 375px or 1440px", async (t) => {

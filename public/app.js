@@ -1670,8 +1670,9 @@ function fleetView() {
     unavailable: "fm-badge--neutral",
     not_measured: "fm-badge--warn",
   };
+  const quotaProviderState = (provider) => provider.state ?? (provider.measured ? "fresh" : "not_measured");
   const quotaProviderCard = (provider, index) => {
-    const state = provider.state ?? (provider.measured ? "fresh" : "not_measured");
+    const state = quotaProviderState(provider);
     const measuredCurrent = provider.measured !== false && state === "fresh";
     const old = provider.old === true;
     const percent = provider.percentRemaining;
@@ -1814,6 +1815,9 @@ function fleetView() {
       el("div", { class: "fr-quota__measured" }, measurementNote(provider)),
     );
   };
+  const visibleQuotaProviders = quota.providers
+    .map((provider, index) => ({ provider, index }))
+    .filter(({ provider }) => quotaProviderState(provider) !== "signed_out");
   const quotaView = quota.available
     ? el(
         "div",
@@ -1832,9 +1836,11 @@ function fleetView() {
                 quota.old === true ? el("span", { class: "fm-badge fm-badge--warn", text: "old" }) : null,
               ),
             )
-          : quota.providers.length
-            ? el("div", { class: "fr-grid-2" }, ...quota.providers.map(quotaProviderCard))
-            : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "Quota files carry no provider windows."),
+          : visibleQuotaProviders.length
+            ? el("div", { class: "fr-grid-2" }, ...visibleQuotaProviders.map(({ provider, index }) => quotaProviderCard(provider, index)))
+            : quota.providers.length
+              ? el("div", { class: "fr-callout", text: "All providers are signed out." })
+              : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "Quota files carry no provider windows."),
         el(
           "div",
           { class: "fr-panel", style: { marginTop: "12px" }, "data-provider-switches": true },
