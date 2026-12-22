@@ -385,12 +385,16 @@ test("fleet and registries come from home data only", async () => {
   );
   assert.equal(body.fleet.slots.available, true);
   assert.deepEqual(
-    body.fleet.slots.caps.map((cap) => [cap.provider, cap.slots, cap.free]),
+    body.fleet.slots.caps.map((cap) => [cap.provider, cap.slots, cap.free, cap.inUse, cap.measured, cap.old]),
     [
-      ["Qwen", 2, 1],
-      ["Claude", 4, 3],
+      ["Qwen", 2, 1, 1, true, false],
+      ["Claude", 4, 3, 1, true, true],
+      ["Lark", null, null, null, false, false],
     ],
   );
+  assert.equal(body.fleet.slots.caps[0].measuredAt, 1797889940);
+  assert.equal(body.fleet.slots.caps[1].ageSeconds, 1200);
+  assert.equal(body.fleet.slots.caps[2].reason, "status request returned HTTP 503");
   assert.deepEqual(
     body.fleet.slots.hosts.map((host) => host.name),
     ["this Mac", "heron", "otter", "harrier", "kestrel", "robin"],
@@ -414,25 +418,31 @@ test("fleet and registries come from home data only", async () => {
 
   assert.deepEqual(body.projects.map((p) => p.name), ["paper-kites", "windsock", "glider"]);
   assert.equal(body.quota.available, true);
+  assert.equal(body.quota.measured, true);
   assert.deepEqual(
-    body.quota.providers.map((provider) => [provider.provider, provider.used, provider.limit, provider.resetAt]),
+    body.quota.providers.map((provider) => [provider.provider, provider.state, provider.percentRemaining, provider.runwayStatus, provider.runwaySeconds]),
     [
-      ["Qwen", 75, 100, 1797901200],
-      ["Claude", 40, 200, 1797940800],
+      ["Qwen", "fresh", 67, "projected_exhaustion", 3600],
+      ["Claude", "fresh", 82, "through_reset", null],
+      ["Cirrus", "stale", null, null, null],
+      ["Dock", "signed_out", null, null, null],
+      ["Beacon", "not_measured", null, null, null],
     ],
   );
   const qwen = body.quota.providers[0];
-  assert.equal(qwen.resetInSeconds, 11200, "Qwen resets at 2026-12-22T01:00:00Z");
-  assert.equal(qwen.runwaySeconds, 2267, "25 units remain after 75 units in 6800 seconds");
-  assert.deepEqual(
-    body.quota.switches.map((marker) => [marker.task, marker.provider, marker.from, marker.to]),
-    [
-      ["kite-alpha", "Qwen", "Claude", "Qwen"],
-      ["kite-beta", null, "Claude", "Cirrus"],
-      ["glider-fix", "Claude", "Qwen", "Claude"],
-    ],
-  );
-  assert.deepEqual(qwen.markers.map((marker) => marker.task), ["kite-alpha"]);
+  assert.equal(qwen.runwaySeconds, 3600, "the quota-axi runway is shown, not recomputed");
+  assert.equal(qwen.projectedExhaustedAt, Math.floor(Date.parse("2026-12-21T22:53:20Z") / 1000));
+  assert.equal(qwen.old, false);
+  assert.equal(qwen.measuredAt, 1797889940);
+  assert.deepEqual(qwen.windows.map((window) => [window.id, window.percentRemaining, window.resetAt]), [
+    ["five_hour", 67, Math.floor(Date.parse("2026-12-22T01:00:00Z") / 1000)],
+    ["weekly", 90, Math.floor(Date.parse("2026-12-28T00:00:00Z") / 1000)],
+  ]);
+  const claude = body.quota.providers[1];
+  assert.equal(claude.old, true);
+  assert.equal(claude.ageSeconds, 1200);
+  assert.deepEqual(body.quota.switches, []);
+  assert.deepEqual(qwen.markers, []);
 
   const sections = Object.fromEntries(body.backlog.sections.map((s) => [s.title, s.items.length]));
   assert.deepEqual(sections, { "In flight": 2, Queued: 2, Done: 1 });
@@ -805,11 +815,21 @@ test("local summary tickets keep their own legacy spend and run counts", async (
 
 test("live polling ignores clock ticks and publishes a quota reset", async (t) => {
   const reset = 1797901200;
+  const home = await mkdtemp(join(tmpdir(), "fr-reset-home-"));
+  let controller = null;
+  t.after(async () => {
+    controller?.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+  await mkdir(join(home, "state"), { recursive: true });
+  await mkdir(join(home, "data"), { recursive: true });
+  await writeFile(join(home, "data", "quota-legacy.json"), JSON.stringify({
+    providers: [{ provider: "Qwen", window: "5h", since: "2026-12-21T20:00:00Z", resets_at: "2026-12-22T01:00:00Z", used: 75, limit: 100, unit: "requests" }],
+  }));
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: (reset - 60) * 1000 });
   const updates = [];
-  const store = createHomeStore({ home: FIXTURE_DIR });
-  const controller = await store.start((snapshot) => updates.push(snapshot));
-  t.after(() => controller.stop());
+  const store = createHomeStore({ home });
+  controller = await store.start((snapshot) => updates.push(snapshot));
   async function poll(seconds) {
     t.mock.timers.tick(30000);
     const start = performance.now();
@@ -1120,6 +1140,46 @@ test("backlog metadata reports malformed lines alongside valid PR links", async 
   assert.ok(ticket.prUrls.includes(url));
   const diagnostics = snapshot.health.errors.filter((error) => error.file === path);
   assert.deepEqual(diagnostics.map(({ line, severity }) => [line, severity]), [[1, "error"]]);
+});
+
+test("slot and quota parse errors appear in Health and mark their sources failed", async () => {
+  const slotPath = join(tmpHome, "data", "slots-broken.json");
+  const quotaPath = join(tmpHome, "data", "quota-broken.json");
+  try {
+    let event = await waitForChangeEvent();
+    await writeFile(slotPath, "{truncated");
+    assert.equal(await event.changed(), true);
+    let health = (await getJson("/api/health")).body;
+    const slotError = health.errors.find((error) => error.file === "data/slots-broken.json");
+    assert.ok(slotError, "corrupt slot file is a Health parse error");
+    assert.match(slotError.message, /not valid JSON/);
+    assert.equal(slotError.severity, "error");
+    assert.equal(health.sources.find((source) => source.name === "slot capacity").ok, false);
+    assert.equal((await getJson("/api/snapshot")).body.fleet.slots.caps.length, 3, "the good slot file still supplies caps");
+
+    event = await waitForChangeEvent();
+    await unlink(slotPath);
+    assert.equal(await event.changed(), true);
+    assert.equal((await getJson("/api/health")).body.sources.find((source) => source.name === "slot capacity").ok, true);
+
+    event = await waitForChangeEvent();
+    await writeFile(quotaPath, JSON.stringify({ providers: "bad" }));
+    assert.equal(await event.changed(), true);
+    health = (await getJson("/api/health")).body;
+    const quotaError = health.errors.find((error) => error.file === "data/quota-broken.json");
+    assert.ok(quotaError, "malformed quota file is a Health parse error");
+    assert.match(quotaError.message, /providers is not a list/);
+    assert.equal(quotaError.severity, "error");
+    assert.equal(health.sources.find((source) => source.name === "quota runway").ok, false);
+    assert.equal((await getJson("/api/snapshot")).body.quota.providers.length, 5, "the good quota file still supplies providers");
+
+    event = await waitForChangeEvent();
+    await unlink(quotaPath);
+    assert.equal(await event.changed(), true);
+    assert.equal((await getJson("/api/health")).body.sources.find((source) => source.name === "quota runway").ok, true);
+  } finally {
+    await Promise.all([unlink(slotPath).catch(() => {}), unlink(quotaPath).catch(() => {})]);
+  }
 });
 
 test("saved data parse errors appear in Health and saved file writes trigger live SSE", async () => {

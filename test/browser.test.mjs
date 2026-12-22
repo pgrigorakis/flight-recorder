@@ -456,8 +456,20 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
           robinBadges: badges(robin),
           slotText: sectionText("Slot capacity"),
           quotaText: sectionText("Quota runway"),
+          slotCards: [...document.querySelectorAll(".fr-slotcap")].map((card) => ({
+            provider: card.dataset.slotProvider,
+            measured: card.dataset.slotMeasured,
+            old: card.dataset.slotOld,
+            text: card.textContent,
+          })),
+          quotaCards: [...document.querySelectorAll(".fr-quota")].map((card) => ({
+            provider: card.dataset.quotaProvider,
+            state: card.dataset.quotaState,
+            old: card.dataset.quotaOld,
+            text: card.textContent,
+          })),
+          switchesText: document.querySelector("[data-provider-switches]")?.textContent ?? "",
           quotaMarkers: document.querySelectorAll(".fr-quota__marker").length,
-          quotaResets: document.querySelectorAll(".fr-quota__reset").length,
         };
       }`);
       return r;
@@ -474,13 +486,74 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
   assert.match(result.kestrelText, /Approve the spring survey budget\?/, "open summary decisions appear on the card");
   assert.ok(result.robinBadges.some((b) => b === "no cached summary"), "a registry-only secondmate says so");
   assert.match(result.slotText, /Qwen/, "slot capacity names the Qwen cap");
-  assert.match(result.slotText, /2 slots/, "slot capacity shows the 2-slot Qwen cap");
+  assert.match(result.slotText, /1 \/ 2 in use/, "slot capacity shows in-use slots against the limit");
+  assert.match(result.slotText, /2-slot Qwen cap/, "slot capacity keeps the cap note");
   assert.match(result.slotText, /harrier/, "slot topology lists the secondmate hosts");
-  assert.match(result.quotaText, /runway [0-9]/, "quota runway shows a computed runway");
-  assert.match(result.quotaText, /reset clock/, "quota runway shows reset clocks");
-  assert.match(result.quotaText, /kite-alpha moved Claude → Qwen/, "quota runway shows provider-switch markers");
-  assert.equal(result.quotaResets, 2, "each quota provider has a reset clock");
-  assert.equal(result.quotaMarkers, 2, "each switch has a timeline marker");
+  const qwenSlot = result.slotCards.find((card) => card.provider === "Qwen");
+  assert.equal(qwenSlot.measured, "true");
+  assert.equal(qwenSlot.old, "false");
+  assert.match(qwenSlot.text, /measured/);
+  const claudeSlot = result.slotCards.find((card) => card.provider === "Claude");
+  assert.equal(claudeSlot.old, "true", "a slot measurement older than ten minutes is marked old");
+  assert.match(claudeSlot.text, /1 \/ 4 in use/);
+  const larkSlot = result.slotCards.find((card) => card.provider === "Lark");
+  assert.equal(larkSlot.measured, "false");
+  assert.match(larkSlot.text, /not measured/);
+  assert.match(larkSlot.text, /HTTP 503/);
+  assert.match(result.quotaText, /67% left/, "quota runway shows how much is left");
+  assert.match(result.quotaText, /runway 1h 0m/, "quota runway shows the quota-axi runway");
+  assert.match(result.quotaText, /through reset/, "quota runway shows the through-reset state");
+  const qwenQuota = result.quotaCards.find((card) => card.provider === "Qwen");
+  assert.equal(qwenQuota.state, "fresh");
+  assert.equal(qwenQuota.old, "false");
+  assert.match(qwenQuota.text, /projected exhaustion/);
+  assert.match(qwenQuota.text, /resets/);
+  const claudeQuota = result.quotaCards.find((card) => card.provider === "Claude");
+  assert.equal(claudeQuota.old, "true", "a quota measurement older than ten minutes is marked old");
+  assert.match(claudeQuota.text, /82% left/);
+  assert.match(claudeQuota.text, /runway through reset/);
+  const staleQuota = result.quotaCards.find((card) => card.provider === "Cirrus");
+  assert.equal(staleQuota.state, "stale");
+  assert.match(staleQuota.text, /stale/);
+  assert.doesNotMatch(staleQuota.text, /% left|runway [0-9]/);
+  const signedOutQuota = result.quotaCards.find((card) => card.provider === "Dock");
+  assert.equal(signedOutQuota.state, "signed_out");
+  assert.match(signedOutQuota.text, /signed out/);
+  assert.doesNotMatch(signedOutQuota.text, /% left|runway [0-9]/);
+  const unmeasuredQuota = result.quotaCards.find((card) => card.provider === "Beacon");
+  assert.equal(unmeasuredQuota.state, "not_measured");
+  assert.match(unmeasuredQuota.text, /not measurable/);
+  assert.doesNotMatch(unmeasuredQuota.text, /% left|runway [0-9]/);
+  assert.match(result.switchesText, /No confirmed source for provider-switch markers/);
+  assert.doesNotMatch(result.quotaText, /kite-alpha moved/);
+  assert.equal(result.quotaMarkers, 0);
+});
+
+test("the Fleet and Health views do not overflow at 375px or 1440px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["375x812x1", "1440x900x1"]) {
+    axi("emulate", "--viewport", viewport);
+    for (const view of ["fleet", "health"]) {
+      axi("open", `${baseUrl}/#/${view}`);
+      const result = await waitFor(
+        () => {
+          const r = axiEval(`() => {
+            const heading = document.querySelector("#view h1")?.textContent ?? "";
+            if (heading === "Loading…") return null;
+            return {
+              hash: location.hash,
+              scrollW: document.documentElement.scrollWidth,
+              innerW: window.innerWidth,
+            };
+          }`);
+          return r.hash === `#/${view}` ? r : null;
+        },
+        5_000,
+        `${view} at ${viewport}`,
+      );
+      assert.ok(result.scrollW <= result.innerW, `${view} does not overflow horizontally at ${viewport} (${result.scrollW} > ${result.innerW})`);
+    }
+  }
 });
 
 test("a secondmate record never appears as a ticket", async (t) => {
@@ -652,8 +725,7 @@ test("Fleet refreshes the displayed runway without rebuilding its controls", asy
           snapshot.generatedAt = epoch;
           snapshot.fixedClock = false;
           const qwen = snapshot.quota.providers.find((provider) => provider.provider === "Qwen");
-          qwen.resetInSeconds = qwen.resetAt - epoch;
-          qwen.runwaySeconds = qwen.resetInSeconds;
+          qwen.runwaySeconds = 1797901200 - epoch;
           return new Response(JSON.stringify(snapshot));
         };
       };

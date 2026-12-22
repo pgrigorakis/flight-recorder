@@ -1579,6 +1579,17 @@ function fleetView() {
     );
   };
   const slots = fleet.slots;
+  const measurementNote = (entry, prefix = "measured") => {
+    if (entry.measuredAt === null || entry.measuredAt === undefined) {
+      return el("span", { class: "fr-meta-mono", text: "measurement time not recorded" });
+    }
+    return el(
+      "span",
+      { class: "fr-meta-mono", "data-measured-at": entry.measuredAt },
+      `${prefix} ${fmtEpoch(entry.measuredAt)} · `,
+      el("span", { "data-age": entry.measuredAt, "data-ago": true, text: `${fmtAge(Math.max(0, nowSec() - entry.measuredAt))} ago` }),
+    );
+  };
   const slotView =
     slots && slots.available
       ? el(
@@ -1601,21 +1612,42 @@ function fleetView() {
             ? el(
                 "div",
                 { class: "fr-slot__caps" },
-                ...slots.caps.map((cap) =>
-                  el(
+                ...slots.caps.map((cap) => {
+                  const old = cap.old === true;
+                  const usedPct = cap.measured && cap.slots !== null && cap.slots > 0 && cap.inUse !== null
+                    ? Math.min(100, Math.max(0, Math.round((cap.inUse / cap.slots) * 1000) / 10))
+                    : null;
+                  return el(
                     "div",
-                    { class: "fr-slotcap" },
+                    {
+                      class: `fr-slotcap${old ? " fr-slotcap--old" : ""}`,
+                      "data-slot-provider": cap.provider,
+                      "data-slot-measured": cap.measured ? "true" : "false",
+                      "data-slot-old": old ? "true" : "false",
+                    },
                     el(
                       "div",
                       { class: "fr-slotcap__head" },
                       el("strong", { text: cap.provider }),
-                      el("span", { class: "fm-badge fm-badge--info", text: `${cap.slots ?? "?"} slots` }),
-                      cap.free !== null ? el("span", { class: "fr-meta-mono", text: `${cap.free} free` }) : null,
+                      cap.measured
+                        ? el("span", { class: "fm-badge fm-badge--info", text: `${cap.inUse ?? "?"} / ${cap.slots ?? "?"} in use` })
+                        : el("span", { class: "fm-badge fm-badge--warn", text: "not measured" }),
+                      old ? el("span", { class: "fm-badge fm-badge--warn", text: "old" }) : null,
+                      cap.measured && cap.free !== null ? el("span", { class: "fr-meta-mono", text: `${cap.free} free` }) : null,
                       cap.host ? el("span", { class: "fr-meta-mono", text: cap.host }) : null,
                     ),
+                    el("div", { class: "fr-slotcap__meta" }, measurementNote(cap, cap.measured ? "measured" : "attempted")),
+                    !cap.measured && cap.reason ? el("div", { class: "fr-slotcap__reason", text: cap.reason }) : null,
                     cap.note ? el("div", { class: "fr-panel__note", text: cap.note }) : null,
-                  ),
-                ),
+                    usedPct !== null
+                      ? el(
+                          "div",
+                          { class: "fr-splitbar", style: { marginTop: "10px" } },
+                          el("div", { class: "fr-splitbar__seg", style: { width: `${usedPct}%`, background: usedPct >= 90 ? "var(--rust-500)" : usedPct >= 75 ? "var(--gold-500)" : "var(--sea-500)" } }),
+                        )
+                      : null,
+                  );
+                }),
               )
             : null,
           !slots.hosts.length && !slots.caps.length
@@ -1625,30 +1657,94 @@ function fleetView() {
       : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "No slot-capacity file source under data/; caps are not shown rather than guessed.");
 
   const quota = snap.quota;
+  const quotaStateLabels = {
+    fresh: "fresh",
+    stale: "stale",
+    signed_out: "signed out",
+    unavailable: "unavailable",
+    not_measured: "not measurable",
+  };
+  const quotaStateBadge = {
+    stale: "fm-badge--warn",
+    signed_out: "fm-badge--warn",
+    unavailable: "fm-badge--neutral",
+    not_measured: "fm-badge--warn",
+  };
   const quotaProviderCard = (provider, index) => {
-    const fillPct = provider.usedPct !== null ? Math.min(100, Math.max(0, provider.usedPct)) : 0;
-    const badgeClass = provider.usedPct >= 90 ? "fm-badge--danger" : provider.usedPct >= 75 ? "fm-badge--warn" : "fm-badge--online";
+    const state = provider.state ?? (provider.measured ? "fresh" : "not_measured");
+    const measuredCurrent = provider.measured !== false && state === "fresh";
+    const old = provider.old === true;
+    const percent = provider.percentRemaining;
+    const fillPct = provider.usedPct !== null && provider.usedPct !== undefined
+      ? Math.min(100, Math.max(0, provider.usedPct))
+      : percent !== null && percent !== undefined
+        ? Math.min(100, Math.max(0, 100 - percent))
+        : null;
+    const percentBadgeClass = percent <= 10 ? "fm-badge--danger" : percent <= 25 ? "fm-badge--warn" : "fm-badge--online";
+    const head = el(
+      "div",
+      { class: "fr-taskhead", style: { marginBottom: 0 } },
+      el("strong", { style: { fontSize: "var(--fs-base)" }, text: provider.provider }),
+      state !== "fresh" ? el("span", { class: `fm-badge ${quotaStateBadge[state] ?? "fm-badge--neutral"}`, "data-quota-state": state, text: quotaStateLabels[state] ?? state }) : null,
+      measuredCurrent && provider.window ? el("span", { class: "fm-badge fm-badge--neutral", text: `window ${provider.window}` }) : null,
+      measuredCurrent && percent !== null && percent !== undefined
+        ? el("span", { class: `fm-badge ${percentBadgeClass}`, "data-quota-left": percent, text: `${Math.round(percent * 10) / 10}% left` })
+        : null,
+      old ? el("span", { class: "fm-badge fm-badge--warn", text: "old" }) : null,
+    );
+    const panelAttrs = {
+      class: `fr-panel fr-quota${old ? " fr-quota--old" : ""}`,
+      "data-quota-provider": provider.provider,
+      "data-quota-state": state,
+      "data-quota-old": old ? "true" : "false",
+      "data-quota-measured-at": provider.measuredAt ?? null,
+    };
+    if (!measuredCurrent) {
+      const note =
+        state === "stale"
+          ? "Quota reading is stale; no current number is shown."
+          : state === "signed_out"
+            ? "Provider is signed out; no quota number is available."
+            : state === "unavailable"
+              ? "Provider is unavailable; no quota number is available."
+              : provider.reason
+                ? `Not measurable: ${provider.reason}`
+                : "Provider quota is not measurable.";
+      return el("div", panelAttrs, head, el("div", { class: "fr-panel__note", text: note }), el("div", { class: "fr-quota__measured" }, measurementNote(provider)));
+    }
     return el(
       "div",
-      { class: "fr-panel fr-quota" },
-      el(
-        "div",
-        { class: "fr-taskhead", style: { marginBottom: 0 } },
-        el("strong", { style: { fontSize: "var(--fs-base)" }, text: provider.provider }),
-        provider.window ? el("span", { class: "fm-badge fm-badge--neutral", text: `window ${provider.window}` }) : null,
-        provider.usedPct !== null ? el("span", { class: `fm-badge ${badgeClass}`, text: `${provider.usedPct}% used` }) : null,
-      ),
+      panelAttrs,
+      head,
       el("div", {
         class: "fr-panel__note",
         text:
           provider.used !== null && provider.limit !== null
             ? `${provider.used} / ${provider.limit}${provider.unit ? ` ${provider.unit}` : ""} used · ${provider.remaining} remaining`
-            : "usage not reported",
+            : percent !== null && percent !== undefined
+              ? `${Math.round(percent * 10) / 10}% remaining`
+              : "usage not reported",
       }),
       el(
         "div",
         { class: "fr-quota__facts" },
-        provider.runwaySeconds !== null ? el("span", { class: "fr-quota__runway", "data-runway": index, text: `runway ${fmtAge(provider.runwaySeconds)}` }) : null,
+        provider.runwayStatus === "through_reset"
+          ? el("span", { class: "fr-quota__runway", "data-runway-status": "through_reset", text: "runway through reset" })
+          : provider.runwayStatus === "exhausted_now"
+            ? el("span", { class: "fr-quota__runway", "data-runway": index, "data-runway-status": "exhausted_now", text: "exhausted now" })
+            : provider.runwaySeconds !== null
+              ? el("span", {
+                  class: "fr-quota__runway",
+                  "data-runway": index,
+                  "data-runway-status": provider.runwayStatus ?? null,
+                  text: `runway ${fmtAge(provider.runwaySeconds)}`,
+                })
+              : provider.runwayStatus === "unknown"
+                ? el("span", { class: "fr-quota__runway", text: "runway not measurable" })
+                : null,
+        provider.projectedExhaustedAt !== null && provider.projectedExhaustedAt !== undefined
+          ? el("span", { class: "fr-quota__reset", text: `projected exhaustion ${fmtEpoch(provider.projectedExhaustedAt)}` })
+          : null,
         provider.resetAt !== null
           ? el("span", {
               class: "fr-quota__reset",
@@ -1657,11 +1753,34 @@ function fleetView() {
             })
           : null,
       ),
-      provider.usedPct !== null
+      fillPct !== null
         ? el(
             "div",
             { class: "fr-splitbar", style: { marginTop: "10px" } },
             el("div", { class: "fr-splitbar__seg", style: { width: `${fillPct}%`, background: fillPct >= 90 ? "var(--rust-500)" : fillPct >= 75 ? "var(--gold-500)" : "var(--sea-500)" } }),
+          )
+        : null,
+      provider.windows && provider.windows.length
+        ? el(
+            "div",
+            { class: "fr-quota__windows" },
+            ...provider.windows.map((window) => {
+              const windowPercent = window.percentRemaining;
+              const windowBadgeClass = windowPercent <= 10 ? "fm-badge--danger" : windowPercent <= 25 ? "fm-badge--warn" : "fm-badge--online";
+              const windowName = window.label ?? window.id;
+              const windowTitle = window.kind && window.kind !== windowName ? `${windowName} · ${window.kind}` : windowName;
+              return el(
+                "div",
+                { class: "fr-quota__window", "data-quota-window": window.id },
+                el("span", { class: "fr-quota__window-name", text: windowTitle }),
+                windowPercent !== null && windowPercent !== undefined
+                  ? el("span", { class: `fm-badge ${windowBadgeClass}`, text: `${Math.round(windowPercent * 10) / 10}% left` })
+                  : null,
+                window.resetAt !== null
+                  ? el("span", { class: "fr-quota__reset", text: `resets ${fmtEpoch(window.resetAt)}` })
+                  : el("span", { class: "fr-meta-mono", text: "no reset time" }),
+              );
+            }),
           )
         : null,
       provider.since !== null && provider.resetAt !== null
@@ -1692,6 +1811,7 @@ function fleetView() {
             ),
           )
         : null,
+      el("div", { class: "fr-quota__measured" }, measurementNote(provider)),
     );
   };
   const quotaView = quota.available
@@ -1699,23 +1819,40 @@ function fleetView() {
         "div",
         {},
         quota.files.length ? el("p", { class: "fr-panel__note", style: { marginTop: 0 }, text: `Source: ${quota.files.join(", ")}` }) : null,
-        quota.providers.length
-          ? el("div", { class: "fr-grid-2" }, ...quota.providers.map(quotaProviderCard))
-          : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "Quota files carry no provider windows."),
-        quota.switches.length
+        quota.measured === false
           ? el(
               "div",
-              { class: "fr-panel", style: { marginTop: "12px" } },
-              el("h3", { text: "Provider switches" }),
-              ...quota.switches.map((marker) =>
-                el("div", {
-                  class: "fr-quota__switch",
-                  "data-switch-task": marker.task,
-                  text: `${marker.task}: ${marker.from ?? "?"} → ${marker.to ?? "?"} at ${fmtEpoch(marker.at)}${marker.reason ? ` · ${marker.reason}` : ""}`,
-                }),
+              { class: `fr-callout${quota.old === true ? " fr-quota--old" : ""}`, "data-quota-failure": true, "data-quota-old": quota.old === true ? "true" : "false" },
+              el("strong", { text: "Not measured. " }),
+              `${quota.reason ?? "quota-axi did not return a measurement"}.`,
+              el(
+                "div",
+                { class: "fr-quota__measured" },
+                quota.measuredAt !== null ? measurementNote(quota, "attempted") : null,
+                quota.old === true ? el("span", { class: "fm-badge fm-badge--warn", text: "old" }) : null,
               ),
             )
-          : null,
+          : quota.providers.length
+            ? el("div", { class: "fr-grid-2" }, ...quota.providers.map(quotaProviderCard))
+            : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "Quota files carry no provider windows."),
+        el(
+          "div",
+          { class: "fr-panel", style: { marginTop: "12px" }, "data-provider-switches": true },
+          el("h3", { text: "Provider switches" }),
+          quota.switches.length
+            ? el(
+                "div",
+                {},
+                ...quota.switches.map((marker) =>
+                  el("div", {
+                    class: "fr-quota__switch",
+                    "data-switch-task": marker.task,
+                    text: `${marker.task}: ${marker.from ?? "?"} → ${marker.to ?? "?"} at ${fmtEpoch(marker.at)}${marker.reason ? ` · ${marker.reason}` : ""}`,
+                  }),
+                ),
+              )
+            : el("p", { class: "fr-panel__note", style: { marginTop: 0 }, text: "No confirmed source for provider-switch markers; none are shown." }),
+        ),
       )
     : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), `${quota.reason}.`);
   return el(
@@ -2145,7 +2282,10 @@ async function refreshClock() {
       node.classList.toggle("fr-stat--warn", task.split.waiting > 86400);
     }
     for (const node of document.querySelectorAll("[data-runway]")) {
-      node.textContent = `runway ${fmtAge(snapshot.quota.providers[Number(node.dataset.runway)]?.runwaySeconds)}`;
+      const provider = snapshot.quota.providers[Number(node.dataset.runway)];
+      node.textContent = node.dataset.runwayStatus === "exhausted_now"
+        ? "exhausted now"
+        : `runway ${fmtAge(provider?.runwaySeconds)}`;
     }
     updateAges();
     if (active && !active.isConnected && marker) findFocusTarget(marker)?.focus({ preventScroll: true });
