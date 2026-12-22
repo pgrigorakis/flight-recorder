@@ -521,13 +521,15 @@ function gantt(task) {
           : null,
       );
     }),
-    ...(task.holds ?? []).map((hold) =>
-      el("span", {
-        class: "fr-timeline__hold",
-        style: { left: `${pct(hold.at)}%`, background: hold.stage === "needs_you" ? "#e0a52e" : "#c0452a" },
-        title: `open hold${hold.key ? ` ${hold.key}` : ""}: ${fmtAge(Math.max(0, (task.endedAt ?? nowSec()) - hold.at))}`,
-      }),
-    ),
+    ...(task.holds ?? [])
+      .filter((hold) => hold.at !== null && hold.at !== undefined)
+      .map((hold) =>
+        el("span", {
+          class: "fr-timeline__hold",
+          style: { left: `${pct(hold.at)}%`, background: hold.stage === "needs_you" ? "#e0a52e" : "#c0452a" },
+          title: `open hold${hold.key ? ` ${hold.key}` : ""}: ${fmtAge(Math.max(0, (task.endedAt ?? nowSec()) - hold.at))}`,
+        }),
+      ),
     task.endedAt ? el("span", { class: "fr-timeline__end", style: { left: `${pct(task.endedAt)}%` }, title: `ended ${fmtEpoch(task.endedAt)}` }) : null,
   );
   const windowRow = (labelText, windows, className, titleOf) =>
@@ -844,7 +846,9 @@ function holdCardMini(hold) {
       "div",
       { class: "fr-hold__side" },
       stageBadge(hold.stage),
-      el("span", { class: ageClass(Math.max(0, nowSec() - hold.at)), "data-age": hold.at, text: fmtAge(Math.max(0, nowSec() - hold.at)) }),
+      hold.at !== null && hold.at !== undefined
+        ? el("span", { class: ageClass(Math.max(0, nowSec() - hold.at)), "data-age": hold.at, text: fmtAge(Math.max(0, nowSec() - hold.at)) })
+        : el("span", { class: "fr-age", text: hold.ageDays !== null && hold.ageDays !== undefined ? `${hold.ageDays}d per source` : "age unknown" }),
     ),
   );
 }
@@ -1714,7 +1718,17 @@ window.addEventListener("resize", updateBoardScrollAffordance);
 window.addEventListener("keydown", globalKeys);
 document.getElementById("palette-btn").addEventListener("click", openPalette);
 
-if (!location.hash) history.replaceState(null, "", "#/inbox");
+function defaultView() {
+  try {
+    const stored = localStorage.getItem("fr-view");
+    return stored === "board" || stored === "list" ? stored : "inbox";
+  } catch (err) {
+    console.error(`flight recorder: view preference unavailable: ${err.message}`);
+    return "inbox";
+  }
+}
+
+if (!location.hash) history.replaceState(null, "", `#/${defaultView()}`);
 refresh();
 connectLive();
 setInterval(updateAges, 30_000);
