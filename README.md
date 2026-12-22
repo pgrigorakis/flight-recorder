@@ -26,6 +26,8 @@ The browser suite uses `chrome-devtools-axi` from PATH.
 
 The repository builds a Node 24 image that runs as uid and gid 1000, listens on 4317, and reads the home from `/home-data` as a read-only mount. It passes `--allow-remote` and works with a read-only root filesystem, no added capabilities, and `no-new-privileges`. The image health check requests `/api/health`.
 
+Run `scripts/verify-image.sh` with Docker and Node on PATH to build the image and check its container contract.
+
 Every container on the same Docker network can read all data without a sign-in. The `127.0.0.1` port mapping limits access through the host port. Containers on the shared network can still connect directly.
 
 Put Flight Recorder on a dedicated Docker network. Share that network only with a proxy that controls access. Create the `flight-recorder-proxy` network before deploying this Compose example, and attach your proxy to it.
