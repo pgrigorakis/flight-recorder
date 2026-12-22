@@ -1821,7 +1821,11 @@ function healthView() {
       { class: "fr-healthrow" },
       el("strong", { text: source.name }),
       el("span", { class: "mono", text: source.path }),
-      source.missing ? el("span", { class: "fm-badge fm-badge--warn", text: "missing" }) : el("span", { class: "fm-badge fm-badge--online", text: "ok" }),
+      source.ok === false
+        ? el("span", { class: "fm-badge fm-badge--danger", text: "error" })
+        : source.missing
+          ? el("span", { class: "fm-badge fm-badge--warn", text: "missing" })
+          : el("span", { class: "fm-badge fm-badge--online", text: "ok" }),
       el("span", { class: "mono", text: source.files !== undefined ? `${source.files} files` : source.rows !== undefined ? `${source.rows} rows` : "—" }),
       el("span", { class: "mono", "data-age": source.lastMtimeMs ? Math.floor(source.lastMtimeMs / 1000) : null, "data-ago": true, text: source.lastMtimeMs ? `${fmtAge(nowSec() - Math.floor(source.lastMtimeMs / 1000))} ago` : "—" }),
     );

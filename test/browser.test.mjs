@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cp, mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { chmod, cp, mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -908,6 +908,36 @@ test("the board and list show compact PR file marks and the insights table uses 
   );
   assert.deepEqual(insights.lint?.slice(0, 5), ["nimbus-x1", "lint", "2", "1m", "80.0k"]);
   assert.ok(insights.modelTime.some((text) => /Model data saved /.test(text)));
+});
+
+test("Health shows unreadable caches as source errors", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
+  const cacheDir = join(tmpHome, "data", "flight-recorder");
+  const refreshFile = join(tmpHome, "state", "health-refresh.status");
+  await chmod(cacheDir, 0o000);
+  try {
+    await writeFile(refreshFile, "");
+    assert.equal(axi("open", baseUrl + "/#/health").status, 0);
+    const rows = await waitFor(() => axiEval(`() => {
+      const badges = [...document.querySelectorAll(".fr-healthrow")].map((row) => {
+        const badge = row.querySelector(".fm-badge");
+        return [row.querySelector("strong").textContent, {
+          text: badge.textContent,
+          danger: badge.classList.contains("fm-badge--danger"),
+        }];
+      });
+      const rows = Object.fromEntries(badges);
+      return rows["PR files"]?.text === "error" ? rows : null;
+    }`), 10_000, "Health source badges");
+    assert.deepEqual(rows["PR files"], { text: "error", danger: true });
+    assert.deepEqual(rows["task models"], { text: "error", danger: true });
+    assert.deepEqual(rows["pipeline spend"], { text: "ok", danger: false });
+  } finally {
+    await chmod(cacheDir, 0o700);
+    await rm(refreshFile, { force: true });
+  }
 });
 
 test("changed views do not overflow horizontally at 375px and 1440px", async (t) => {

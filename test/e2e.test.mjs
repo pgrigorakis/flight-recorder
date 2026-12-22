@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { chmod, cp, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -983,7 +983,7 @@ test("saved model history assigns each run by recorded time instead of one model
   ]);
 });
 
-test("unreadable saved caches appear in Health without stopping startup", async (t) => {
+test("unreadable caches and optional PR sources appear in Health without stopping startup", async (t) => {
   if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
   const home = await mkdtemp(join(tmpdir(), "fr-unreadable-caches-"));
   const cacheDir = join(home, "data", "flight-recorder");
@@ -994,6 +994,13 @@ test("unreadable saved caches appear in Health without stopping startup", async 
     await rm(home, { recursive: true, force: true });
   });
   await cp(FIXTURE_DIR, home, { recursive: true });
+  await appendFile(join(home, "data", "backlog.md"),
+    "\n## Queued\n- [ ] flight-recorder - Review the dashboard\n  https://github.com/example-org/paper-kites/pull/42\n");
+  await mkdir(join(home, "data", "kite-alpha"));
+  await writeFile(join(home, "data", "kite-alpha", "status.log"), "done: https://github.com/example-org/paper-kites/pull/99\n");
+  await writeFile(join(home, "state", "kite-followup.meta"), "pr=https://github.com/example-org/paper-kites/pull/98\n");
+  const unreadablePaths = ["data/kite-alpha/status.log", "state/kite-alpha.meta", "state/kite-followup.meta"];
+  for (const path of unreadablePaths) await chmod(join(home, path), 0o000);
   await chmod(cacheDir, 0o000);
   proc = spawn(process.execPath, [SERVER_PATH, "--home", home, "--port", "0", "--now", String(NOW)], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -1009,7 +1016,15 @@ test("unreadable saved caches appear in Health without stopping startup", async 
   }
   const response = await fetch(url + "/api/snapshot", { signal: AbortSignal.timeout(5000) });
   assert.equal(response.status, 200);
-  assert.equal(taskBy(await response.json(), "kite-alpha").prFiles.measured, 0);
+  const snapshot = await response.json();
+  assert.equal(taskBy(snapshot, "kite-alpha").prFiles.measured, 0);
+  assert.deepEqual(taskBy(snapshot, "kite-alpha").prUrls, ["https://github.com/example-org/paper-kites/pull/12"]);
+  const backlogPr = ["https://github.com/example-org/paper-kites/pull/42"];
+  assert.deepEqual(taskBy(snapshot, "flight-recorder").prUrls, backlogPr);
+  assert.deepEqual(taskBy(snapshot, "kite-followup").prUrls, backlogPr);
+  for (const path of [...unreadablePaths, "data/flight-recorder/status.log"]) {
+    assert.equal(errors.find((error) => error.file === path)?.severity, "error");
+  }
 
   await chmod(cacheDir, 0o700);
   await chmod(join(cacheDir, "models.json"), 0o000);
