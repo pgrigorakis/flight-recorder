@@ -143,6 +143,13 @@ test("spend row validation accepts unavailable rows with null total", () => {
   assert.match(validateSpendRow({ task: "a", source: "s", total: 7 }), /malformed total/);
 });
 
+test("spend validation preserves omitted legacy metrics and metadata", () => {
+  const legacy = { task: "a", source: "no-mistakes-state", total: { duration_ms: 5 } };
+  assert.equal(validateSpendRow(legacy), null);
+  assert.equal(validateSpendRow({ ...legacy, purposes: [{ purpose: "review", duration_ms: 5 }] }), null);
+  assert.match(validateSpendRow({ ...legacy, purposes: null }), /malformed purposes/);
+});
+
 test("spend row validation rejects string token totals", () => {
   const valid = { invocations: 1, duration_ms: 5, input_tokens: { total: 10 }, output_tokens: { total: 1 }, cache_read_tokens: { total: 0 }, cache_creation_tokens: { total: 0 } };
   const invalid = { ...valid, input_tokens: { total: "10" } };

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { createHomeStore } from "../lib/store.mjs";
 
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/fmhome/", import.meta.url));
 const SERVER_PATH = fileURLToPath(new URL("../server.mjs", import.meta.url));
@@ -645,4 +646,87 @@ test("the UTC chart window excludes prior calendar dates and future spend", asyn
   } finally {
     await writeFile(spendPath, original);
   }
+});
+
+test("recorded verification and remaining holds share the lifetime calculation", async () => {
+  const statusPath = join(tmpHome, "state", "fixture-holds.status");
+  const spendPath = join(tmpHome, "data", "pipeline-spend.jsonl");
+  const original = await readFile(spendPath, "utf8");
+  const run = { id: "FIXTURE-HOLD", status: "completed", created_at: new Date((NOW - 30) * 1000).toISOString(), duration_ms: 10000 };
+  try {
+    const event = await waitForChangeEvent();
+    await writeFile(statusPath, [
+      `working [at=${NOW - 100}]: started`,
+      `needs-decision [key=older] [at=${NOW - 90}]: choose a color`,
+      `needs-decision [key=newer] [at=${NOW - 80}]: choose a trim`,
+      `resolved [key=newer] [at=${NOW - 70}]: trim approved`,
+      "",
+    ].join("\n"));
+    await appendFile(spendPath, JSON.stringify({
+      task: "fixture-holds", source: "no-mistakes-state", total: { duration_ms: 10000 }, runs: [run],
+    }) + "\n");
+    assert.equal(await event.changed(), true);
+    const { body: { task } } = await getJson("/api/task/fixture-holds");
+    assert.equal(task.stageSince, NOW - 90);
+    assert.deepEqual(task.holds.map((hold) => hold.key), ["older"]);
+    assert.deepEqual(task.segments.map(({ stage, start, end }) => [stage, end - start]), [
+      ["working", 10], ["needs_you", 60], ["verifying", 10], ["needs_you", 20],
+    ]);
+    assert.deepEqual(task.split, { total: 100, waiting: 80, verify: 10, ci: 0, agent: 10, unattributed: 0, measured: true });
+  } finally {
+    await Promise.all([unlink(statusPath), writeFile(spendPath, original)]);
+  }
+});
+
+test("local summary tickets keep their own legacy spend and run counts", async () => {
+  const summaryPath = join(tmpHome, "state", "secondmate-summary-cache", "local-test.json");
+  const spendPath = join(tmpHome, "data", "pipeline-spend.jsonl");
+  const original = await readFile(spendPath, "utf8");
+  const jobs = ["fixture-active", "fixture-queued", "fixture-landed"];
+  const recordedAt = "2026-12-19T12:00:00Z";
+  const run = { id: "FIXTURE-CANCEL", status: "cancelled", created_at: recordedAt, duration_ms: 5000 };
+  try {
+    const event = await waitForChangeEvent();
+    await writeFile(summaryPath, JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1", home: "local", valid: true,
+      active_children: [{ id: jobs[0], state: "working" }], queued: [{ id: jobs[1] }], landed: [{ id: jobs[2] }],
+    }));
+    const rows = jobs.map((task) => ({ task, source: "no-mistakes-state", recorded_at: recordedAt, total: { duration_ms: 5000 }, runs: [run] }));
+    rows.push({ task: jobs[0], source: "no-mistakes-state", recorded_at: recordedAt, total: { duration_ms: 12000 } });
+    await appendFile(spendPath, rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    assert.equal(await event.changed(), true);
+    for (const job of jobs) {
+      const { body } = await getJson(`/api/task/${job}`);
+      assert.equal(body.task.counts.rounds, 1);
+      assert.equal(body.task.counts.cancels, 1);
+      assert.equal(body.spendRows.length, job === jobs[0] ? 2 : 1);
+    }
+    const { body } = await getJson("/api/snapshot");
+    assert.equal(body.insights.windows[7].totals.pipelineMs, 567000);
+    assert.equal(body.insights.windows[7].loops.cancels, 4);
+  } finally {
+    await Promise.all([unlink(summaryPath), writeFile(spendPath, original)]);
+  }
+});
+
+test("live polling ignores clock ticks and publishes a quota reset", async (t) => {
+  const reset = 1797901200;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: (reset - 60) * 1000 });
+  const updates = [];
+  const store = createHomeStore({ home: FIXTURE_DIR });
+  const controller = await store.start((snapshot) => updates.push(snapshot));
+  t.after(() => controller.stop());
+  async function poll(seconds) {
+    t.mock.timers.tick(30000);
+    const start = performance.now();
+    while (controller.snapshot.generatedAt !== seconds) {
+      assert.ok(performance.now() - start < 3000, "the periodic scan must finish");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  await poll(reset - 30);
+  assert.deepEqual(updates, [], "age, cycle and countdown changes alone do not trigger a rebuild");
+  await poll(reset);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].quota.providers[0].resetInSeconds, 0);
 });

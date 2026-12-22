@@ -51,6 +51,7 @@ const LIGHT_STAGE_TEXT = new Set(["queued", "verifying", "needs_you", "other"]);
 
 const state = {
   snap: null,
+  receivedAt: 0,
   route: { view: "inbox", params: {}, query: {} },
   detailCache: new Map(),
   palette: { open: false, query: "", cursor: 0 },
@@ -58,7 +59,9 @@ const state = {
 };
 
 function nowSec() {
-  return state.snap?.generatedAt ?? Math.floor(Date.now() / 1000);
+  if (!state.snap) return Math.floor(Date.now() / 1000);
+  if (state.snap.fixedClock) return state.snap.generatedAt;
+  return state.snap.generatedAt + Math.floor((performance.now() - state.receivedAt) / 1000);
 }
 
 function el(tag, attrs = {}, ...children) {
@@ -163,6 +166,10 @@ function updateAges() {
     const epoch = Number(node.dataset.age);
     if (Number.isFinite(epoch) && epoch > 0) node.textContent = fmtAge(now - epoch);
   }
+  for (const node of document.querySelectorAll("[data-reset-at]")) {
+    const resetAt = Number(node.dataset.resetAt);
+    node.textContent = `reset clock: resets in ${fmtAge(resetAt - now)} · ${fmtEpoch(resetAt)}`;
+  }
 }
 
 function parseHash() {
@@ -220,8 +227,8 @@ function viewHead(eyebrow, title, subtitle) {
   );
 }
 
-function statCard(num, label, modifier = "") {
-  return el("div", { class: `fr-stat ${modifier}`.trim() }, el("div", { class: "fr-stat__num", text: num }), el("div", { class: "fr-stat__label", text: label }));
+function statCard(num, label, modifier = "", epoch = null) {
+  return el("div", { class: `fr-stat ${modifier}`.trim() }, el("div", { class: "fr-stat__num", text: num, "data-age": epoch }), el("div", { class: "fr-stat__label", text: label }));
 }
 
 function emptyState(title, body) {
@@ -477,7 +484,7 @@ function inboxView() {
       "div",
       { class: "fr-stats" },
       statCard(String(holds.length), "open holds"),
-      statCard(oldest ? fmtAge(oldest.ageSeconds) : "—", "oldest hold age"),
+      statCard(oldest ? fmtAge(nowSec() - oldest.at) : "—", "oldest hold age", "", oldest?.at),
       statCard(String(needsYou), "tasks needs you"),
       statCard(String(blocked), "tasks blocked"),
       statCard(String(decisions.length), "secondmate decisions"),
@@ -707,7 +714,7 @@ function taskPage(detail) {
                     : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured", title: row.reason ?? "source unavailable" }),
                 ),
                 el("td", { "data-label": "Invocations", text: measured ? String(row.total.invocations ?? 0) : "—" }),
-                el("td", { "data-label": "Duration", class: "mono", text: measured ? fmtAge(row.total.duration_ms / 1000) : "—" }),
+                el("td", { "data-label": "Duration", class: "mono", text: measured && row.total.duration_ms !== undefined ? fmtAge(row.total.duration_ms / 1000) : "—" }),
                 el("td", { "data-label": "Tokens in", class: "mono", text: measured ? fmtTokens(row.total.input_tokens?.total) : "—" }),
                 el("td", { "data-label": "Tokens out", class: "mono", text: measured ? fmtTokens(row.total.output_tokens?.total) : "—" }),
                 el("td", { "data-label": "Cache hit", class: "mono", text: measured ? fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total) : "—" }),
@@ -761,7 +768,7 @@ function taskPage(detail) {
     el(
       "div",
       { class: "fr-stats", style: { marginTop: "18px" } },
-      statCard(task.ageSeconds !== null ? fmtAge(task.ageSeconds) : "—", "ticket age"),
+      statCard(task.startedAt !== null ? fmtAge(nowSec() - task.startedAt) : "—", "ticket age", "", task.startedAt),
       statCard(String(task.counts.lines), "status lines"),
       statCard(`${task.counts.rounds}`, `pipeline runs (${task.counts.unmeasuredRows} unmeasured rows)`),
       statCard(String(task.counts.blocks), "blocks"),
@@ -781,7 +788,7 @@ function taskPage(detail) {
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Cycle split" })),
       el("div", { class: "fr-panel" }, splitBar(task.split)),
-      el("p", { class: "fr-panel__note", text: "Cycle time counts captain waits first, then verification and CI. The lifetime shows the recorded windows." }),
+      el("p", { class: "fr-panel__note", text: "Cycle time counts recorded verification first, then captain waits and CI. The lifetime shows the recorded windows." }),
     ),
     task.holds.length
       ? el(
@@ -943,7 +950,7 @@ function drawerBody(detail) {
     el(
       "div",
       { class: "fr-stats", style: { gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", marginBottom: 0 } },
-      statCard(task.ageSeconds !== null ? fmtAge(task.ageSeconds) : "—", "age"),
+      statCard(task.startedAt !== null ? fmtAge(nowSec() - task.startedAt) : "—", "age", "", task.startedAt),
       statCard(fmtTokens(tokensIn), "tokens in"),
       statCard(fmtTokens(tokensOut), "tokens out"),
       statCard(fmtPct(cacheRead, tokensIn), "cache hit"),
@@ -969,7 +976,7 @@ function drawerBody(detail) {
                   "span",
                   { class: "fr-log__text" },
                   measured
-                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${row.total.invocations ?? 0} invocations · ${fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
+                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${row.total.invocations ?? 0} invocations · ${row.total.duration_ms === undefined ? "duration unrecorded" : fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
                     : `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · unmeasured`,
                 ),
                 measured ? el("span", { class: "fm-badge fm-badge--online", text: "measured" }) : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured" }),
@@ -1832,6 +1839,7 @@ async function refresh() {
     const res = await fetch("/api/snapshot", { cache: "no-store" });
     if (!res.ok) throw new Error(`snapshot http ${res.status}`);
     state.snap = await res.json();
+    state.receivedAt = performance.now();
     state.detailCache.clear();
     render();
     setLive("on");
