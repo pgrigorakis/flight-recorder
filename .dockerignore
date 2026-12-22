@@ -1,0 +1,10 @@
+.git
+.gitignore
+node_modules
+test
+scripts
+README.md
+THIRD-PARTY-NOTICES.md
+.dockerignore
+*.log
+.DS_Store

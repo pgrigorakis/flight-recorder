@@ -8,6 +8,7 @@ import { createHomeStore } from "./lib/store.mjs";
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(ROOT, "public");
 const TASK_NAME_RE = /^[A-Za-z0-9._-]{1,120}$/;
+const LOOPBACK_HOSTS = ["127.0.0.1", "::1", "localhost"];
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -19,22 +20,30 @@ const MIME = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-const USAGE = `Usage: node server.mjs --home <FM_HOME> [--port <port>] [--host <address>] [--now <epoch>]
+const USAGE = `Usage: node server.mjs --home <FM_HOME> [--port <port>] [--host <address>] [--allow-remote] [--now <epoch>]
 
-  --home  Firstmate home directory to read. Required. Nothing under it is ever written.
-  --port  Port to bind. 0 picks a free port. Default 4317.
-  --host  Loopback address (127.0.0.1, ::1, or localhost). Default 127.0.0.1.
-  --now   Override the current time in epoch seconds, for deterministic runs.
+  --home          Firstmate home directory to read. Required. Nothing under it is ever written.
+  --port          Port to bind. 0 picks a free port. Default 4317.
+  --host          Bind address. Default 127.0.0.1. Must be loopback unless --allow-remote is set.
+  --allow-remote  Allow a non-loopback bind address. The app has no sign-in.
+  --now           Override the current time in epoch seconds, for deterministic runs.
 `;
 
 function parseArgs(argv) {
-  const opts = { home: null, port: 4317, host: "127.0.0.1", now: null };
+  const opts = { home: null, port: 4317, host: "127.0.0.1", now: null, allowRemote: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--home") opts.home = argv[++i];
     else if (arg === "--port") opts.port = Number(argv[++i]);
-    else if (arg === "--host") opts.host = argv[++i];
-    else if (arg === "--now") opts.now = Number(argv[++i]);
+    else if (arg === "--host") {
+      const host = argv[++i];
+      if (!host || host.startsWith("-")) {
+        console.error("--host requires a bind address");
+        process.exit(2);
+      }
+      opts.host = host;
+    } else if (arg === "--now") opts.now = Number(argv[++i]);
+    else if (arg === "--allow-remote") opts.allowRemote = true;
     else if (arg === "--help" || arg === "-h") {
       console.log(USAGE);
       process.exit(0);
@@ -108,8 +117,8 @@ async function main() {
     console.error(`invalid --now: ${opts.now}`);
     process.exit(2);
   }
-  if (!["127.0.0.1", "::1", "localhost"].includes(opts.host)) {
-    console.error("--host must be a loopback address: 127.0.0.1, ::1, or localhost");
+  if (!LOOPBACK_HOSTS.includes(opts.host) && !opts.allowRemote) {
+    console.error("--host must be a loopback address: 127.0.0.1, ::1, or localhost unless --allow-remote is set");
     process.exit(2);
   }
   const homeStat = await stat(opts.home).catch(() => null);
@@ -155,6 +164,7 @@ async function main() {
           "content-type": "text/event-stream",
           "cache-control": "no-store",
           connection: "keep-alive",
+          "x-accel-buffering": "no",
         });
         res.write("retry: 3000\n\n");
         sseClients.add(res);
