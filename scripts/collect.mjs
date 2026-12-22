@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { extractPrUrls, parseMetaFile, parsePrFilesData, parseModelsData } from "../lib/parse.mjs";
+import { extractPrUrls, parseBacklogMd, parseMetaFile, parsePrFilesData, parseModelsData, parseSummaryCache } from "../lib/parse.mjs";
 
 import { normalizeProfile, spawnEpoch } from "../lib/saved.mjs";
 import { PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
@@ -80,12 +80,11 @@ async function writeJsonAtomic(dir, name, value) {
   }
 }
 
-function addUrls(set, text) {
-  for (const url of extractPrUrls(text)) set.add(url);
-}
-
 async function discoverPrUrls(home) {
   const urls = new Set();
+  const addUrls = (references) => {
+    for (const url of references) urls.add(url);
+  };
   const stateDir = join(home, "state");
   const dataDir = join(home, "data");
   for (const entry of (await listDir(stateDir)).filter((item) => item.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -93,24 +92,29 @@ async function discoverPrUrls(home) {
     if (entry.name.endsWith(".meta")) {
       const text = await readOptional(path);
       if (text === null) continue;
-      const parsed = parseMetaFile(text, `state/${entry.name}`);
-      if (parsed.meta.pr) addUrls(urls, parsed.meta.pr);
-    } else if (entry.name.endsWith(".status")) {
+      addUrls(parseMetaFile(text, `state/${entry.name}`).prUrls);
+    } else if (entry.name.endsWith(".status") && !entry.name.startsWith(".")) {
       const text = await readOptional(path);
       if (text === null) continue;
-      addUrls(urls, text);
+      addUrls(extractPrUrls(text));
     }
   }
   for (const entry of (await listDir(dataDir)).filter((item) => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
     const text = await readOptional(join(dataDir, entry.name, "status.log"));
-    if (text !== null) addUrls(urls, text);
+    if (text !== null) addUrls(extractPrUrls(text));
   }
   const backlog = await readOptional(join(dataDir, "backlog.md"));
-  if (backlog !== null) addUrls(urls, backlog);
+  if (backlog !== null) {
+    for (const section of parseBacklogMd(backlog, "data/backlog.md").sections) {
+      for (const item of section.items) addUrls(item.prUrls);
+    }
+  }
   const summaryDir = join(stateDir, "secondmate-summary-cache");
   for (const entry of (await listDir(summaryDir)).filter((item) => item.isFile() && item.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name))) {
     const text = await readOptional(join(summaryDir, entry.name));
-    if (text !== null) addUrls(urls, text);
+    if (text === null) continue;
+    const { summary } = parseSummaryCache(text, `state/secondmate-summary-cache/${entry.name}`);
+    if (summary?.valid) addUrls(summary.prUrls);
   }
   return [...urls].sort();
 }
@@ -277,26 +281,28 @@ function mergeModels(existing, observations, now) {
     const entry = tasks[observation.task];
     const profile = normalizeProfile(observation);
     const key = profileKey(profile);
-    const sameSource = entry.segments.find(
+    const sourceSegments = entry.segments.filter((segment) => segment.source === observation.source);
+    const latestObservation = Math.max(...sourceSegments.map((segment) => segment.observed_at));
+    const sameSource = sourceSegments.find(
       (segment) =>
-        segment.source === observation.source &&
         segmentProfile(segment) === key &&
+        (observation.since !== null || segment.observed_at === latestObservation) &&
         segment.since === observation.since &&
         (!segment.spawn_gen || segment.spawn_gen === observation.spawn_gen),
     );
     if (sameSource) {
-      sameSource.observed_at = observation.observed_at;
+      if (sameSource.since === null) sameSource.first_observed_at ??= sameSource.observed_at;
+      sameSource.observed_at = Math.max(sameSource.observed_at, observation.observed_at);
       if (observation.spawn_gen) sameSource.spawn_gen = observation.spawn_gen;
       continue;
     }
-    if (observation.since === null && entry.segments.some((segment) =>
-      segment.since !== null && segment.observed_at === now && segmentProfile(segment) === key)) continue;
     entry.segments.push({
       ...profile,
       source: observation.source,
       since: observation.since,
       ...(observation.spawn_gen ? { spawn_gen: observation.spawn_gen } : {}),
       observed_at: observation.observed_at,
+      ...(observation.since === null ? { first_observed_at: observation.observed_at } : {}),
     });
   }
   for (const entry of Object.values(tasks)) {
@@ -345,9 +351,10 @@ async function main() {
   const outputDir = join(home, "data", "flight-recorder");
   await mkdir(outputDir, { recursive: true, mode: 0o700 });
   await chmod(outputDir, 0o700);
-  for (const file of ["pr-files.json", "models.json"]) {
+  for (const file of await listDir(outputDir)) {
+    if (!file.isFile()) continue;
     try {
-      await chmod(join(outputDir, file), 0o600);
+      await chmod(join(outputDir, file.name), 0o600);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }

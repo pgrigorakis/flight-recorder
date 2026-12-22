@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { parseModelsData } from "../lib/parse.mjs";
+import { resolveSpendRowModels } from "../lib/saved.mjs";
 
 const COLLECT_PATH = fileURLToPath(new URL("../scripts/collect.mjs", import.meta.url));
 
@@ -134,7 +136,7 @@ test("collect finds PR URLs in every home source and saves read metadata with st
         valid: true,
         landed: [{ id: "l1", title: "Landed", pr_url: urls.summaryLanded }],
         reason: `mentions ${urls.summaryText}`,
-      }),
+      }).replaceAll("/", "\\/"),
     );
     const before = await hashHome(home);
     const config = {
@@ -216,6 +218,9 @@ test("collect keeps good data on failure, saves reasons, and re-reads closed PRs
       await chmod(path, 0o644);
     }
     await chmod(output, 0o755);
+    const legacyTemp = join(output, ".pr-files.json.legacy.tmp");
+    await writeFile(legacyTemp, "{}");
+    await chmod(legacyTemp, 0o644);
     assert.equal(byUrl.get(urls.later).read_at, 1000);
 
     const run2 = await runCollect(workspace, 2000, {
@@ -239,6 +244,8 @@ test("collect keeps good data on failure, saves reasons, and re-reads closed PRs
     assert.equal(byUrl.get(urls.reopened).read_at, 2000);
     assert.equal((await stat(output)).mode & 0o777, 0o700);
     for (const name of ["models.json", "pr-files.json"]) assert.equal((await stat(join(output, name))).mode & 0o777, 0o600);
+    assert.equal((await stat(legacyTemp)).mode & 0o777, 0o600);
+    await rm(legacyTemp);
     const run2Calls = metadataCalls(run2.log);
     assert.ok(run2Calls.some((call) => call.endsWith("/pulls/21")));
     assert.ok(run2Calls.some((call) => call.endsWith("/pulls/23")));
@@ -417,5 +424,23 @@ test("collector preserves own task IDs and reports malformed dispatch JSON", asy
     assert.deepEqual(Object.keys(tasks).sort(), ["__proto__", "constructor"]);
     assert.equal(tasks.constructor.model, "atlas");
     assert.equal(tasks.__proto__.model, "nimbus");
+  }
+});
+
+test("collect keeps run models when an unchanged dispatch profile is read after cleanup", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  await put(workspace.home, "state/task.meta", "model=nimbus\nspawn_gen=s1000.2\n");
+  await put(workspace.home, "data/task/dispatch-resolution.json", JSON.stringify({ status: "clear", profile: { model: "atlas" } }));
+  const time = new Date(1250 * 1000).toISOString();
+  const run = { id: "after-relaunch", created_at: time };
+  for (const now of [1200, 1300]) {
+    const result = await runCollect(workspace, now, {});
+    assert.equal(result.status, 0, result.stderr);
+    const text = await readFile(join(workspace.home, "data", "flight-recorder", "models.json"), "utf8");
+    const { data } = parseModelsData(text, "models.json");
+    assert.equal(resolveSpendRowModels({ runs: [run] }, data.tasks.task).runs[0].model, "nimbus");
+    assert.equal(resolveSpendRowModels({ runs: [], since: time }, data.tasks.task).model, "nimbus");
+    await rm(join(workspace.home, "state", "task.meta"), { force: true });
   }
 });

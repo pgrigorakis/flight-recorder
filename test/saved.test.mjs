@@ -100,3 +100,9 @@ test("launch generation and start time resolve delayed summaries", () => {
   assert.equal(resolveSpendRowModels(delayed, entry(segments)).model, "atlas");
   assert.equal(resolveSpendRowModels({ ...delayed, since: iso(1200), spawn_gen: "s500.1" }, entry(segments)).model, "atlas");
 });
+
+test("an explicit unmatched generation has no model in a run or summary", () => {
+  const history = entry([{ model: "atlas", source: "state/t.meta", since: 500, spawn_gen: "s500.1", observed_at: 600 }]);
+  assert.equal(resolveSpendRowModels({ runs: [{ ...run("other", 750), spawn_gen: "s700.2" }] }, history).runs[0].model, null);
+  assert.equal(resolveSpendRowModels({ runs: [], since: iso(750), spawn_gen: "s700.2" }, history).model, null);
+});

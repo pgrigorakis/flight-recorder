@@ -139,13 +139,13 @@ For each task, the collector saves harness, model, effort, source, observed time
 - `state/*.meta` while the task lives; its `spawn_gen=s<epoch>...` value records the launch time
 - `data/<id>/dispatch-resolution.json` after cleanup, when its status is `clear` and its profile carries a value
 
-The collector keeps entries already saved when their source files are gone. A relaunch that changes the profile adds a history segment instead of overwriting the old one. `models.json` has `version: 1`, `updated_at`, and `tasks`, keyed by task id. Each task has `harness`, `model`, `effort`, `source`, `observed_at`, and `segments[]`, where each segment has the same profile fields, `source`, `since` (recorded launch time or `null`), `observed_at`, and `spawn_gen` when the source records it.
+The collector keeps entries already saved when their source files are gone. A relaunch that changes the profile adds a history segment instead of overwriting the old one. `models.json` has `version: 1`, `updated_at`, and `tasks`, keyed by task id. Each task has `harness`, `model`, `effort`, `source`, `observed_at`, and `segments[]`, where each segment has the same profile fields, `source`, `since` (recorded launch time or `null`), `observed_at`, and `spawn_gen` when the source records it. Untimed segments also keep `first_observed_at` so later reads of the same profile preserve the original observation.
 
 Spend runs use their recorded launch generation or start time to select a saved profile. A single untimed profile can cover earlier spend, including spend for a cleaned-up task with a dispatch resolution. A conflicting untimed profile can leave runs without a recorded model. The drawer and full page show the model for each run. Insights counts each run under its model and reports unsplit token and purpose totals under “mixed models.”
 
 ### Collector guarantees
 
-The collector uses mode `0700` for `data/flight-recorder/` and `0600` for both cache files and their temporary files. Anyone who can open the dashboard can see the file paths of private PRs in the cache. An invalid existing cache stops collection before either cache is replaced. It writes `pr-files.json` and `models.json` through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its only network or external call is the read-only `gh` command for PR metadata and changed files. It changes no other file in the home.
+The collector uses mode `0700` for `data/flight-recorder/` and `0600` for all files in that directory, including temporary files. Anyone who can open the dashboard can see the file paths of private PRs in the cache. An invalid existing cache stops collection before either cache is replaced. It writes `pr-files.json` and `models.json` through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its only network or external call is the read-only `gh` command for PR metadata and changed files. It changes no other file in the home.
 
 ## Capacity and quota files
 

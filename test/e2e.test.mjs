@@ -925,6 +925,8 @@ test("saved PR files and models drive tasks, spend records, and insights", async
   const followup = (await getJson("/api/task/kite-followup")).body;
   assert.equal(followup.prFiles[0].files[0].path, "tests/followup.spec.js");
   assert.equal(taskBy(body, "kite-followup").prFiles.tests, 1);
+  const ghost = (await getJson("/api/task/ghost-task")).body;
+  assert.equal(ghost.prFiles[0].files[0].path, "tests/followup.spec.js");
   assert.equal(windsockDetail.prFiles[0].readAt, 1797889200);
   const betaDetail = (await getJson("/api/task/kite-beta")).body;
   assert.equal(betaDetail.prFiles[0].missing, true);
