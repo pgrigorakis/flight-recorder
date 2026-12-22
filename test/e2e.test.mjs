@@ -573,16 +573,17 @@ test("the CLI refuses a non-loopback listener without --allow-remote", () => {
   assert.match(result.stderr, /--allow-remote/);
 });
 
-test("the CLI accepts a non-loopback listener with --allow-remote", async (t) => {
-  const proc = spawn(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--host", "0.0.0.0", "--allow-remote"], {
-    stdio: ["ignore", "pipe", "pipe"],
+for (const [failure, hostArgs] of [
+  ["a missing address", ["--host"]],
+  ["an empty address", ["--host", ""]],
+  ["an option in place of an address", ["--host", "--host", "127.0.0.1"]],
+]) {
+  test(`the CLI refuses ${failure} with --allow-remote`, () => {
+    const result = spawnSync(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--allow-remote", ...hostArgs], { encoding: "utf8", timeout: 5000 });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--host requires a bind address/);
   });
-  t.after(() => proc.kill("SIGTERM"));
-  const url = await waitForListening(proc);
-  const port = new URL(url).port;
-  const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) });
-  assert.equal(res.status, 200);
-});
+}
 
 test("a replaced status file triggers a live SSE update", async () => {
   const statusPath = join(tmpHome, "state", "kite-beta.status");

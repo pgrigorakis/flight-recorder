@@ -35,8 +35,14 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--home") opts.home = argv[++i];
     else if (arg === "--port") opts.port = Number(argv[++i]);
-    else if (arg === "--host") opts.host = argv[++i];
-    else if (arg === "--now") opts.now = Number(argv[++i]);
+    else if (arg === "--host") {
+      const host = argv[++i];
+      if (!host || host.startsWith("-")) {
+        console.error("--host requires a bind address");
+        process.exit(2);
+      }
+      opts.host = host;
+    } else if (arg === "--now") opts.now = Number(argv[++i]);
     else if (arg === "--allow-remote") opts.allowRemote = true;
     else if (arg === "--help" || arg === "-h") {
       console.log(USAGE);

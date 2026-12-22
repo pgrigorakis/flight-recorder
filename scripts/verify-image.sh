@@ -24,6 +24,7 @@ cleanup() {
 trap cleanup EXIT
 
 command -v docker >/dev/null 2>&1 || fail "docker CLI not found"
+command -v node >/dev/null 2>&1 || fail "Node is required for HTTP checks"
 docker info >/dev/null 2>&1 || fail "docker daemon is not reachable"
 [ -d "$FIXTURE" ] || fail "fixture home is missing: $FIXTURE"
 
@@ -68,20 +69,12 @@ PID1_IDS="$(docker exec "$NAME" node -e 'const fs = require("node:fs"); const st
 [ "$PID1_IDS" = "1000:1000:1000:1000" ] || fail "PID 1 runs as '$PID1_IDS', expected 1000:1000:1000:1000"
 pass "PID 1 runs as uid 1000 and gid 1000"
 
-if command -v curl >/dev/null 2>&1; then
-  HTTP_TOOL="curl"
-elif command -v node >/dev/null 2>&1; then
-  HTTP_TOOL="node"
-else
-  fail "curl or node is required for HTTP checks"
-fi
-
 http_get() {
-  if [ "$HTTP_TOOL" = "curl" ]; then
-    curl --fail --silent --show-error --max-time 5 "$1"
-  else
-    node -e 'fetch(process.argv[1]).then(async (res) => { if (!res.ok) process.exit(1); process.stdout.write(await res.text()); }).catch(() => process.exit(1));' "$1"
-  fi
+  node --input-type=module -e '
+    const response = await fetch(process.argv[1], { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) process.exit(1);
+    process.stdout.write(await response.text());
+  ' "$1"
 }
 
 PORT="$(docker port "$NAME" 4317/tcp | head -n 1 | awk -F: '{print $NF}')" || fail "cannot read published port"
@@ -97,22 +90,18 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 [ -n "$SNAPSHOT" ] || fail "/api/snapshot did not respond through the published port"
-case "$SNAPSHOT" in
-  *'"tasks"'*) ;;
-  *) fail "/api/snapshot response has no tasks" ;;
-esac
-case "$SNAPSHOT" in
-  *'"kite-alpha"'*) ;;
-  *) fail "/api/snapshot does not include fixture data" ;;
-esac
+node -e '
+  const { tasks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  if (!Array.isArray(tasks) || !tasks.some((task) => task?.name === "kite-alpha")) process.exit(1);
+' <<< "$SNAPSHOT" || fail "/api/snapshot does not include kite-alpha in tasks"
 pass "/api/snapshot returns fixture data through the published port"
 
 HEALTH_BODY="$(http_get "$BASE/api/health" 2>/dev/null)" || fail "/api/health did not respond through the published port"
-case "$HEALTH_BODY" in
-  *'"errorCount"'*) ;;
-  *) fail "/api/health response is not a health report" ;;
-esac
-pass "/api/health responds through the published port"
+node -e '
+  const { errorCount } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  if (errorCount !== 7) process.exit(1);
+' <<< "$HEALTH_BODY" || fail "/api/health did not report seven fixture errors"
+pass "/api/health reports seven fixture errors through the published port"
 
 HEALTH_STATUS=""
 for _ in $(seq 1 60); do
