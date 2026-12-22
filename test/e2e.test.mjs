@@ -847,6 +847,58 @@ test("live polling ignores clock ticks and publishes a quota reset", async (t) =
   assert.equal(updates[0].quota.providers[0].resetInSeconds, 0);
 });
 
+test("live polling ignores clock ticks for measured slot and quota snapshots", async (t) => {
+  const start = 1797890000;
+  const home = await mkdtemp(join(tmpdir(), "fr-measured-home-"));
+  let controller = null;
+  t.after(async () => {
+    controller?.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+  await mkdir(join(home, "state"), { recursive: true });
+  await mkdir(join(home, "data"), { recursive: true });
+  await writeFile(join(home, "data", "slots.json"), JSON.stringify({
+    version: 1,
+    updated_at: start,
+    hosts: [],
+    caps: [{ provider: "Qwen", measured: true, measured_at: start, slots: 4, in_use: 1 }],
+  }));
+  await writeFile(join(home, "data", "quota.json"), JSON.stringify({
+    version: 1,
+    measured: true,
+    measured_at: start,
+    updated_at: start,
+    providers: [{
+      provider: "Qwen",
+      measured: true,
+      measured_at: start,
+      state: "fresh",
+      percent_remaining: 67,
+      windows: [{ id: "five_hour", label: "session", kind: "session", resets_at: "2026-12-22T01:00:00Z", percent_remaining: 67 }],
+    }],
+    switches: [],
+  }));
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start * 1000 });
+  const updates = [];
+  const store = createHomeStore({ home });
+  controller = await store.start((snapshot) => updates.push(snapshot));
+  const poll = async (seconds) => {
+    t.mock.timers.tick(30000);
+    const began = performance.now();
+    while (controller.snapshot.generatedAt !== seconds) {
+      assert.ok(performance.now() - began < 3000, "the periodic scan must finish");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  assert.deepEqual(controller.snapshot.fleet.slots.caps.map((cap) => cap.ageSeconds), [0]);
+  await poll(start + 30);
+  assert.deepEqual(controller.snapshot.fleet.slots.caps.map((cap) => cap.ageSeconds), [30]);
+  assert.equal(controller.snapshot.quota.ageSeconds, 30);
+  assert.equal(controller.snapshot.quota.providers[0].ageSeconds, 30);
+  assert.equal(controller.snapshot.quota.providers[0].windows[0].resetInSeconds, 1797901200 - (start + 30));
+  assert.deepEqual(updates, [], "measured age and window countdown changes alone do not trigger a rebuild");
+});
+
 test("partial legacy spend preserves absent metrics and measured zero", async () => {
   const name = "fixture-partial-spend";
   const statusPath = join(tmpHome, "state", `${name}.status`);
