@@ -26,8 +26,8 @@ The browser suite uses `chrome-devtools-axi` from PATH.
 
 - **Inbox** — open needs-decision and blocked items with age, plus open secondmate decisions.
 - **Board / List** — tickets by stage or in a table. When a URL has no fragment, the app opens the last view selected with the Board/List toggle, or Inbox if no choice is saved. Filters live in the URL. Board counts and hides Done tickets with a recorded completion time more than 7 days old. It also counts tickets with no known stage and directs users to List to see them.
-- **Task drawer and full page** — stage timeline, status log, meta, pipeline runs, tokens, cache hit percent.
-- **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and project; cycle-time p50/p90; loop counts; a purpose-by-model matrix.
+- **Task drawer and full page** — stage timeline, cycle split, status log, meta, attempts, spend records, tokens, cache hit percent.
+- **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix.
 - **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. See [Ticket model](#ticket-model) for summary freshness and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
 - **Activity** — newest-first outcome log.
 - **Health** — parse errors, warnings, and data freshness.
