@@ -1,0 +1,27 @@
+{
+  "providers": [
+    {
+      "provider": "Qwen",
+      "window": "5h",
+      "since": "2026-12-21T20:00:00Z",
+      "resets_at": "2026-12-22T01:00:00Z",
+      "used": 75,
+      "limit": 100,
+      "unit": "requests"
+    },
+    {
+      "provider": "Claude",
+      "window": "24h",
+      "since": "2026-12-21T12:00:00Z",
+      "resets_at": "2026-12-22T12:00:00Z",
+      "used": 40,
+      "limit": 200,
+      "unit": "messages"
+    }
+  ],
+  "switches": [
+    {"task": "kite-alpha", "at": "2026-12-21T21:00:00Z", "from": "Claude", "to": "Qwen", "reason": "Claude quota low"},
+    {"task": "kite-beta", "at": "2026-12-21T21:15:00Z", "from": "Claude", "to": "Cirrus"},
+    {"task": "glider-fix", "at": "2026-12-21T21:30:00Z", "from": "Qwen", "to": "Claude", "reason": "quota runway under 30%"}
+  ]
+}

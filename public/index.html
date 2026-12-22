@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Flight Recorder</title>
+<meta name="description" content="Read-only live dashboard of Firstmate fleet task lifetimes." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23c0452a' stroke='%23241c14' stroke-width='2'/%3E%3Cpath d='M8 17 L24 9 L18 24 L15 18 Z' fill='%23fbf4e2'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<header class="fr-nav">
+  <div class="fr-nav__inner">
+    <a class="fr-brand" href="#/inbox">
+      <span class="fr-brand__disc" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M3 13 L21 5 L14 21 L11.5 14 Z" fill="currentColor"/><path d="M11.5 14 L21 5" stroke="currentColor" stroke-width="1.4"/></svg>
+      </span>
+      <span class="fr-brand__wm">Flight Recorder</span>
+    </a>
+    <nav class="fr-navlinks" aria-label="Views">
+      <a href="#/inbox" data-route="inbox">Inbox</a>
+      <a href="#/board" data-route="board">Board</a>
+      <a href="#/list" data-route="list">List</a>
+      <a href="#/insights" data-route="insights">Insights</a>
+      <a href="#/fleet" data-route="fleet">Fleet</a>
+      <a href="#/activity" data-route="activity">Activity</a>
+      <a href="#/health" data-route="health">Health</a>
+    </nav>
+    <div class="fr-nav__status">
+      <span id="live" class="fr-live" title="Live updates via server-sent events"><span class="fr-live__dot"></span><span id="live-label">connecting</span></span>
+      <span id="home-label" class="fr-meta-mono"></span>
+      <button id="palette-btn" class="fm-btn fm-btn--sm fm-btn--ghost" type="button" title="Jump to a view or task">&#8984;K</button>
+    </div>
+  </div>
+</header>
+<main id="view" class="fr-main"></main>
+<div id="drawer-root"></div>
+<div id="palette-root"></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

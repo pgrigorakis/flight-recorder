@@ -1,0 +1,16 @@
+{
+  "name": "flight-recorder",
+  "version": "1.0.0",
+  "description": "Read-only live web dashboard of Firstmate fleet task lifetimes: stages, timelines, spend graphs, fleet topology.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/",
+    "lint": "node scripts/lint.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

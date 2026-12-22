@@ -1,0 +1,8 @@
+{"seq":1,"epoch":1797371600,"task":"kite-alpha","wake":"signal: state/kite-alpha.status","verdict":"routine","summary":"Kite alpha frame build finished and moved to verification.","silent":false,"statusEndpoint":0,"statusIdent":"-"}
+{"seq":2,"epoch":1797544400,"task":"kite-alpha","wake":"signal: state/kite-alpha.status","verdict":"captain","summary":"Kite alpha PR is ready for the captain's review.","silent":false,"statusEndpoint":212,"statusIdent":"strong:1:2:3"}
+{"seq":3,"epoch":1797630800,"task":"kite-alpha","wake":"signal: state/kite-alpha.status","verdict":"routine","summary":"Kite alpha merged cleanly.","silent":false,"statusEndpoint":0,"statusIdent":"-"}
+{"seq":4,"epoch":1797717200,"task":"harrier","wake":"stale: default:wA:p2 (idle 246s, possible wedge, escalation 1)","verdict":"routine","summary":"Harrier child is working; the wake was a stale watch.","silent":false,"statusEndpoint":0,"statusIdent":"-"}
+{"seq":5,"epoch":1797112400,"task":"driftwood-scan","wake":"signal: state/driftwood-scan.status","verdict":"captain","summary":"Driftwood survey hit a captain hold for the season decision.","silent":false,"statusEndpoint":212,"statusIdent":"strong:1:2:4"}
+{"seq":6,"epoch":1797803600,"task":"ghost-wake","wake":"signal: state/ghost-wake.status","verdict":"routine","summary":"Outcome for a task with no status file in this home.","silent":false,"statusEndpoint":0,"statusIdent":"-"}
+{"seq":7,"epoch":
+{"seq":8,"task":"noepoch","verdict":"routine","summary":"Missing epoch on purpose."}

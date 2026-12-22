@@ -1,0 +1,28 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "home": "homes/kestrel",
+  "state": "captain_decision",
+  "generated": "2026-12-21T20:53:20Z",
+  "generated_epoch": 1797886400,
+  "valid": true,
+  "reason": null,
+  "active_children": [
+    {"id": "k1", "kind": "ship", "state": "working", "repo": "windsock", "name": "#21 Field rig build", "doing": "harness busy"},
+    {"id": "k2", "kind": "scout", "state": "blocked", "repo": "windsock", "name": "#22 Survey tooling", "doing": "waiting on hold"}
+  ],
+  "holds": [
+    {"id": "k2", "title": "#22 Survey tooling", "reason": "blocked by the field rig build", "source": "child", "blocked_by_ids": ["k1"]}
+  ],
+  "decisions_open": [
+    {"id": "kd1", "summary": "Approve the spring survey budget?", "hold_kind": "captain", "hold_until": null, "since": "2026-12-20"}
+  ],
+  "queued": [
+    {"id": "kq1", "title": "Windsock calibration run", "question": null, "blocked_by": [], "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": null, "hold_kind": null, "hold_until": null, "hold_bucket": null, "hold_age_days": 0, "captain_actionable": false, "repo": "windsock", "kind": "ops", "since": "2026-12-19"},
+    {"id": "kq2", "title": "Rig storage shelf", "question": null, "blocked_by": [], "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": "Captain hold: shelf decision pending", "hold_kind": "captain", "hold_until": "2027-02-01", "hold_bucket": "captain", "hold_age_days": 2, "captain_actionable": true, "repo": "windsock", "kind": "ops", "since": "2026-12-19"}
+  ],
+  "landed": [
+    {"id": "kl1", "title": "Field rig v1", "kind": "ship", "hold_kind": null, "pr_url": "https://github.com/example-org/windsock/pull/8", "report_path": null, "local_note": null, "completion": {"verb": "merged", "date": "2026-12-20"}}
+  ],
+  "counts": {"active_children": 2, "decisions_open": 1, "holds": 1, "queued": 2, "landed": 1, "endpoints": 1},
+  "omitted": {"queued": 0, "holds": 0}
+}

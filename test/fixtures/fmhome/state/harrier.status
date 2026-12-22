@@ -1,0 +1,5 @@
+working [at=1796680400]: harrier shift started for the paper-kites queue
+done [key=child-outcome-harrier-1] [at=1797458000]: child harrier-shift-1 done: kite frame study shipped, PR merged
+working [at=1797544400]: next harrier shift
+blocked [key=hold-harrier] [at=1797717200]: blocked: CI runner heron offline for maintenance
+needs-decision [key=hold-harrier-2] [at=1797720000]: captain: approve the kite color palette before the next shift

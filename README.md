@@ -1,6 +1,90 @@
 # Flight Recorder
 
-A read-only, live, local web dashboard for [Firstmate](https://github.com/kunchenguid/firstmate) fleets.
-It shows the lifetime of each ticket: stages, time per stage, timelines and graphs.
+A read-only, live, local web dashboard of Firstmate fleet ticket lifetimes.
+It shows each ticket's stages, time per stage, timelines, and graphs.
+One server process serves the app and the data. No build step, no framework, no dependencies.
 
-Status: version 1 is in development.
+## Run it
+
+Requires Node 22 or newer. Replace the example path with your Firstmate home directory.
+
+```sh
+node server.mjs --home "/path/to/firstmate-home" --port 4317
+```
+
+Then open http://127.0.0.1:4317. The server accepts loopback connections only. The default bind address is `127.0.0.1`. Use `--host ::1` or `--host localhost` to change it.
+`--port 0` picks a free port. `--now <epoch>` overrides the current time for deterministic runs.
+
+```sh
+npm test    # unit and E2E tests against a synthetic fixture home
+npm run lint
+```
+
+The browser suite uses `chrome-devtools-axi` from PATH.
+
+## Views
+
+- **Inbox** — open needs-decision and blocked items with age, plus open secondmate decisions.
+- **Board / List** — tickets by stage or in a table. When a URL has no fragment, the app opens the last view selected with the Board/List toggle, or Inbox if no choice is saved. Filters live in the URL. Board counts and hides Done tickets with a recorded completion time more than 7 days old. It also counts tickets with no known stage and directs users to List to see them.
+- **Task drawer and full page** — stage timeline, cycle split, status log, meta, attempts, spend records, tokens, cache hit percent.
+- **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix.
+- **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. See [Ticket model](#ticket-model) for summary freshness and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
+- **Activity** — newest-first outcome log.
+- **Health** — parse errors, warnings, and data freshness.
+- **Cmd+K** — jump palette.
+
+The layout has no horizontal overflow at 375px width.
+
+PR changed files are not measured. The home has no changed-file source.
+
+## Ticket model
+
+A ticket is one record, merged by home plus task id across every source:
+
+1. `state/*.status` wins for the current stage. A record with `kind=secondmate` is not a ticket; it appears in Fleet, and its open decisions appear in Inbox.
+2. `data/backlog.md` contributes Queued, In flight, and Done tickets. A `[x]` item is Done whatever its section says. An expired `hold-until` is not an open hold.
+3. `state/secondmate-summary-cache/` contributes active children, queued items, and landed items, with the secondmate as host. A cached queued item with a captain hold that is actionable is Needs you; other holds are Blocked. A cache older than 24 hours is flagged stale, and every remote ticket shows its `as of` time.
+4. `data/pipeline-spend.jsonl` contributes past tickets with pipeline run timings and tokens. A task that exists only here shows Unknown for its stage and has no measured stage durations.
+5. `state/branch-outcomes.jsonl` never creates a ticket; it annotates the Activity feed.
+
+The app never invents a stage or a duration. When a hold has no date, its card shows the age reported by the source or “age unknown,” and its timeline omits the hold marker.
+
+## Data sources
+
+Everything lives under the home directory given by `--home`. The app only reads.
+
+| Path | Used for |
+| --- | --- |
+| `state/*.status` | append-only state lines; folded into stages and durations |
+| `state/*.meta` | task meta: harness, model, effort, kind, project |
+| `state/branch-outcomes.jsonl` | Activity feed rows |
+| `data/pipeline-spend.jsonl` | pipeline runs: duration, tokens, purposes. Rows with `"source":"unavailable"` count as unmeasured, never as zero |
+| `data/projects.md` | project registry |
+| `data/secondmates.md` | secondmate registry: host, scope |
+| `data/backlog.md` | backlog tickets: Queued, In flight, Done, with holds |
+| `state/secondmate-summary-cache/` | remote summaries, holds, and decisions. See [Ticket model](#ticket-model). |
+
+Health lists parse errors with the file and line. It includes a snippet when the parser captures one.
+
+### Capacity and quota files
+
+Fleet matches these JSON file names in `data/` without regard to case.
+
+| File name | Arrays and fields |
+| --- | --- |
+| `slot*.json` | `hosts` (`name`, `role`, `location`) and `caps` (`provider`, `slots`, `in_use`, `host`, `note`) |
+| `quota*.json` | `providers` (`provider`, `window`, `since`, `resets_at`, `used`, `limit`, `unit`) and `switches` (`task`, `at`, `from`, `to`, `reason`) |
+
+Slot capacity shows the hosts and provider caps in these files. The [slot fixture](test/fixtures/fmhome/data/slots.json) shows how to record a 2-slot Qwen cap. If the files supply neither hosts nor caps, the panel shows “No data.”
+
+Quota runway estimates the time until a provider reaches its limit at the observed usage rate, capped at the time until reset. With remaining quota and a reset time but no observed rate, it shows the time until reset. Provider switches are listed even when no quota windows are available.
+
+## Read-only guarantee
+
+The app never writes, locks, moves, or deletes anything under the home directory. It opens files for reading only.
+The server runs no Firstmate scripts, spawns no agents, and makes no outbound network calls. See the [font notice](THIRD-PARTY-NOTICES.md#fonts) for browser font requests.
+The HTTP server answers GET and HEAD only; every other method gets 405.
+
+## Design
+
+The paper/ink design tokens and components come from Firstmate. See `THIRD-PARTY-NOTICES.md`.

@@ -1,0 +1,3 @@
+- harrier - Own all paper-kites work routed by the main firstmate: kite frame studies and their CI. (host: heron; root: homes/heron/root; home: homes/harrier; scope: paper-kites product work: frame studies, fixes and its CI; projects: paper-kites; added 2026-12-01)
+- kestrel - Own all windsock work routed by the main firstmate: survey tooling and field rigs. (host: otter; root: homes/kestrel/root; home: homes/kestrel; scope: windsock product work: survey tooling; projects: windsock; added 2026-12-05)
+- robin - A record with no trailing field group on purpose.

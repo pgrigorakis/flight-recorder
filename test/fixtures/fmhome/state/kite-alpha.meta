@@ -1,0 +1,8 @@
+harness=pi
+model=atlas-7b
+effort=max
+kind=ship
+mode=no-mistakes
+branch=fm/kite-alpha
+project=proj/paper-kites
+worktree=wings/paper-kites/kite-alpha
