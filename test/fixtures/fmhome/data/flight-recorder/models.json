@@ -49,6 +49,7 @@
           "effort": "low",
           "source": "state/orphan-survey.meta",
           "since": 1794096000,
+          "spawn_gen": "s1794096000.1",
           "observed_at": 1794222300
         },
         {
@@ -57,6 +58,7 @@
           "effort": "high",
           "source": "state/orphan-survey.meta",
           "since": 1794355200,
+          "spawn_gen": "s1794355200.2",
           "observed_at": 1794481300
         }
       ]

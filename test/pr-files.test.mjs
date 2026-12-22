@@ -56,6 +56,17 @@ test("classifyPrFiles deduplicates paths and counts matching files", () => {
   assert.deepEqual(result.files[0].marks, { tests: true, baselines: false, ci: false });
 });
 
+test("summarizePrFiles and detailPrFiles use normalized PR identities", () => {
+  const canonical = "https://github.com/example-org/a/pull/1";
+  const map = new Map([[canonical, { url: canonical, measured: true, state: "open", head: "abc", read_at: 100, files: ["test/a.test.js"] }]]);
+  const summary = summarizePrFiles(["https://github.com/Example-Org/A/pull/1/files"], map);
+  assert.equal(summary.measured, 1);
+  assert.equal(summary.tests, 1);
+  const [detail] = detailPrFiles(["https://github.com/Example-Org/A/pull/1"], map);
+  assert.equal(detail.measured, true);
+  assert.equal(detail.url, canonical);
+});
+
 test("summarizePrFiles and detailPrFiles distinguish measured, failed, and missing PRs", () => {
   const map = new Map([
     [
@@ -117,6 +128,10 @@ test("extractPrUrls finds canonical GitHub pull URLs once and ignores suffixes",
     ),
     ["https://github.com/example-org/a/pull/12", "https://github.com/example-org/a/pull/13"],
   );
+  assert.deepEqual(
+    extractPrUrls("https://github.com/Example-Org/Repo/pull/9 and https://github.com/example-org/repo/pull/9/files"),
+    ["https://github.com/example-org/repo/pull/9"],
+  );
 });
 
 test("parsePrFilesData validates JSON, records, duplicates, and state", () => {
@@ -146,6 +161,20 @@ test("parsePrFilesData validates JSON, records, duplicates, and state", () => {
     "pr-files.json",
   );
   assert.equal(duplicate.errors[0].severity, "warning");
+  const aliases = parsePrFilesData(
+    JSON.stringify({
+      version: 1,
+      prs: [
+        { url: "https://github.com/Example-Org/A/pull/1", measured: true, state: "merged", head: "old", read_at: 100, files: ["old.js"] },
+        { url: "https://github.com/example-org/a/pull/1/files", measured: true, state: "open", head: "new", read_at: 200, files: ["new.js"] },
+      ],
+    }),
+    "pr-files.json",
+  );
+  assert.equal(aliases.errors[0].severity, "warning");
+  assert.equal(aliases.data.prs.length, 1);
+  assert.equal(aliases.data.prs[0].url, "https://github.com/example-org/a/pull/1");
+  assert.equal(aliases.data.prs[0].head, "new");
 });
 
 test("parseModelsData validates task entries and segments", () => {

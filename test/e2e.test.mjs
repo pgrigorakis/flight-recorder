@@ -309,7 +309,7 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   const w30 = body.insights.windows[30];
   assert.equal(w30.totals.runs, 4);
   assert.equal(w30.totals.tokensIn, 2_001_000);
-  assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["pi", "unknown"]);
+  assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["claude", "pi", "unknown"]);
 
   const w90 = body.insights.windows[90];
   assert.equal(w90.totals.runs, 6);

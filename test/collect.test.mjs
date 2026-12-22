@@ -32,7 +32,23 @@ if (args.includes("--paginate")) {
   const pages = entry.pages ?? [entry.files ?? []];
   console.log(JSON.stringify(entry.payload ?? pages.map((files) => files.map((file) => typeof file === "string" ? { filename: file } : file))));
 } else {
-  console.log(JSON.stringify({ state: entry.state === "merged" ? "closed" : entry.state ?? "open", merged: entry.state === "merged", head: { sha: entry.head ?? "head-" + match[3] }, changed_files: entry.count ?? (entry.pages ?? [entry.files ?? []]).flat().length }));
+  let meta = entry;
+  if (Array.isArray(entry.metas)) {
+    const counterPath = process.env.FR_GH_STUB + "." + key.replace(/[^A-Za-z0-9]+/g, "_") + ".count";
+    let index = 0;
+    try { index = Number(fs.readFileSync(counterPath, "utf8")) || 0; } catch {}
+    fs.writeFileSync(counterPath, String(index + 1));
+    meta = entry.metas[Math.min(index, entry.metas.length - 1)];
+  }
+  const stateName = meta.state === "merged" ? "merged" : meta.state ?? "open";
+  const merged = stateName === "merged";
+  console.log(JSON.stringify({
+    state: merged ? "closed" : stateName,
+    merged,
+    head: { sha: meta.head ?? "head-" + match[3] },
+    base: { sha: meta.base ?? "base-" + match[3] },
+    changed_files: meta.count ?? entry.count ?? (entry.pages ?? [entry.files ?? []]).flat().length,
+  }));
 }
 `;
 
@@ -62,6 +78,7 @@ async function runCollect(workspace, now, config) {
     env: {
       ...process.env,
       PATH: `${workspace.bin}:${process.env.PATH}`,
+      GH_HOST: "enterprise.example",
       FR_GH_LOG: workspace.log,
       FR_GH_STUB: workspace.stub,
     },
@@ -152,7 +169,7 @@ test("collect finds PR URLs in every home source and saves read metadata with st
     const saved = await readSaved(home, "pr-files.json");
     assert.equal(saved.version, 1);
     assert.equal(saved.updated_at, 1000);
-    assert.equal(saved.prs.length, 6);
+    assert.equal(saved.prs.length, 5);
     const byUrl = new Map(saved.prs.map((record) => [record.url, record]));
     assert.deepEqual(byUrl.get(urls.meta), {
       url: urls.meta,
@@ -165,12 +182,13 @@ test("collect finds PR URLs in every home source and saves read metadata with st
     assert.equal(byUrl.get(urls.status).state, "closed");
     assert.equal(byUrl.get(urls.dataStatus).state, "merged");
     assert.equal(byUrl.get(urls.summaryLanded).files[0], "e.js");
-    assert.equal(byUrl.get(urls.summaryText).files[0], "f.js");
+    assert.equal(byUrl.get(urls.summaryText), undefined, "top-level summary text has no ticket to show its PR");
     const metaCalls = metadataCalls(result.log);
-    assert.equal(metaCalls.length, 6);
-    assert.equal(new Set(metaCalls).size, 6, "each discovered PR is read once even when several sources name it");
-    assert.equal(metaCalls.filter((call) => call.endsWith("/pulls/11")).length, 1);
-    assert.equal(fileListCalls(result.log).length, 6, "each PR files endpoint is read once");
+    assert.equal(metaCalls.length, 10, "each PR snapshot is read twice: before and after the file list");
+    assert.equal(new Set(metaCalls).size, 5, "each discovered PR is read once even when several sources name it");
+    assert.equal(metaCalls.filter((call) => call.endsWith("/pulls/11")).length, 2);
+    assert.equal(fileListCalls(result.log).length, 5, "each PR files endpoint is read once");
+    assert.ok(result.log.every((args) => args.includes("--hostname") && args[args.indexOf("--hostname") + 1] === "github.com"), "every gh call pins the host from the PR URL");
     const models = await readSaved(home, "models.json");
     assert.equal(models.tasks["task-a"].model, "atlas");
     assert.equal(await hashHome(home), before, "only data/flight-recorder files change");
@@ -439,8 +457,77 @@ test("collect keeps run models when an unchanged dispatch profile is read after 
     assert.equal(result.status, 0, result.stderr);
     const text = await readFile(join(workspace.home, "data", "flight-recorder", "models.json"), "utf8");
     const { data } = parseModelsData(text, "models.json");
-    assert.equal(resolveSpendRowModels({ runs: [run] }, data.tasks.task).runs[0].model, "nimbus");
-    assert.equal(resolveSpendRowModels({ runs: [], since: time }, data.tasks.task).model, "nimbus");
+    const row = { spawn_gen: "s1000.2", runs: [run] };
+    assert.equal(resolveSpendRowModels(row, data.tasks.task).runs[0].model, "nimbus");
+    assert.equal(resolveSpendRowModels({ runs: [], since: time, spawn_gen: "s1000.2" }, data.tasks.task).model, "nimbus");
     await rm(join(workspace.home, "state", "task.meta"), { force: true });
   }
+});
+
+test("collector rejects a PR snapshot that changes between metadata reads", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  await put(workspace.home, "state/task.status", [51, 52, 53, 54].map((id) =>
+    `done [at=100]: https://github.com/example-org/alpha/pull/${id}`).join("\n"));
+  const base = { state: "open", head: "head-a", base: "base-a", count: 1 };
+  const result = await runCollect(workspace, 1000, {
+    "example-org/alpha/51": { files: ["a.js"], metas: [base, { ...base, head: "head-b" }] },
+    "example-org/alpha/52": { files: ["a.js"], metas: [base, { ...base, base: "base-b" }] },
+    "example-org/alpha/53": { files: ["a.js"], metas: [base, { ...base, state: "closed" }] },
+    "example-org/alpha/54": { files: ["a.js"], metas: [base, { ...base, count: 2 }] },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { prs } = await readSaved(workspace.home, "pr-files.json");
+  assert.deepEqual(prs.map(({ measured }) => measured), [false, false, false, false]);
+  assert.ok(prs.every(({ reason }) => reason === "Incomplete PR file list"));
+  assert.equal(metadataCalls(result.log).length, 8);
+});
+
+test("collector treats PR owner and repository case as one identity and refreshes cache aliases", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  await put(workspace.home, "state/task.status", "done [at=100]: https://github.com/Example-Org/Alpha/pull/61\n");
+  await put(workspace.home, "data/backlog.md", "# Backlog\n## Done\n- [x] item - Done\n  https://github.com/example-org/alpha/pull/61/files\n");
+  await put(workspace.home, "data/flight-recorder/pr-files.json", JSON.stringify({
+    version: 1,
+    updated_at: 100,
+    prs: [
+      { url: "https://github.com/Example-Org/Alpha/pull/61", measured: true, state: "merged", head: "old", read_at: 100, files: ["old.js"] },
+      { url: "https://github.com/example-org/alpha/pull/61", measured: true, state: "open", head: "alias", read_at: 200, files: ["alias.js"] },
+    ],
+  }));
+  const result = await runCollect(workspace, 3000, {
+    "example-org/alpha/61": { state: "open", head: "fresh", files: ["fresh.js"] },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { prs } = await readSaved(workspace.home, "pr-files.json");
+  assert.equal(prs.length, 1);
+  assert.equal(prs[0].url, "https://github.com/example-org/alpha/pull/61");
+  assert.equal(prs[0].head, "fresh");
+  assert.deepEqual(prs[0].files, ["fresh.js"]);
+  assert.equal(prs[0].read_at, 3000);
+  assert.equal(metadataCalls(result.log).length, 2);
+  assert.equal(fileListCalls(result.log).length, 1);
+});
+
+test("collector collects PRs only from the accepted summary for a home", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const accepted = "https://github.com/example-org/gamma/pull/71";
+  const rejected = "https://github.com/example-org/gamma/pull/72";
+  const payload = (url) => JSON.stringify({
+    schema: "fm-secondmate-home-summary.v1",
+    home: "homes/gamma",
+    valid: true,
+    landed: [{ id: "l1", title: "Landed", pr_url: url }],
+    reason: `mentions ${url}`,
+  });
+  await put(workspace.home, "state/secondmate-summary-cache/a.json", payload(accepted));
+  await put(workspace.home, "state/secondmate-summary-cache/b.json", payload(rejected));
+  const result = await runCollect(workspace, 1000, {
+    "example-org/gamma/71": { state: "open", head: "head-71", files: ["a.js"] },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { prs } = await readSaved(workspace.home, "pr-files.json");
+  assert.deepEqual(prs.map(({ url }) => url), [accepted]);
 });

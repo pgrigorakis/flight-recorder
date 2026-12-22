@@ -6,10 +6,11 @@ import { join, resolve } from "node:path";
 import { extractPrUrls, parseBacklogMd, parseMetaFile, parsePrFilesData, parseModelsData, parseSummaryCache } from "../lib/parse.mjs";
 
 import { normalizeProfile, spawnEpoch } from "../lib/saved.mjs";
-import { PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
+import { normalizePrUrl, PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
+import { selectTicketSummaries, summaryTicketPrUrls } from "../lib/tickets.mjs";
 
 const GH_TIMEOUT_MS = 30_000;
-const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([0-9]+)$/;
+const PR_URL_RE = /^https:\/\/(github\.com)\/([\w.-]+)\/([\w.-]+)\/pull\/([0-9]+)$/;
 const USAGE = `Usage: node scripts/collect.mjs --home <FM_HOME> [--now <epoch>]
 
   --home  Firstmate home directory to collect from. Required.
@@ -110,28 +111,30 @@ async function discoverPrUrls(home) {
     }
   }
   const summaryDir = join(stateDir, "secondmate-summary-cache");
+  const summaries = [];
   for (const entry of (await listDir(summaryDir)).filter((item) => item.isFile() && item.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name))) {
     const text = await readOptional(join(summaryDir, entry.name));
     if (text === null) continue;
     const { summary } = parseSummaryCache(text, `state/secondmate-summary-cache/${entry.name}`);
-    if (summary?.valid) addUrls(summary.prUrls);
+    if (summary) summaries.push(summary);
   }
+  for (const summary of selectTicketSummaries(summaries).summaries) addUrls(summaryTicketPrUrls(summary));
   return [...urls].sort();
 }
 
-function execGh(args) {
+function execGh(host, args) {
   return new Promise((resolvePromise) => {
     execFile(
       "gh",
-      args,
-      { timeout: GH_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: process.env },
+      ["api", "--hostname", host, ...args],
+      { timeout: GH_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GH_HOST: host } },
       (error, stdout) => resolvePromise({ error, stdout }),
     );
   });
 }
 
-async function ghJson(args, invalidReason) {
-  const { error, stdout } = await execGh(args);
+async function ghJson(host, args, invalidReason) {
+  const { error, stdout } = await execGh(host, args);
   if (error) throw new Error(error.code === "ENOENT" ? PR_READ_FAILURE.unavailable : PR_READ_FAILURE.read);
   try {
     return JSON.parse(stdout);
@@ -140,16 +143,28 @@ async function ghJson(args, invalidReason) {
   }
 }
 
-async function readPr(url) {
-  const [, owner, repo, number] = PR_URL_RE.exec(url);
-  const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
-  const meta = await ghJson(["api", endpoint], PR_READ_FAILURE.metadata);
+function metadataSnapshot(meta) {
   const head = typeof meta?.head?.sha === "string" ? meta.head.sha.trim() : "";
+  const base = typeof meta?.base?.sha === "string" ? meta.base.sha.trim() : "";
   if (!["open", "closed"].includes(meta?.state) || typeof meta.merged !== "boolean" ||
     (meta.merged && meta.state !== "closed") || !head || !Number.isSafeInteger(meta.changed_files) || meta.changed_files < 0) {
     throw new Error(PR_READ_FAILURE.metadata);
   }
-  const pages = await ghJson(["api", "--paginate", "--slurp", `${endpoint}/files?per_page=100`], PR_READ_FAILURE.files);
+  return { state: meta.merged ? "merged" : meta.state, head, base, changedFiles: meta.changed_files };
+}
+
+async function readPrMetadata(host, endpoint) {
+  const meta = await ghJson(host, [endpoint], PR_READ_FAILURE.metadata);
+  return metadataSnapshot(meta);
+}
+
+async function readPr(url) {
+  const match = PR_URL_RE.exec(url);
+  if (!match) throw new Error(PR_READ_FAILURE.read);
+  const [, host, owner, repo, number] = match;
+  const endpoint = `repos/${owner}/${repo}/pulls/${number}`;
+  const first = await readPrMetadata(host, endpoint);
+  const pages = await ghJson(host, ["--paginate", "--slurp", `${endpoint}/files?per_page=100`], PR_READ_FAILURE.files);
   if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) throw new Error(PR_READ_FAILURE.files);
   const files = new Map();
   for (const item of pages.flat()) {
@@ -163,8 +178,12 @@ async function readPr(url) {
       files.set(path, path);
     }
   }
-  if (files.size !== meta.changed_files) throw new Error(PR_READ_FAILURE.files);
-  return { state: meta.merged ? "merged" : meta.state, head, files: [...files.keys()].sort().map((path) => files.get(path)) };
+  if (files.size !== first.changedFiles) throw new Error(PR_READ_FAILURE.files);
+  const second = await readPrMetadata(host, endpoint);
+  if (second.head !== first.head || second.base !== first.base || second.state !== first.state || second.changedFiles !== first.changedFiles) {
+    throw new Error(PR_READ_FAILURE.files);
+  }
+  return { state: first.state, head: first.head, files: [...files.keys()].sort().map((path) => files.get(path)) };
 }
 
 async function loadCache(path, parse, empty) {
@@ -176,14 +195,18 @@ async function loadCache(path, parse, empty) {
     throw error;
   }
   const { data, errors } = parse(text, path);
-  if (errors.length || !data) throw new Error(`${path}: ${errors.map((error) => error.message).join("; ")}`);
+  const problems = errors.filter((error) => error.severity !== "warning");
+  if (problems.length || !data) {
+    const listed = problems.length ? problems : errors;
+    throw new Error(`${path}: ${listed.map((error) => error.message).join("; ")}`);
+  }
   return data;
 }
 
 async function collectPrFiles(home, now) {
   const path = join(home, "data", "flight-recorder", "pr-files.json");
   const { prs: existing } = await loadCache(path, parsePrFilesData, { prs: [] });
-  const records = new Map(existing.map((record) => [record.url, record]));
+  const records = new Map(existing.map((record) => [normalizePrUrl(record.url) ?? record.url, record]));
   const discovered = await discoverPrUrls(home);
   let measured = 0;
   let failed = 0;
@@ -291,7 +314,6 @@ function mergeModels(existing, observations, now) {
         (!segment.spawn_gen || segment.spawn_gen === observation.spawn_gen),
     );
     if (sameSource) {
-      if (sameSource.since === null) sameSource.first_observed_at ??= sameSource.observed_at;
       sameSource.observed_at = Math.max(sameSource.observed_at, observation.observed_at);
       if (observation.spawn_gen) sameSource.spawn_gen = observation.spawn_gen;
       continue;
@@ -302,7 +324,6 @@ function mergeModels(existing, observations, now) {
       since: observation.since,
       ...(observation.spawn_gen ? { spawn_gen: observation.spawn_gen } : {}),
       observed_at: observation.observed_at,
-      ...(observation.since === null ? { first_observed_at: observation.observed_at } : {}),
     });
   }
   for (const entry of Object.values(tasks)) {

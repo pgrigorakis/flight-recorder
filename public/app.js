@@ -1440,7 +1440,7 @@ function insightsView() {
         ? el(
             "div",
             { class: "fr-panel" },
-            el("p", { class: "fr-panel__note", text: `Models come from saved task model data and recorded run times; runs without a recorded model stay unrecorded.${state.snap.saved?.modelsUpdatedAt ? ` Model data saved ${fmtEpoch(state.snap.saved.modelsUpdatedAt)}.` : ""}` }),
+            el("p", { class: "fr-panel__note", text: `Models come from saved task model history matched to recorded launch generations; runs without a recorded model stay unrecorded.${state.snap.saved?.modelsUpdatedAt ? ` Model data saved ${fmtEpoch(state.snap.saved.modelsUpdatedAt)}.` : ""}` }),
             el("ul", {}, ...win.byModel.filter((row) => !row.mixed).map((row) => el("li", { text: `${modelLabel(row.key, row.mixed)} · ${row.runs} rounds` }))),
             win.matrix.length ? el(
               "div",
