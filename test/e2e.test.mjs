@@ -359,7 +359,18 @@ test("fleet and registries come from home data only", async () => {
       ["otter", 5],
     ],
   );
-  assert.equal(body.fleet.slots, null, "no slot-capacity source means no slot data");
+  assert.equal(body.fleet.slots.available, true);
+  assert.deepEqual(
+    body.fleet.slots.caps.map((cap) => [cap.provider, cap.slots, cap.free]),
+    [
+      ["Qwen", 2, 1],
+      ["Claude", 4, 3],
+    ],
+  );
+  assert.deepEqual(
+    body.fleet.slots.hosts.map((host) => host.name),
+    ["this Mac", "tm", "msb", "arcana", "pippost", "sorsino"],
+  );
   const harrier = body.fleet.secondmates.find((m) => m.name === "harrier");
   assert.equal(harrier.host, "heron");
   assert.equal(harrier.summary.state, "active_child_work");
@@ -378,8 +389,25 @@ test("fleet and registries come from home data only", async () => {
   assert.equal(body.fleet.secondmates.find((m) => m.name === "robin").host, null);
 
   assert.deepEqual(body.projects.map((p) => p.name), ["paper-kites", "windsock", "glider"]);
-  assert.equal(body.quota.available, false);
-  assert.match(body.quota.reason, /no quota file source/);
+  assert.equal(body.quota.available, true);
+  assert.deepEqual(
+    body.quota.providers.map((provider) => [provider.provider, provider.used, provider.limit, provider.resetAt]),
+    [
+      ["Qwen", 75, 100, 1797901200],
+      ["Claude", 40, 200, 1797940800],
+    ],
+  );
+  const qwen = body.quota.providers[0];
+  assert.equal(qwen.resetInSeconds, 11200, "Qwen resets at 2026-12-22T01:00:00Z");
+  assert.ok(qwen.runwaySeconds > 0 && qwen.runwaySeconds < qwen.resetInSeconds, "burn-rate runway ends before reset");
+  assert.deepEqual(
+    body.quota.switches.map((marker) => [marker.task, marker.provider, marker.from, marker.to]),
+    [
+      ["kite-alpha", "Qwen", "Claude", "Qwen"],
+      ["glider-fix", "Claude", "Qwen", "Claude"],
+    ],
+  );
+  assert.ok(qwen.markers.some((marker) => marker.task === "kite-alpha"), "Qwen carries the switch marker inside its window");
 
   const sections = Object.fromEntries(body.backlog.sections.map((s) => [s.title, s.items.length]));
   assert.deepEqual(sections, { "In flight": 2, Queued: 2, Done: 1 });

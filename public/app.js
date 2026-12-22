@@ -1335,26 +1335,162 @@ function fleetView() {
       mate.projects.length ? el("div", { class: "fr-ticket__badges" }, ...mate.projects.map((project) => el("span", { class: "fm-badge fm-badge--neutral", text: project }))) : null,
     );
   };
+  const slots = fleet.slots;
+  const slotView =
+    slots && slots.available
+      ? el(
+          "div",
+          { class: "fr-panel" },
+          el("p", { class: "fr-panel__note", style: { marginTop: 0 }, text: `Source: ${slots.files.join(", ")}` }),
+          slots.hosts.length
+            ? el(
+                "div",
+                { class: "fr-slot__hosts" },
+                ...slots.hosts.map((host) =>
+                  el("span", {
+                    class: "fm-badge fm-badge--neutral",
+                    text: `${host.name}${host.role ? ` · ${host.role}` : ""}${host.location ? ` · ${host.location}` : ""}`,
+                  }),
+                ),
+              )
+            : null,
+          slots.caps.length
+            ? el(
+                "div",
+                { class: "fr-slot__caps" },
+                ...slots.caps.map((cap) =>
+                  el(
+                    "div",
+                    { class: "fr-slotcap" },
+                    el(
+                      "div",
+                      { class: "fr-slotcap__head" },
+                      el("strong", { text: cap.provider }),
+                      el("span", { class: "fm-badge fm-badge--info", text: `${cap.slots ?? "?"} slots` }),
+                      cap.free !== null ? el("span", { class: "fr-meta-mono", text: `${cap.free} free` }) : null,
+                      cap.host ? el("span", { class: "fr-meta-mono", text: cap.host }) : null,
+                    ),
+                    cap.note ? el("div", { class: "fr-panel__note", text: cap.note }) : null,
+                  ),
+                ),
+              )
+            : null,
+          !slots.hosts.length && !slots.caps.length
+            ? el("p", { class: "fr-panel__note", text: "Slot files carry no host entries or caps." })
+            : null,
+        )
+      : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "No slot-capacity file source under data/; caps are not shown rather than guessed.");
+
+  const quota = snap.quota;
+  const quotaProviderCard = (provider) => {
+    const fillPct = provider.usedPct !== null ? Math.min(100, Math.max(0, provider.usedPct)) : 0;
+    const badgeClass = provider.usedPct >= 90 ? "fm-badge--danger" : provider.usedPct >= 75 ? "fm-badge--warn" : "fm-badge--online";
+    return el(
+      "div",
+      { class: "fr-panel fr-quota" },
+      el(
+        "div",
+        { class: "fr-taskhead", style: { marginBottom: 0 } },
+        el("strong", { style: { fontSize: "var(--fs-base)" }, text: provider.provider }),
+        provider.window ? el("span", { class: "fm-badge fm-badge--neutral", text: `window ${provider.window}` }) : null,
+        provider.usedPct !== null ? el("span", { class: `fm-badge ${badgeClass}`, text: `${provider.usedPct}% used` }) : null,
+      ),
+      el("div", {
+        class: "fr-panel__note",
+        text:
+          provider.used !== null && provider.limit !== null
+            ? `${provider.used} / ${provider.limit}${provider.unit ? ` ${provider.unit}` : ""} used · ${provider.remaining} remaining`
+            : "usage not reported",
+      }),
+      el(
+        "div",
+        { class: "fr-quota__facts" },
+        provider.runwaySeconds !== null ? el("span", { class: "fr-quota__runway", text: `runway ${fmtAge(provider.runwaySeconds)}` }) : null,
+        provider.resetAt !== null
+          ? el("span", {
+              class: "fr-quota__reset",
+              "data-reset-at": provider.resetAt,
+              text: `reset clock: resets in ${fmtAge(provider.resetInSeconds)} · ${fmtEpoch(provider.resetAt)}`,
+            })
+          : null,
+      ),
+      provider.usedPct !== null
+        ? el(
+            "div",
+            { class: "fr-splitbar", style: { marginTop: "10px" } },
+            el("div", { class: "fr-splitbar__seg", style: { width: `${fillPct}%`, background: fillPct >= 90 ? "var(--rust-500)" : fillPct >= 75 ? "var(--gold-500)" : "var(--sea-500)" } }),
+          )
+        : null,
+      provider.since !== null && provider.resetAt !== null
+        ? el(
+            "div",
+            { class: "fr-timeline__sublane fr-quota__lane", style: { marginTop: "12px" } },
+            ...provider.markers.map((marker) =>
+              marker.position !== null
+                ? el("span", {
+                    class: "fr-quota__marker",
+                    style: { left: `${(marker.position * 100).toFixed(4)}%` },
+                    title: `${marker.task} moved ${marker.from ?? "?"} -> ${marker.to ?? "?"} at ${fmtEpoch(marker.at)}`,
+                    "data-marker-task": marker.task,
+                  })
+                : null,
+            ),
+          )
+        : null,
+      provider.markers.length
+        ? el(
+            "div",
+            { class: "fr-quota__markers" },
+            ...provider.markers.map((marker) =>
+              el("div", {
+                class: "fr-quota__markerrow",
+                text: `${marker.task} moved ${marker.from ?? "?"} → ${marker.to ?? "?"} at ${fmtEpoch(marker.at)}${marker.reason ? ` (${marker.reason})` : ""}`,
+              }),
+            ),
+          )
+        : null,
+    );
+  };
+  const quotaView = quota.available
+    ? el(
+        "div",
+        {},
+        quota.files.length ? el("p", { class: "fr-panel__note", style: { marginTop: 0 }, text: `Source: ${quota.files.join(", ")}` }) : null,
+        quota.providers.length
+          ? el("div", { class: "fr-grid-2" }, ...quota.providers.map(quotaProviderCard))
+          : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "Quota files carry no provider windows."),
+        quota.switches.length
+          ? el(
+              "div",
+              { class: "fr-panel", style: { marginTop: "12px" } },
+              el("h3", { text: "Provider switches" }),
+              ...quota.switches.map((marker) =>
+                el("div", {
+                  class: "fr-quota__switch",
+                  "data-switch-task": marker.task,
+                  text: `${marker.task}: ${marker.from ?? "?"} → ${marker.to ?? "?"} at ${fmtEpoch(marker.at)}${marker.reason ? ` · ${marker.reason}` : ""}`,
+                }),
+              ),
+            )
+          : null,
+      )
+    : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), `${quota.reason}.`);
   return el(
     "div",
     {},
-    viewHead("Topology", "Fleet", "Hosts and secondmates as recorded in the home. Slot caps and quota come only from file sources; nothing is hard-coded."),
+    viewHead("Topology", "Fleet", "Hosts and secondmates as recorded in the home. Slot caps and quota runway come from file sources under data/; nothing is hard-coded."),
     el("div", { class: "fr-section", style: { marginTop: 0 } }, el("div", { class: "fr-section__head" }, el("h2", { text: "Hosts" })), el("div", { class: "fr-grid-2" }, ...fleet.hosts.map(hostCard))),
     el(
       "div",
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Slot capacity" })),
-      fleet.slots
-        ? el("div", { class: "fr-panel" }, el("pre", { text: JSON.stringify(fleet.slots, null, 2) }))
-        : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "v1 has no slot-capacity file source under the home, so caps are not shown rather than guessed."),
+      slotView,
     ),
     el(
       "div",
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Quota runway" })),
-      snap.quota.available
-        ? el("div", { class: "fr-panel" }, el("p", { class: "fr-panel__note", text: `Quota file source present: ${snap.quota.files.join(", ")}. Raw contents:` }), el("pre", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--fs-xs)", overflowX: "auto" }, text: JSON.stringify(snap.quota, null, 2) }))
-        : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), `${snap.quota.reason}. Reset clocks and provider-switch markers arrive with a quota file source.`),
+      quotaView,
     ),
     el(
       "div",

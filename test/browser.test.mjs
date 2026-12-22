@@ -344,12 +344,20 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
         const robin = panels.find((p) => p.querySelector(".fr-taskhead strong")?.textContent === "robin");
         if (!harrier || !kestrel || !robin) return null;
         const badges = (panel) => [...panel.querySelectorAll(".fm-badge")].map((b) => b.textContent.trim());
+        const sectionText = (title) => {
+          const section = [...document.querySelectorAll(".fr-section")].find((node) => node.querySelector("h2")?.textContent === title);
+          return section?.textContent ?? "";
+        };
         return {
           harrierBadges: badges(harrier),
           harrierText: harrier.textContent,
           kestrelBadges: badges(kestrel),
           kestrelText: kestrel.textContent,
           robinBadges: badges(robin),
+          slotText: sectionText("Slot capacity"),
+          quotaText: sectionText("Quota runway"),
+          quotaMarkers: document.querySelectorAll(".fr-quota__marker").length,
+          quotaResets: document.querySelectorAll(".fr-quota__reset").length,
         };
       }`);
       return r;
@@ -365,6 +373,14 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
   assert.ok(!result.kestrelBadges.some((b) => b.includes("stale")), "a fresh cache is not flagged");
   assert.match(result.kestrelText, /Approve the spring survey budget\?/, "open summary decisions appear on the card");
   assert.ok(result.robinBadges.some((b) => b === "no cached summary"), "a registry-only secondmate says so");
+  assert.match(result.slotText, /Qwen/, "slot capacity names the Qwen cap");
+  assert.match(result.slotText, /2 slots/, "slot capacity shows the 2-slot Qwen cap");
+  assert.match(result.slotText, /arcana/, "slot topology lists the secondmate hosts");
+  assert.match(result.quotaText, /runway [0-9]/, "quota runway shows a computed runway");
+  assert.match(result.quotaText, /reset clock/, "quota runway shows reset clocks");
+  assert.match(result.quotaText, /kite-alpha moved Claude → Qwen/, "quota runway shows provider-switch markers");
+  assert.equal(result.quotaResets, 2, "each quota provider has a reset clock");
+  assert.equal(result.quotaMarkers, 2, "each switch has a timeline marker");
 });
 
 test("a secondmate record never appears as a ticket", async (t) => {

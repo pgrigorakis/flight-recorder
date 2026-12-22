@@ -1,0 +1,14 @@
+{
+  "hosts": [
+    {"name": "this Mac", "role": "firstmate", "location": "local"},
+    {"name": "tm", "role": "runner", "location": "remote"},
+    {"name": "msb", "role": "runner", "location": "remote"},
+    {"name": "arcana", "role": "secondmate", "location": "remote"},
+    {"name": "pippost", "role": "secondmate", "location": "remote"},
+    {"name": "sorsino", "role": "secondmate", "location": "remote"}
+  ],
+  "caps": [
+    {"provider": "Qwen", "slots": 2, "in_use": 1, "host": "this Mac", "note": "2-slot Qwen cap"},
+    {"provider": "Claude", "slots": 4, "in_use": 1, "host": "this Mac"}
+  ]
+}

@@ -26,7 +26,7 @@ npm run lint
 - **Board / List** — tickets by stage, or a flat list. The toggle is remembered in localStorage; filters live in the URL. The board shows Done from the last 7 days and says how many older ones are hidden; tickets whose stage no source carries are counted in a note and shown in List.
 - **Task drawer and full page** — stage timeline, status log, meta, pipeline runs, tokens, cache hit percent.
 - **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and project; cycle-time p50/p90; loop counts; a purpose-by-model matrix.
-- **Fleet** — hosts and secondmates: cached summary as-of time with a stale flag past 24 hours, open decisions, and the tickets each secondmate carries.
+- **Fleet** — hosts and secondmates: cached summary as-of time with a stale flag past 24 hours, open decisions, and the tickets each secondmate carries. Slot capacity comes from `data/slots*.json` (host topology and provider caps such as the 2-slot Qwen cap). Quota runway comes from `data/quota*.json`: per-provider windows with used/limit, computed runway, reset clocks, and markers where a task moved provider.
 - **Activity** — newest-first outcome log.
 - **Health** — parse errors, warnings, and data freshness.
 - **Cmd+K** — jump palette.
@@ -59,8 +59,10 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `data/secondmates.md` | secondmate registry: host, scope |
 | `data/backlog.md` | backlog tickets: Queued, In flight, Done, with holds |
 | `state/secondmate-summary-cache/` | remote secondmate summaries: children, queued, landed, holds, decisions; tickets carry the secondmate as host and an as-of time |
+| `data/slots*.json` | host and slot topology: `hosts` (`name`, `role`, `location`) and `caps` (`provider`, `slots`, `in_use`, `host`, `note`) |
+| `data/quota*.json` | quota runway: `providers` (`provider`, `window`, `since`, `resets_at`, `used`, `limit`, `unit`) and `switches` (`task`, `at`, `from`, `to`, `reason`) |
 
-Quota has no live file source in v1; the panel shows "no data".
+Quota files are read only from the home. No live quota calls are made; when no quota file carries provider windows, the panel shows "no data".
 Malformed or truncated lines never crash the app; they surface in the Health panel with file, line, and snippet.
 
 ## Read-only guarantee
