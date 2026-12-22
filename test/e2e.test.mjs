@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { cp, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -456,6 +456,15 @@ test("api rejects unknown routes, bad methods, and traversal", async () => {
   assert.equal(post.status, 405);
 });
 
+test("the event stream disables proxy buffering", async () => {
+  const controller = new AbortController();
+  const res = await fetch(`${baseUrl}/api/events`, { signal: controller.signal });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type"), /text\/event-stream/);
+  assert.equal(res.headers.get("x-accel-buffering"), "no");
+  controller.abort();
+});
+
 test("appending a status line triggers a live SSE update and a refold", async () => {
   const controller = new AbortController();
   let markConnected;
@@ -493,14 +502,14 @@ test("appending a status line triggers a live SSE update and a refold", async ()
   assert.equal(beta.stage, "working");
 });
 
-async function waitForChangeEvent() {
+async function waitForChangeEvent(base = baseUrl) {
   const controller = new AbortController();
   let markConnected;
   const connected = new Promise((resolve) => {
     markConnected = resolve;
   });
   const ssePromise = (async () => {
-    const res = await fetch(`${baseUrl}/api/events`, { signal: controller.signal });
+    const res = await fetch(`${base}/api/events`, { signal: controller.signal });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
@@ -557,10 +566,77 @@ test("the home directory is never written by the server", async () => {
   const afterLines = homeHashAfter.split("\n").filter((l) => !l.startsWith("state/kite-beta.status"));
   assert.deepEqual(afterLines, beforeLines, "no file under the home changed content, mtime, or set");
 });
-test("the CLI refuses a non-loopback listener", () => {
+test("the CLI refuses a non-loopback listener without --allow-remote", () => {
   const result = spawnSync(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--host", "0.0.0.0"], { encoding: "utf8", timeout: 5000 });
   assert.equal(result.status, 2);
   assert.match(result.stderr, /--host must be a loopback address/);
+  assert.match(result.stderr, /--allow-remote/);
+});
+
+test("the CLI accepts a non-loopback listener with --allow-remote", async (t) => {
+  const proc = spawn(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--host", "0.0.0.0", "--allow-remote"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => proc.kill("SIGTERM"));
+  const url = await waitForListening(proc);
+  const port = new URL(url).port;
+  const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(res.status, 200);
+});
+
+test("a replaced status file triggers a live SSE update", async () => {
+  const statusPath = join(tmpHome, "state", "kite-beta.status");
+  const tempPath = join(tmpHome, "state", ".kite-beta.status.tmp");
+  const original = await readFile(statusPath, "utf8");
+  try {
+    const event = await waitForChangeEvent();
+    await writeFile(tempPath, original + `working [key=replaced-file] [at=${NOW - 1800}]: replaced file probe\n`);
+    await rename(tempPath, statusPath);
+    assert.equal(await event.changed(), true);
+    const { body } = await getJson("/api/snapshot");
+    const beta = taskBy(body, "kite-beta");
+    assert.match(beta.lastEvent.text, /replaced file probe/);
+  } finally {
+    await unlink(tempPath).catch(() => {});
+    await writeFile(statusPath, original);
+  }
+});
+
+test("a replaced status file appears through polling when file events do not arrive", async (t) => {
+  const pollHome = await mkdtemp(join(tmpdir(), "fr-poll-home-"));
+  const watchMarker = `${pollHome}.watch-disabled`;
+  await cp(FIXTURE_DIR, pollHome, { recursive: true });
+  const hook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+fs.watch = () => { fs.writeFileSync(${JSON.stringify(watchMarker)}, "disabled"); return { on() { return this; }, close() {} }; };
+syncBuiltinESMExports();
+const realSetInterval = globalThis.setInterval;
+globalThis.setInterval = (fn, ms, ...args) => realSetInterval(fn, ms === 30000 ? 200 : ms, ...args);`;
+  const proc = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, SERVER_PATH, "--home", pollHome, "--port", "0", "--now", String(NOW)], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(async () => {
+    if (proc.exitCode === null) {
+      const exited = new Promise((resolve) => proc.once("exit", resolve));
+      proc.kill("SIGTERM");
+      await exited;
+    }
+    await rm(pollHome, { recursive: true, force: true });
+    await rm(watchMarker, { force: true });
+  });
+  const url = await waitForListening(proc);
+  assert.equal(await readFile(watchMarker, "utf8"), "disabled", "file watchers are disabled for this server");
+  const event = await waitForChangeEvent(url);
+  const statusPath = join(pollHome, "state", "kite-beta.status");
+  const tempPath = join(pollHome, "state", ".kite-beta.status.tmp");
+  const original = await readFile(statusPath, "utf8");
+  await writeFile(tempPath, original + `working [key=poll-replaced-file] [at=${NOW - 900}]: poll replacement probe\n`);
+  await rename(tempPath, statusPath);
+  assert.equal(await event.changed(), true, "polling publishes a change event for the replaced file");
+  const res = await fetch(`${url}/api/snapshot`, { signal: AbortSignal.timeout(5000) });
+  const snap = await res.json();
+  const beta = taskBy(snap, "kite-beta");
+  assert.match(beta.lastEvent.text, /poll replacement probe/);
 });
 
 test("watcher setup reports unexpected filesystem errors", async (t) => {

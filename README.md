@@ -12,7 +12,7 @@ Requires Node 22 or newer. Replace the example path with your Firstmate home dir
 node server.mjs --home "/path/to/firstmate-home" --port 4317
 ```
 
-Then open http://127.0.0.1:4317. The server accepts loopback connections only. The default bind address is `127.0.0.1`. Use `--host ::1` or `--host localhost` to change it.
+Then open http://127.0.0.1:4317. The default bind address is `127.0.0.1`, and the server refuses every other address unless `--allow-remote` is set. Use `--host ::1` or `--host localhost` for another loopback address. `--allow-remote` permits a non-loopback address, for example `--host 0.0.0.0`. The app has no sign-in; use `--allow-remote` only on a private network or behind a proxy that controls access.
 `--port 0` picks a free port. `--now <epoch>` overrides the current time for deterministic runs.
 
 ```sh
@@ -21,6 +21,30 @@ npm run lint
 ```
 
 The browser suite uses `chrome-devtools-axi` from PATH.
+
+## Run in a container
+
+The repository builds a Node 24 image that runs as uid and gid 1000, listens on 4317, and reads the home from `/home-data` as a read-only mount. It passes `--allow-remote` and works with a read-only root filesystem, no added capabilities, and `no-new-privileges`. The image health check requests `/api/health`.
+
+A generic compose service:
+
+```yaml
+services:
+  flight-recorder:
+    build: https://git.example.com/owner/flight-recorder.git#<commit>
+    ports:
+      - "127.0.0.1:4317:4317"
+    volumes:
+      - /path/to/home:/home-data:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+```
+
+The app has no sign-in. Use `--allow-remote` only on a private network or behind a proxy that controls access.
 
 ## Views
 
