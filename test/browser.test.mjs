@@ -207,29 +207,66 @@ test("the board uses the full window width and Needs you stays visible at 1440px
 
 test("the lifetime timeline fits the drawer at desktop and 375px", async (t) => {
   skipIfNoAxi(t);
-  for (const viewport of ["1440x900x1", "375x812x1"]) {
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board?task=kite-alpha`);
+  for (const viewport of ["1440x900x1", "375x812x1", "1440x900x1"]) {
     axi("emulate", "--viewport", viewport);
-    axi("open", `${baseUrl}/#/board?task=kite-alpha`);
     const result = await waitFor(
       () => {
-        const r = axiEval(`() => {
-          const timeline = document.querySelector(".fr-drawer .fr-timeline");
-          if (!timeline) return null;
-          const lane = timeline.querySelector(".fr-timeline__lane");
-          const segs = [...timeline.querySelectorAll(".fr-timeline__seg")];
-          const last = segs.at(-1);
-          if (!lane || !last) return null;
-          const laneRect = lane.getBoundingClientRect();
-          const lastRect = last.getBoundingClientRect();
-          const texts = [...timeline.querySelectorAll("span")].map((n) => parseFloat(getComputedStyle(n).fontSize));
-          return {
-            segCount: segs.length,
-            lastInside: lastRect.right <= laneRect.right + 1 && lastRect.left >= laneRect.left - 1,
-            laneFits: lane.scrollWidth <= lane.clientWidth + 1,
-            timelineFits: timeline.scrollWidth <= timeline.clientWidth + 1,
-            minTextPx: Math.min(...texts),
-          };
-        };`);
+        const r = axiEval(`() => new Promise((resolve) => {
+          const fontsReady = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+          const fallback = new Promise((done) => setTimeout(done, 1500));
+          Promise.race([fontsReady, fallback]).then(() => {
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              const timeline = document.querySelector(".fr-drawer .fr-timeline");
+              if (!timeline) return resolve(null);
+              const lane = timeline.querySelector(".fr-timeline__lane");
+              const segs = [...timeline.querySelectorAll(".fr-timeline__seg")];
+              const last = segs.at(-1);
+              if (!lane || !last) return resolve(null);
+              const laneRect = lane.getBoundingClientRect();
+              const lastRect = last.getBoundingClientRect();
+              const texts = [...timeline.querySelectorAll("span")].map((n) => parseFloat(getComputedStyle(n).fontSize));
+              const segments = segs.map((seg) => {
+                const title = seg.getAttribute("title") ?? "";
+                const aria = seg.getAttribute("aria-label") ?? "";
+                const stage = title.split(":")[0];
+                const label = seg.querySelector(".fr-timeline__seglabel");
+                const labelStyle = label ? getComputedStyle(label) : null;
+                const visible = Boolean(label && labelStyle.display !== "none" && labelStyle.visibility !== "hidden" && label.getBoundingClientRect().width > 0);
+                const segRect = seg.getBoundingClientRect();
+                const segStyle = getComputedStyle(seg);
+                const contentLeft = segRect.left + parseFloat(segStyle.borderLeftWidth);
+                const contentRight = segRect.right - parseFloat(segStyle.borderRightWidth);
+                const contentWidth = contentRight - contentLeft;
+                let inside = null;
+                let labelText = null;
+                if (visible) {
+                  const labelRect = label.getBoundingClientRect();
+                  inside = labelRect.left >= contentLeft - 0.05 && labelRect.right <= contentRight + 0.05;
+                  labelText = label.textContent;
+                }
+                const probe = document.createElement("span");
+                probe.className = "fr-timeline__seglabel";
+                probe.textContent = stage;
+                probe.style.display = "inline-block";
+                probe.style.visibility = "hidden";
+                seg.append(probe);
+                const requiredWidth = probe.getBoundingClientRect().width;
+                probe.remove();
+                return { stage, title, aria, visible, inside, labelText, requiredWidth, contentWidth, fits: requiredWidth <= contentWidth + 0.01 };
+              });
+              resolve({
+                segCount: segs.length,
+                lastInside: lastRect.right <= laneRect.right + 1 && lastRect.left >= laneRect.left - 1,
+                laneFits: lane.scrollWidth <= lane.clientWidth + 1,
+                timelineFits: timeline.scrollWidth <= timeline.clientWidth + 1,
+                minTextPx: Math.min(...texts),
+                segments,
+              });
+            }));
+          });
+        })`);
         return r;
       },
       10_000,
@@ -239,6 +276,26 @@ test("the lifetime timeline fits the drawer at desktop and 375px", async (t) => 
     assert.ok(result.lastInside, `the last stage segment is inside the visible timeline at ${viewport}`);
     assert.ok(result.laneFits && result.timelineFits, `the timeline does not overflow at ${viewport}`);
     assert.ok(result.minTextPx >= 11, `timeline text is at least 11px at ${viewport} (got ${result.minTextPx})`);
+    const clipped = result.segments.filter((seg) => seg.visible && !seg.inside);
+    assert.deepEqual(
+      clipped.map((seg) => ({ stage: seg.stage, requiredWidth: Math.round(seg.requiredWidth * 10) / 10, contentWidth: Math.round(seg.contentWidth * 10) / 10 })),
+      [],
+      `no timeline label is clipped at ${viewport}`,
+    );
+    for (const seg of result.segments) {
+      assert.ok(seg.stage.length > 0, `segment tooltip names the stage at ${viewport}`);
+      assert.ok(seg.title.startsWith(`${seg.stage}:`), `segment tooltip keeps the stage name "${seg.stage}" at ${viewport}`);
+      assert.ok(seg.aria.startsWith(`${seg.stage}:`), `segment accessible label keeps the stage name "${seg.stage}" at ${viewport}`);
+      assert.equal(
+        seg.visible,
+        seg.fits,
+        `the "${seg.stage}" label is shown only when it fits at ${viewport} (required ${seg.requiredWidth.toFixed(2)}px, segment ${seg.contentWidth.toFixed(2)}px)`,
+      );
+      if (seg.visible) {
+        assert.equal(seg.labelText, seg.stage, `the visible label shows the full stage name at ${viewport}`);
+        assert.ok(seg.inside, `the "${seg.stage}" label is fully inside its segment at ${viewport}`);
+      }
+    }
   }
 });
 
