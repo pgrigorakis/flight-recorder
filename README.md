@@ -35,7 +35,7 @@ Every container on the same Docker network can read all data without a sign-in. 
 
 Put Flight Recorder on a dedicated Docker network. Share that network only with a proxy that controls access. Create the `flight-recorder-proxy` network before deploying this Compose example, and attach your proxy to it.
 
-Set `FR_UID` and `FR_GID` to the collector account's numeric IDs on the Docker host. Run `id -u` and `id -g` as that account to get the values. The saved files are readable only by their owner. Health reports caches the dashboard cannot read.
+Set `FR_UID` and `FR_GID` to the collector account's numeric IDs on the Docker host. Run `id -u` and `id -g` as that account to get the values. The saved files are readable only by their owner. Health reports sources the dashboard cannot read.
 
 ```yaml
 services:
@@ -67,7 +67,7 @@ networks:
 - **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix. Saved model data supplies the model breakdown and the matrix; runs without a recorded model stay not recorded.
 - **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. See [Ticket model](#ticket-model) for summary freshness and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
 - **Activity** — newest-first outcome log.
-- **Health** — parse errors, warnings, and data freshness, including parse errors in the collected files.
+- **Health** — parse errors, warnings, data freshness, and sources the dashboard cannot read, including the collected files.
 - **Cmd+K** — jump palette.
 
 The layout has no horizontal overflow at 375px width.
@@ -146,7 +146,7 @@ The collector keeps entries already saved when their source files are gone. A re
 
 When a run records its own `spawn_gen`, Flight Recorder matches it to a saved profile with the same generation. A spend row without runs uses its own generation. If a run has no generation, Flight Recorder finds the latest known launch at or before the run start. It uses launch times from saved profiles and from the spend row's generation. If the run starts before every known launch or the latest launch has no saved profile, the model is not recorded. A restart that was not recorded can give a run the wrong model.
 
-If there is no launch to match, a task's only saved profile can supply the model when that profile has no launch and the spend history has no competing generations. Conflicting profiles for the same launch leave the model unrecorded. The drawer and full page show the model for each run. Insights counts each run under its model and reports unsplit token and purpose totals under “mixed models.”
+Without a matching saved launch, a task's single saved profile can supply the model when that profile records no launch and the task's spend rows record no competing generations. A run without a generation uses this profile only when no launch is known. Conflicting profiles for the same launch leave the model unrecorded. The drawer and full page show the model for each run. Insights counts each run under its model and reports unsplit token and purpose totals under “mixed models.”
 
 ### Collector guarantees
 
