@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "updated_at": 1797889500,
+  "tasks": {
+    "kite-alpha": {
+      "harness": "pi",
+      "model": "atlas-7b",
+      "effort": "max",
+      "source": "state/kite-alpha.meta",
+      "observed_at": 1797889400,
+      "segments": [
+        {
+          "harness": "pi",
+          "model": "atlas-7b",
+          "effort": "max",
+          "source": "state/kite-alpha.meta",
+          "since": null,
+          "observed_at": 1797889400
+        }
+      ]
+    },
+    "old-task": {
+      "harness": "claude",
+      "model": "nimbus-x1",
+      "effort": "medium",
+      "source": "data/old-task/dispatch-resolution.json",
+      "observed_at": 1797889300,
+      "segments": [
+        {
+          "harness": "claude",
+          "model": "nimbus-x1",
+          "effort": "medium",
+          "source": "data/old-task/dispatch-resolution.json",
+          "since": null,
+          "observed_at": 1797889300
+        }
+      ]
+    },
+    "orphan-survey": {
+      "harness": "codex",
+      "model": "cirrus-pro",
+      "effort": "high",
+      "source": "state/orphan-survey.meta",
+      "observed_at": 1794481300,
+      "segments": [
+        {
+          "harness": "pi",
+          "model": "ember-mini",
+          "effort": "low",
+          "source": "state/orphan-survey.meta",
+          "since": 1794096000,
+          "observed_at": 1794222300
+        },
+        {
+          "harness": "codex",
+          "model": "cirrus-pro",
+          "effort": "high",
+          "source": "state/orphan-survey.meta",
+          "since": 1794355200,
+          "observed_at": 1794481300
+        }
+      ]
+    }
+  }
+}

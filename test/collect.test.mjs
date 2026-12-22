@@ -1,0 +1,355 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, chmod } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+
+const COLLECT_PATH = fileURLToPath(new URL("../scripts/collect.mjs", import.meta.url));
+
+const GH_STUB = `#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+if (process.env.FR_GH_LOG) fs.appendFileSync(process.env.FR_GH_LOG, JSON.stringify(args) + "\\n");
+const config = JSON.parse(fs.readFileSync(process.env.FR_GH_STUB, "utf8"));
+const endpoint = args.find((arg) => arg.includes("/pulls/"));
+const match = /repos\\/([^/]+)\\/([^/]+)\\/pulls\\/([0-9]+)/.exec(endpoint ?? "");
+if (!match) {
+  process.stderr.write("unexpected gh arguments\\n");
+  process.exit(2);
+}
+const key = match[1] + "/" + match[2] + "/" + match[3];
+const entry = config[key] ?? { state: "open", head: "head-" + match[3], files: ["README.md"] };
+if (entry.fail) {
+  process.stderr.write(entry.fail + "\\n");
+  process.exit(1);
+}
+if (args.includes("--paginate")) {
+  const pages = entry.pages ?? [entry.files ?? []];
+  console.log(JSON.stringify(pages.map((files) => files.map((filename) => ({ filename })))));
+} else {
+  console.log(JSON.stringify({ state: entry.state ?? "open", merged: entry.state === "merged", head: { sha: entry.head ?? "head-" + match[3] } }));
+}
+`;
+
+async function put(root, rel, content) {
+  const path = join(root, rel);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content);
+}
+
+async function makeWorkspace() {
+  const root = await mkdtemp(join(tmpdir(), "fr-collect-"));
+  const home = join(root, "home");
+  const bin = join(root, "bin");
+  await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+  await mkdir(join(home, "data"), { recursive: true });
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, "gh"), GH_STUB);
+  await chmod(join(bin, "gh"), 0o755);
+  return { root, home, bin, stub: join(root, "stub.json"), log: join(root, "gh.log") };
+}
+
+async function runCollect(workspace, now, config) {
+  await writeFile(workspace.stub, JSON.stringify(config));
+  await writeFile(workspace.log, "");
+  const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", workspace.home, "--now", String(now)], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${workspace.bin}:${process.env.PATH}`,
+      FR_GH_LOG: workspace.log,
+      FR_GH_STUB: workspace.stub,
+    },
+  });
+  const log = (await readFile(workspace.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  return { ...result, log };
+}
+
+async function readSaved(home, name) {
+  return JSON.parse(await readFile(join(home, "data", "flight-recorder", name), "utf8"));
+}
+
+async function hashHome(home) {
+  const lines = [];
+  async function walk(rel) {
+    const entries = await readdir(join(home, rel), { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (relPath === "data/flight-recorder" || relPath.startsWith("data/flight-recorder/")) continue;
+      if (entry.isDirectory()) {
+        await walk(relPath);
+        continue;
+      }
+      const full = join(home, relPath);
+      const [buffer, info] = await Promise.all([readFile(full), stat(full)]);
+      lines.push(`${relPath} ${info.mtimeMs} ${createHash("sha1").update(buffer).digest("hex")}`);
+    }
+  }
+  await walk("");
+  return lines.join("\n");
+}
+
+function metadataCalls(log) {
+  return log
+    .map((args) => args.find((arg) => arg.includes("/pulls/")) ?? "")
+    .filter((endpoint) => endpoint.includes("/pulls/") && !endpoint.includes("/files"))
+    .map((endpoint) => /repos\/([^/]+)\/([^/]+)\/pulls\/([0-9]+)/.exec(endpoint)?.[0] ?? "")
+    .filter((value) => value !== "");
+}
+
+function fileListCalls(log) {
+  return log.filter((args) => args.some((arg) => /\/pulls\/[0-9]+\/files/.test(arg)));
+}
+
+test("collect finds PR URLs in every home source and saves read metadata with stub gh", async () => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  try {
+    const urls = {
+      meta: "https://github.com/example-org/alpha/pull/11",
+      status: "https://github.com/example-org/alpha/pull/12",
+      dataStatus: "https://github.com/example-org/beta/pull/13",
+      backlog: "https://github.com/example-org/beta/pull/14",
+      summaryLanded: "https://github.com/example-org/gamma/pull/15",
+      summaryText: "https://github.com/example-org/gamma/pull/16",
+    };
+    await put(home, "state/task-a.meta", `harness=pi\nmodel=atlas\neffort=max\npr=${urls.meta}\n`);
+    await put(home, "state/task-a.status", `done [at=100]: PR ready ${urls.meta}\n`);
+    await put(home, "state/task-b.status", `done [at=100]: merged ${urls.status}\n`);
+    await put(home, "data/task-b/status.log", `done [at=100]: PR ${urls.dataStatus} checks green\n`);
+    await put(home, "data/backlog.md", `# Backlog\n## Done\n- [x] item - Done (kind: ship)\n  Reference ${urls.backlog} and ${urls.status}\n`);
+    await put(
+      home,
+      "state/secondmate-summary-cache/summary.json",
+      JSON.stringify({
+        schema: "fm-secondmate-home-summary.v1",
+        home: "homes/example",
+        valid: true,
+        landed: [{ id: "l1", title: "Landed", pr_url: urls.summaryLanded }],
+        reason: `mentions ${urls.summaryText}`,
+      }),
+    );
+    const before = await hashHome(home);
+    const config = {
+      "example-org/alpha/11": { state: "open", head: "head-11", pages: [["src/a.js"], ["assets/baselines/a.png", "test/a.test.js"]] },
+      "example-org/alpha/12": { state: "closed", head: "head-12", files: ["b.js"] },
+      "example-org/beta/13": { state: "merged", head: "head-13", files: ["c.js"] },
+      "example-org/beta/14": { state: "open", head: "head-14", files: ["d.js"] },
+      "example-org/gamma/15": { state: "open", head: "head-15", files: ["e.js"] },
+      "example-org/gamma/16": { state: "open", head: "head-16", files: ["f.js"] },
+    };
+    const result = await runCollect(workspace, 1000, config);
+    assert.equal(result.status, 0, result.stderr);
+    const saved = await readSaved(home, "pr-files.json");
+    assert.equal(saved.version, 1);
+    assert.equal(saved.updated_at, 1000);
+    assert.equal(saved.prs.length, 6);
+    const byUrl = new Map(saved.prs.map((record) => [record.url, record]));
+    assert.deepEqual(byUrl.get(urls.meta), {
+      url: urls.meta,
+      measured: true,
+      state: "open",
+      head: "head-11",
+      read_at: 1000,
+      files: ["assets/baselines/a.png", "src/a.js", "test/a.test.js"],
+    });
+    assert.equal(byUrl.get(urls.status).state, "closed");
+    assert.equal(byUrl.get(urls.dataStatus).state, "merged");
+    assert.equal(byUrl.get(urls.summaryLanded).files[0], "e.js");
+    assert.equal(byUrl.get(urls.summaryText).files[0], "f.js");
+    const metaCalls = metadataCalls(result.log);
+    assert.equal(metaCalls.length, 6);
+    assert.equal(new Set(metaCalls).size, 6, "each discovered PR is read once even when several sources name it");
+    assert.equal(metaCalls.filter((call) => call.endsWith("/pulls/11")).length, 1);
+    assert.equal(fileListCalls(result.log).length, 6, "each PR files endpoint is read once");
+    const models = await readSaved(home, "models.json");
+    assert.equal(models.tasks["task-a"].model, "atlas");
+    assert.equal(await hashHome(home), before, "only data/flight-recorder files change");
+    const outputFiles = (await readdir(join(home, "data", "flight-recorder"))).sort();
+    assert.deepEqual(outputFiles, ["models.json", "pr-files.json"]);
+  } finally {
+    await rm(workspace.root, { recursive: true, force: true });
+  }
+});
+
+test("collect keeps good data on failure, saves reasons, and never re-reads merged or closed PRs", async () => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  try {
+    const urls = {
+      first: "https://github.com/example-org/alpha/pull/21",
+      closed: "https://github.com/example-org/alpha/pull/22",
+      later: "https://github.com/example-org/beta/pull/23",
+    };
+    await put(home, "state/task.meta", `harness=pi\nmodel=atlas\npr=${urls.first}\n`);
+    await put(home, "state/closed.status", `done [at=100]: merged ${urls.closed}\n`);
+    await put(home, "data/later/status.log", `done [at=100]: PR ${urls.later}\n`);
+
+    const run1 = await runCollect(workspace, 1000, {
+      "example-org/alpha/21": { state: "open", head: "head-21", files: ["old.js"] },
+      "example-org/alpha/22": { state: "merged", head: "head-22", files: ["merged.js"] },
+      "example-org/beta/23": { fail: "network down" },
+    });
+    assert.equal(run1.status, 0, run1.stderr);
+    let saved = await readSaved(home, "pr-files.json");
+    let byUrl = new Map(saved.prs.map((record) => [record.url, record]));
+    assert.equal(byUrl.get(urls.first).measured, true);
+    assert.deepEqual(byUrl.get(urls.first).files, ["old.js"]);
+    assert.equal(byUrl.get(urls.closed).state, "merged");
+    assert.equal(byUrl.get(urls.later).measured, false);
+    assert.match(byUrl.get(urls.later).reason, /network down/);
+    assert.equal(byUrl.get(urls.later).read_at, 1000);
+
+    const run2 = await runCollect(workspace, 2000, {
+      "example-org/alpha/21": { fail: "temporary failure" },
+      "example-org/alpha/22": { state: "open", head: "head-22b", files: ["changed.js"] },
+      "example-org/beta/23": { state: "open", head: "head-23", files: ["new.js"] },
+    });
+    assert.equal(run2.status, 0, run2.stderr);
+    saved = await readSaved(home, "pr-files.json");
+    byUrl = new Map(saved.prs.map((record) => [record.url, record]));
+    assert.equal(byUrl.get(urls.first).measured, true, "earlier good data survives a later read failure");
+    assert.deepEqual(byUrl.get(urls.first).files, ["old.js"]);
+    assert.equal(byUrl.get(urls.first).read_at, 1000);
+    assert.equal(byUrl.get(urls.closed).state, "merged", "merged PR is not read again");
+    assert.deepEqual(byUrl.get(urls.closed).files, ["merged.js"]);
+    assert.equal(byUrl.get(urls.closed).read_at, 1000);
+    assert.equal(byUrl.get(urls.later).measured, true);
+    assert.deepEqual(byUrl.get(urls.later).files, ["new.js"]);
+    assert.equal(byUrl.get(urls.later).read_at, 2000);
+    const run2Calls = metadataCalls(run2.log);
+    assert.ok(run2Calls.some((call) => call.endsWith("/pulls/21")));
+    assert.ok(run2Calls.some((call) => call.endsWith("/pulls/23")));
+    assert.ok(!run2Calls.some((call) => call.endsWith("/pulls/22")), "closed/merged PR causes no gh call");
+
+    const run3 = await runCollect(workspace, 3000, {
+      "example-org/alpha/21": { state: "open", head: "head-21b", files: ["updated.js"] },
+      "example-org/alpha/22": { state: "open", head: "head-22c", files: ["ignored.js"] },
+      "example-org/beta/23": { state: "open", head: "head-23", files: ["new.js"] },
+    });
+    assert.equal(run3.status, 0, run3.stderr);
+    saved = await readSaved(home, "pr-files.json");
+    byUrl = new Map(saved.prs.map((record) => [record.url, record]));
+    assert.deepEqual(byUrl.get(urls.first).files, ["updated.js"]);
+    assert.equal(byUrl.get(urls.first).read_at, 3000);
+    assert.equal(byUrl.get(urls.closed).read_at, 1000);
+    assert.ok(!metadataCalls(run3.log).some((call) => call.endsWith("/pulls/22")));
+    const outputFiles = await readdir(join(home, "data", "flight-recorder"));
+    assert.ok(outputFiles.every((name) => !name.endsWith(".tmp")));
+  } finally {
+    await rm(workspace.root, { recursive: true, force: true });
+  }
+});
+
+test("collect saves models from meta and dispatch-resolution, keeps history, and preserves gone entries", async () => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  try {
+    await put(home, "state/live.meta", "harness=pi\nmodel=atlas\neffort=max\nspawn_gen=s1000.1.2\n");
+    await put(home, "state/dual.meta", "harness=pi\nmodel=new-model\neffort=max\nspawn_gen=s1300.1.2\n");
+    await put(home, "state/relaunch.meta", "harness=codex\nmodel=cirrus-pro\neffort=high\nspawn_gen=s1500.3.4\n");
+    await put(home, "data/clean/dispatch-resolution.json", JSON.stringify({ task: "clean", status: "clear", profile: { harness: "claude", model: "nimbus", effort: "medium" } }));
+    await put(home, "data/dual/dispatch-resolution.json", JSON.stringify({ task: "dual", status: "clear", profile: { harness: "pi", model: "old-model", effort: "max" } }));
+    await put(home, "data/ambig/dispatch-resolution.json", JSON.stringify({ task: "ambig", status: "ambiguous", profile: null }));
+    await put(home, "data/bad/dispatch-resolution.json", "{broken");
+    const seed = {
+      version: 1,
+      updated_at: 50,
+      tasks: {
+        gone: {
+          harness: "claude",
+          model: "gone-model",
+          effort: "low",
+          source: "state/gone.meta",
+          observed_at: 50,
+          segments: [{ harness: "claude", model: "gone-model", effort: "low", source: "state/gone.meta", since: null, observed_at: 50 }],
+        },
+        relaunch: {
+          harness: "pi",
+          model: "ember-mini",
+          effort: "low",
+          source: "state/relaunch.meta",
+          observed_at: 950,
+          segments: [{ harness: "pi", model: "ember-mini", effort: "low", source: "state/relaunch.meta", since: 900, observed_at: 950 }],
+        },
+      },
+    };
+    await put(home, "data/flight-recorder/models.json", JSON.stringify(seed));
+
+    const run1 = await runCollect(workspace, 2000, {});
+    assert.equal(run1.status, 0, run1.stderr);
+    let models = await readSaved(home, "models.json");
+    assert.equal(models.version, 1);
+    assert.equal(models.updated_at, 2000);
+    assert.equal(models.tasks.live.model, "atlas");
+    assert.equal(models.tasks.live.source, "state/live.meta");
+    assert.equal(models.tasks.live.observed_at, 2000);
+    assert.equal(models.tasks.live.segments.length, 1);
+    assert.equal(models.tasks.live.segments[0].since, 1000);
+    assert.equal(models.tasks.clean.harness, "claude");
+    assert.equal(models.tasks.clean.model, "nimbus");
+    assert.equal(models.tasks.clean.effort, "medium");
+    assert.equal(models.tasks.clean.source, "data/clean/dispatch-resolution.json");
+    assert.equal(models.tasks.clean.observed_at, 2000);
+    assert.equal(models.tasks.clean.segments[0].since, null);
+    assert.equal(models.tasks.gone.model, "gone-model", "entry remains after its source is gone");
+    assert.equal(models.tasks.gone.observed_at, 50);
+    assert.equal(models.tasks.ambig, undefined);
+    assert.equal(models.tasks.bad, undefined);
+
+    assert.equal(models.tasks.dual.model, "new-model");
+    assert.equal(models.tasks.dual.source, "state/dual.meta");
+    assert.equal(models.tasks.dual.segments.length, 2);
+    assert.ok(models.tasks.dual.segments.some((segment) => segment.model === "old-model" && segment.source === "data/dual/dispatch-resolution.json" && segment.since === null));
+    assert.ok(models.tasks.dual.segments.some((segment) => segment.model === "new-model" && segment.source === "state/dual.meta" && segment.since === 1300));
+
+    assert.equal(models.tasks.relaunch.model, "cirrus-pro");
+    assert.equal(models.tasks.relaunch.source, "state/relaunch.meta");
+    assert.equal(models.tasks.relaunch.segments.length, 2);
+    assert.ok(models.tasks.relaunch.segments.some((segment) => segment.model === "ember-mini" && segment.since === 900 && segment.observed_at === 950));
+    assert.ok(models.tasks.relaunch.segments.some((segment) => segment.model === "cirrus-pro" && segment.since === 1500 && segment.observed_at === 2000));
+
+    const run2 = await runCollect(workspace, 2100, {});
+    assert.equal(run2.status, 0, run2.stderr);
+    models = await readSaved(home, "models.json");
+    assert.equal(models.updated_at, 2100);
+    assert.equal(models.tasks.live.observed_at, 2100);
+    assert.equal(models.tasks.live.segments.length, 1);
+    assert.equal(models.tasks.relaunch.segments.length, 2, "a repeated run does not duplicate history");
+    assert.ok(models.tasks.relaunch.segments.some((segment) => segment.model === "ember-mini" && segment.observed_at === 950));
+    assert.ok(models.tasks.relaunch.segments.some((segment) => segment.model === "cirrus-pro" && segment.observed_at === 2100));
+    assert.equal(models.tasks.gone.observed_at, 50);
+  } finally {
+    await rm(workspace.root, { recursive: true, force: true });
+  }
+});
+
+test("collect saves an unreadable PR as not measured when gh is absent", async () => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  try {
+    const url = "https://github.com/example-org/alpha/pull/31";
+    await put(home, "state/task.status", `done [at=100]: ${url}\n`);
+    const emptyBin = join(workspace.root, "empty-bin");
+    await mkdir(emptyBin, { recursive: true });
+    const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", home, "--now", "1000"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: emptyBin },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const saved = await readSaved(home, "pr-files.json");
+    assert.equal(saved.prs.length, 1);
+    assert.equal(saved.prs[0].measured, false);
+    assert.equal(saved.prs[0].read_at, 1000);
+    assert.ok(saved.prs[0].reason.length > 0);
+  } finally {
+    await rm(workspace.root, { recursive: true, force: true });
+  }
+});

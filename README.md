@@ -16,9 +16,12 @@ Then open http://127.0.0.1:4317. The default bind address is `127.0.0.1`, and th
 `--port 0` picks a free port. `--now <epoch>` overrides the current time for deterministic runs.
 
 ```sh
+node scripts/collect.mjs --home "/path/to/firstmate-home"
 npm test    # unit and E2E tests against a synthetic fixture home
 npm run lint
 ```
+
+The collector is separate from the dashboard. It updates `data/flight-recorder/` in the given home and reads PR changed files with the installed `gh` command. It is not scheduled and does not run in the background. See [Collected data](#collected-data).
 
 The browser suite uses `chrome-devtools-axi` from PATH.
 
@@ -56,17 +59,15 @@ networks:
 ## Views
 
 - **Inbox** — open needs-decision and blocked items with age, plus open secondmate decisions.
-- **Board / List** — tickets by stage or in a table. When a URL has no fragment, the app opens the last view selected with the Board/List toggle, or Inbox if no choice is saved. Filters live in the URL. Board counts and hides Done tickets with a recorded completion time more than 7 days old. It also counts tickets with no known stage and directs users to List to see them.
-- **Task drawer and full page** — stage timeline, cycle split, status log, meta, attempts, spend records, tokens, cache hit percent.
-- **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix.
+- **Board / List** — tickets by stage or in a table. When a URL has no fragment, the app opens the last view selected with the Board/List toggle, or Inbox if no choice is saved. Filters live in the URL. Board counts and hides Done tickets with a recorded completion time more than 7 days old. It also counts tickets with no known stage and directs users to List to see them. Board cards and the List table show compact PR file marks for tests, baselines, and CI workflows.
+- **Task drawer and full page** — stage timeline, cycle split, status log, meta, attempts, spend records, tokens, cache hit percent. PR files shows the changed-file count, tests, baselines, and CI workflow marks, the read time, and an expandable file list. Spend records show the saved model for each record and run.
+- **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix. Saved model data supplies the model breakdown and the matrix; runs without a recorded model stay not recorded.
 - **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. See [Ticket model](#ticket-model) for summary freshness and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
 - **Activity** — newest-first outcome log.
-- **Health** — parse errors, warnings, and data freshness.
+- **Health** — parse errors, warnings, and data freshness, including parse errors in the collected files.
 - **Cmd+K** — jump palette.
 
 The layout has no horizontal overflow at 375px width.
-
-PR changed files are not measured. The home has no changed-file source.
 
 ## Ticket model
 
@@ -94,10 +95,59 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `data/secondmates.md` | secondmate registry: host, scope |
 | `data/backlog.md` | backlog tickets: Queued, In flight, Done, with holds |
 | `state/secondmate-summary-cache/` | remote summaries, holds, and decisions. See [Ticket model](#ticket-model). |
+| `data/flight-recorder/pr-files.json` | collected PR changed-file lists written by `scripts/collect.mjs` |
+| `data/flight-recorder/models.json` | collected task model history written by `scripts/collect.mjs` |
 
 Health lists parse errors with the file and line. It includes a snippet when the parser captures one.
 
-### Capacity and quota files
+## Collected data
+
+`scripts/collect.mjs` is the only writer of `data/flight-recorder/`. Run it as a person or from Firstmate:
+
+```sh
+node scripts/collect.mjs --home <path> [--now <epoch>]
+```
+
+It writes atomically only `data/flight-recorder/pr-files.json` and `data/flight-recorder/models.json` under the given home. It never changes another file in the home. `--now` overrides the current time in epoch seconds, for deterministic runs.
+
+### PR files
+
+The collector finds GitHub pull request URLs already recorded in the home:
+
+- `pr=` values in `state/*.meta`
+- PR URLs in `state/*.status`
+- PR URLs in `data/*/status.log`
+- PR URLs in `data/backlog.md`
+- PR URLs in `state/secondmate-summary-cache/*.json`
+
+For each PR, it reads PR metadata and every page of changed files through the installed `gh` command, read-only. It saves the URL, head commit, state (`open`, `merged`, or `closed`), read time, and file paths. A merged or closed PR is not read again on later runs. A PR that cannot be read is saved as `measured: false` with the reason and read time. One failed read does not stop the other PRs, and a failed read never replaces an earlier measured record. Existing records for URLs no longer found in the home stay in the file.
+
+`pr-files.json` has `version: 1`, `updated_at`, and `prs`. A measured record has `url`, `measured: true`, `state`, `head`, `read_at`, and `files`. An unmeasured record has `url`, `measured: false`, `read_at`, and `reason`.
+
+The `lib/pr-files.mjs` module owns the path rules for the three marks. Path segment and file name matching is case-insensitive, except the trailing `Test`/`Tests` form requires a capital `T`:
+
+- **Tests:** a directory segment named `test`, `tests`, `__tests__`, `spec`, or `specs`; or a file name matching `*.test.*`, `*.spec.*`, `test_*.*`, `*_test.*`, `*Test.*`, or `*Tests.*`.
+- **Baselines:** a directory segment named `baseline`, `baselines`, `__snapshots__`, or `snapshots`; or an image file (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.avif`, `.heic`) whose name contains `baseline`, `snapshot`, or `reference`.
+- **CI workflows:** a file under `.github/workflows/`; or `.gitlab-ci.yml`, `.circleci/config.yml`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, or `Jenkinsfile`.
+
+A file can match more than one mark. The app counts matching files per mark and keeps the full file list available.
+
+### Task models
+
+For each task, the collector saves harness, model, effort, source, observed time, and history segments from the sources that exist:
+
+- `state/*.meta` while the task lives; its `spawn_gen=s<epoch>...` value records the launch time
+- `data/<id>/dispatch-resolution.json` after cleanup, when its status is `clear` and its profile carries a value
+
+The collector keeps entries already saved when their source files are gone. A relaunch that changes the profile adds a history segment instead of overwriting the old one. `models.json` has `version: 1`, `updated_at`, and `tasks`, keyed by task id. Each task has `harness`, `model`, `effort`, `source`, `observed_at`, and `segments[]`, where each segment has the same profile fields, `source`, `since` (recorded launch time or `null`), and `observed_at`.
+
+When a task has one saved profile, that profile supplies the model for the task and its spend records, including cleaned-up tasks whose dispatch resolution remains. When saved history holds more than one profile, a spend run gets a profile only when a recorded launch time covers its recorded run time; other runs stay `model not recorded`. A row that spans several models shows all of them instead of one model for every run. The app never guesses a model from a repository, branch, or current task record.
+
+### Collector guarantees
+
+The collector opens home files for reading only. It writes `pr-files.json` and `models.json` through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its only network or external call is the read-only `gh` command for PR metadata and changed files. It changes no other file in the home.
+
+## Capacity and quota files
 
 Fleet matches these JSON file names in `data/` without regard to case.
 
@@ -115,6 +165,7 @@ Quota runway estimates the time until a provider reaches its limit at the observ
 The app never writes, locks, moves, or deletes anything under the home directory. It opens files for reading only.
 The server runs no Firstmate scripts, spawns no agents, and makes no outbound network calls. See the [font notice](THIRD-PARTY-NOTICES.md#fonts) for browser font requests.
 The HTTP server answers GET and HEAD only; every other method gets 405.
+`scripts/collect.mjs` is separate: the server and app never run it and never call `gh`. The collector writes only its own files in `data/flight-recorder/` as described in [Collected data](#collected-data).
 
 ## Design
 

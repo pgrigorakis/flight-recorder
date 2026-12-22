@@ -209,7 +209,7 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   const orphan = taskBy(body, "orphan-survey");
   assert.equal(orphan.stage, null);
   assert.equal(orphan.stageLabel, "Unknown");
-  assert.equal(orphan.counts.rounds, 0);
+  assert.equal(orphan.counts.rounds, 2);
   assert.equal(orphan.counts.unmeasuredRows, 1);
   assert.equal(orphan.split.measured, false);
 
@@ -312,7 +312,7 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["claude", "pi", "unknown"]);
 
   const w90 = body.insights.windows[90];
-  assert.equal(w90.totals.runs, 4);
+  assert.equal(w90.totals.runs, 6);
   assert.equal(w90.totals.tokensIn, 2_181_000);
   assert.deepEqual(w90.matrix.filter((m) => m.purpose === "review").map((m) => [m.model, m.tokensIn, m.cacheHitPct]), [
     ["atlas-7b", 600_000, 80],
@@ -325,8 +325,8 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   assert.equal(w90.cycle.p90.total, 1_728_000);
   assert.equal(w90.cycle.perTask.length, 6);
   assert.deepEqual(w90.loops, {
-    roundsTotal: 4,
-    tasksWithRepeatRounds: 1,
+    roundsTotal: 6,
+    tasksWithRepeatRounds: 2,
     blocks: 1,
     cancels: 1,
     failedRuns: 1,
@@ -862,5 +862,136 @@ test("resolving a hold starts a stage only when the stage changes", async () => 
     assert.deepEqual([continuous.stage, continuous.stageSince, continuous.holds[0].at], ["needs_you", NOW - 90, NOW - 80]);
   } finally {
     await Promise.all([unlink(mixed), unlink(same)]);
+  }
+});
+
+test("saved PR files and models drive tasks, spend records, and insights", async () => {
+  const { body } = await getJson("/api/snapshot");
+  const alpha = taskBy(body, "kite-alpha");
+  assert.deepEqual(alpha.prFiles, {
+    urls: 1,
+    measured: 1,
+    notMeasured: 0,
+    missing: 0,
+    files: 4,
+    tests: 1,
+    baselines: 1,
+    ci: 1,
+    readAt: 1797889000,
+  });
+  assert.equal(alpha.savedModel.model, "atlas-7b");
+  assert.equal(alpha.savedModel.observedAt, 1797889400);
+  assert.equal(alpha.savedModel.source, "state/kite-alpha.meta");
+
+  const glider = taskBy(body, "glider-fix");
+  assert.deepEqual([glider.prFiles.files, glider.prFiles.tests, glider.prFiles.baselines, glider.prFiles.ci], [2, 0, 0, 0]);
+
+  const windsock = taskBy(body, "windsock-main");
+  assert.deepEqual([windsock.prFiles.measured, windsock.prFiles.notMeasured, windsock.prFiles.missing, windsock.prFiles.readAt], [0, 1, 0, 1797889200]);
+
+  const beta = taskBy(body, "kite-beta");
+  assert.ok(beta.prUrls.includes("https://github.com/example-org/paper-kites/pull/40"), "meta pr= is part of the task PR list");
+  assert.deepEqual([beta.prFiles.measured, beta.prFiles.notMeasured, beta.prFiles.missing, beta.prFiles.readAt], [0, 1, 1, null]);
+
+  const oldTask = taskBy(body, "old-task");
+  assert.equal(oldTask.model, "nimbus-x1");
+  assert.equal(oldTask.harness, "claude");
+  assert.equal(oldTask.savedModel.model, "nimbus-x1");
+  assert.equal(oldTask.savedModel.source, "data/old-task/dispatch-resolution.json");
+  assert.equal(oldTask.savedModel.observedAt, 1797889300);
+
+  const alphaDetail = (await getJson("/api/task/kite-alpha")).body;
+  assert.equal(alphaDetail.prFiles.length, 1);
+  assert.equal(alphaDetail.prFiles[0].measured, true);
+  assert.equal(alphaDetail.prFiles[0].total, 4);
+  assert.equal(alphaDetail.prFiles[0].state, "merged");
+  assert.equal(alphaDetail.prFiles[0].head, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
+  assert.equal(alphaDetail.prFiles[0].readAt, 1797889000);
+  assert.deepEqual(alphaDetail.prFiles[0].counts, { tests: 1, baselines: 1, ci: 1 });
+  assert.deepEqual(
+    alphaDetail.prFiles[0].files.map((file) => [file.path, file.marks]),
+    [
+      [".github/workflows/ci.yml", { tests: false, baselines: false, ci: true }],
+      ["assets/baselines/frame-in-flight.png", { tests: false, baselines: true, ci: false }],
+      ["src/stitch.js", { tests: false, baselines: false, ci: false }],
+      ["test/kite.test.js", { tests: true, baselines: false, ci: false }],
+    ],
+  );
+  const windsockDetail = (await getJson("/api/task/windsock-main")).body;
+  assert.equal(windsockDetail.prFiles[0].measured, false);
+  assert.match(windsockDetail.prFiles[0].reason, /fixture read failure/);
+  assert.equal(windsockDetail.prFiles[0].readAt, 1797889200);
+  const betaDetail = (await getJson("/api/task/kite-beta")).body;
+  assert.equal(betaDetail.prFiles[0].missing, true);
+  assert.equal(betaDetail.prFiles[0].measured, false);
+
+  const oldDetail = (await getJson("/api/task/old-task")).body;
+  assert.deepEqual(oldDetail.meta, {});
+  assert.equal(oldDetail.task.model, "nimbus-x1");
+  assert.equal(oldDetail.spendRows.length, 1);
+  assert.equal(oldDetail.spendRows[0].modelResolved, true);
+  assert.equal(oldDetail.spendRows[0].model, "nimbus-x1");
+  assert.deepEqual(oldDetail.spendRows[0].models, ["nimbus-x1"]);
+
+  const w90 = body.insights.windows[90];
+  const oldGroup = w90.byModel.find((row) => row.key === "nimbus-x1");
+  assert.ok(oldGroup, "saved model appears in the Insights model breakdown");
+  assert.equal(oldGroup.tokensIn, 81_000);
+  const lintRow = w90.matrix.find((row) => row.model === "nimbus-x1" && row.purpose === "lint");
+  assert.equal(lintRow.tokensIn, 80_000);
+  assert.equal(body.saved.prFilesUpdatedAt, 1797889300);
+  assert.equal(body.saved.modelsUpdatedAt, 1797889500);
+  const sources = body.health.sources;
+  assert.equal(sources.find((source) => source.name === "PR files").rows, 4);
+  assert.equal(sources.find((source) => source.name === "task models").rows, 3);
+});
+
+test("saved model history assigns each run by recorded time instead of one model for all runs", async () => {
+  const { body } = await getJson("/api/snapshot");
+  const orphan = taskBy(body, "orphan-survey");
+  assert.equal(orphan.model, "cirrus-pro");
+  assert.equal(orphan.savedModel.observedAt, 1794481300);
+  const detail = (await getJson("/api/task/orphan-survey")).body;
+  const measured = detail.spendRows.find((row) => row.runs.length > 0);
+  assert.equal(measured.modelResolved, true);
+  assert.equal(measured.model, null, "a row spanning models is not given one model");
+  assert.deepEqual(measured.models, ["ember-mini", "cirrus-pro"]);
+  assert.equal(measured.modelUnrecorded, false);
+  assert.deepEqual(measured.runs.map((run) => [run.id, run.model]), [
+    ["FIXTURE-ORPHAN-1", "ember-mini"],
+    ["FIXTURE-ORPHAN-2", "cirrus-pro"],
+  ]);
+});
+
+test("saved data parse errors appear in Health and saved file writes trigger live SSE", async () => {
+  const prPath = join(tmpHome, "data", "flight-recorder", "pr-files.json");
+  const modelsPath = join(tmpHome, "data", "flight-recorder", "models.json");
+  const prOriginal = await readFile(prPath, "utf8");
+  const modelsOriginal = await readFile(modelsPath, "utf8");
+  try {
+    let event = await waitForChangeEvent();
+    await writeFile(prPath, "{truncated");
+    assert.equal(await event.changed(), true);
+    let health = (await getJson("/api/health")).body;
+    const prError = health.errors.find((error) => error.file === "data/flight-recorder/pr-files.json");
+    assert.ok(prError, "corrupt PR files data is a Health parse error");
+    assert.match(prError.message, /not valid JSON/);
+    assert.equal(prError.severity, "error");
+
+    event = await waitForChangeEvent();
+    await writeFile(prPath, prOriginal);
+    assert.equal(await event.changed(), true);
+    event = await waitForChangeEvent();
+    await writeFile(modelsPath, JSON.stringify({ version: 1, updated_at: "bad", tasks: [] }));
+    assert.equal(await event.changed(), true);
+    health = (await getJson("/api/health")).body;
+    const modelsErrors = health.errors.filter((error) => error.file === "data/flight-recorder/models.json");
+    assert.ok(modelsErrors.length >= 1, "invalid models data is a Health parse error");
+    const snapshot = (await getJson("/api/snapshot")).body;
+    assert.equal(snapshot.saved.modelsUpdatedAt, null);
+    assert.equal(snapshot.health.sources.find((source) => source.name === "task models").rows, 0);
+  } finally {
+    await writeFile(prPath, prOriginal);
+    await writeFile(modelsPath, modelsOriginal);
   }
 });

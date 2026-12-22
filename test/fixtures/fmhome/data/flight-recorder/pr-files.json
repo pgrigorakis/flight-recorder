@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "updated_at": 1797889300,
+  "prs": [
+    {
+      "url": "https://github.com/example-org/paper-kites/pull/12",
+      "measured": true,
+      "state": "merged",
+      "head": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      "read_at": 1797889000,
+      "files": [
+        ".github/workflows/ci.yml",
+        "assets/baselines/frame-in-flight.png",
+        "src/stitch.js",
+        "test/kite.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/glider/pull/7",
+      "measured": true,
+      "state": "open",
+      "head": "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3",
+      "read_at": 1797889100,
+      "files": [
+        "README.md",
+        "src/trim.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/windsock/pull/3",
+      "measured": false,
+      "read_at": 1797889200,
+      "reason": "gh api failed: fixture read failure"
+    },
+    {
+      "url": "https://github.com/example-org/paper-kites/pull/31",
+      "measured": true,
+      "state": "merged",
+      "head": "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+      "read_at": 1797889150,
+      "files": [
+        "docs/study.md"
+      ]
+    }
+  ]
+}
