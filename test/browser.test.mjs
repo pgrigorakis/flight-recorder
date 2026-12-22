@@ -375,7 +375,7 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
   assert.ok(result.robinBadges.some((b) => b === "no cached summary"), "a registry-only secondmate says so");
   assert.match(result.slotText, /Qwen/, "slot capacity names the Qwen cap");
   assert.match(result.slotText, /2 slots/, "slot capacity shows the 2-slot Qwen cap");
-  assert.match(result.slotText, /arcana/, "slot topology lists the secondmate hosts");
+  assert.match(result.slotText, /harrier/, "slot topology lists the secondmate hosts");
   assert.match(result.quotaText, /runway [0-9]/, "quota runway shows a computed runway");
   assert.match(result.quotaText, /reset clock/, "quota runway shows reset clocks");
   assert.match(result.quotaText, /kite-alpha moved Claude → Qwen/, "quota runway shows provider-switch markers");

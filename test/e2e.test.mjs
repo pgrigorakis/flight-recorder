@@ -369,7 +369,7 @@ test("fleet and registries come from home data only", async () => {
   );
   assert.deepEqual(
     body.fleet.slots.hosts.map((host) => host.name),
-    ["this Mac", "tm", "msb", "arcana", "pippost", "sorsino"],
+    ["this Mac", "heron", "otter", "harrier", "kestrel", "robin"],
   );
   const harrier = body.fleet.secondmates.find((m) => m.name === "harrier");
   assert.equal(harrier.host, "heron");
