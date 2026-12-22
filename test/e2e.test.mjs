@@ -116,6 +116,18 @@ test("serves the app shell and static assets", async () => {
   assert.match(css.headers.get("content-type"), /text\/css/);
 });
 
+test("the served page names an icon that decodes to an SVG document", async () => {
+  const res = await fetch(`${baseUrl}/`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const link = /<link\b[^>]*\brel=["']icon["'][^>]*>/i.exec(html);
+  assert.ok(link, "the page has a rel=icon link");
+  const href = /\bhref=(["'])([\s\S]*?)\1/i.exec(link[0]);
+  assert.ok(href?.[2].startsWith("data:image/svg+xml,"), "the icon link is an SVG data URI");
+  const svg = decodeURIComponent(href[2].slice("data:image/svg+xml,".length));
+  assert.ok(svg.startsWith("<svg") && svg.endsWith("</svg>"), "the icon decodes to an SVG document");
+});
+
 test("snapshot folds fixture tasks into stages with holds and counts", async () => {
   const { status, body } = await getJson("/api/snapshot");
   assert.equal(status, 200);
