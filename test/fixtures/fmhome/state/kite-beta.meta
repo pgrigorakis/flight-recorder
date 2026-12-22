@@ -5,3 +5,4 @@ kind=ship
 mode=no-mistakes
 branch=fm/kite-beta
 project=proj/paper-kites
+pr=https://github.com/example-org/paper-kites/pull/40

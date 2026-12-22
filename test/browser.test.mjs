@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cp, mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { chmod, cp, mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -606,17 +606,25 @@ test("a failed drawer request keeps the error message and Close button", async (
   axi("open", `${baseUrl}/#/board`);
   await waitFor(() => axiEval(`() => {
     if (!document.querySelector(".fr-ticket")) return false;
-    const fetch = window.fetch;
+    window.__frFetch = window.fetch;
     window.fetch = (url, options) => url === "/api/task/kite-alpha"
       ? Promise.resolve(new Response(null, { status: 503 }))
-      : fetch(url, options);
+      : window.__frFetch(url, options);
     location.hash = "#/board?task=kite-alpha";
     return true;
   }`), 10_000, "the Board");
-  await waitFor(() => axiEval(`() => {
-    const drawer = document.querySelector(".fr-drawer");
-    return drawer?.textContent.includes("Detail unavailable") && Boolean(drawer.querySelector("button.fr-drawer__close"));
-  }`), 10_000, "the failed drawer request");
+  try {
+    await waitFor(() => axiEval(`() => {
+      const drawer = document.querySelector(".fr-drawer");
+      return drawer?.textContent.includes("Detail unavailable") && Boolean(drawer.querySelector("button.fr-drawer__close"));
+    }`), 10_000, "the failed drawer request");
+  } finally {
+    axiEval(`() => {
+      if (window.__frFetch) window.fetch = window.__frFetch;
+      delete window.__frFetch;
+      return true;
+    }`);
+  }
 });
 
 test("Fleet refreshes the displayed runway without rebuilding its controls", async (t) => {
@@ -675,6 +683,285 @@ test("Fleet refreshes the displayed runway without rebuilding its controls", asy
     const doc = document.querySelector("#clock-fixture").contentDocument;
     return doc.activeElement === doc.getElementById("palette-btn");
   }`), true);
+});
+
+test("the task drawer and full page show PR file marks, file lists, and saved model times", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board?task=kite-alpha`);
+  const drawer = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const drawer = document.querySelector(".fr-drawer");
+        const file = drawer?.querySelector(".fr-prfile");
+        if (!file) return null;
+        const marks = [...file.querySelectorAll(".fr-prmark")].map((m) => [m.dataset.prMark, m.dataset.prState, m.dataset.prCount]);
+        const spendText = [...drawer.querySelectorAll(".fr-log__text")].map((n) => n.textContent).join(" | ");
+        return {
+          headline: file.querySelector(".fr-prfile__headline")?.textContent ?? "",
+          marks,
+          summary: file.querySelector(".fr-prfile__files summary")?.textContent ?? "",
+          paths: [...file.querySelectorAll(".fr-prfile__path")].map((n) => n.textContent),
+          readAt: file.querySelector("[data-pr-read-at]")?.textContent ?? "",
+          state: [...file.querySelectorAll(".fm-badge")].map((b) => b.textContent).includes("merged"),
+          spendText,
+          modelTime: drawer.querySelector("[data-model-time]")?.textContent ?? "",
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the kite-alpha PR files block in the drawer",
+  );
+  assert.equal(drawer.headline, "PR files: 4 changed files");
+  assert.deepEqual(drawer.marks, [
+    ["tests", "on", "1"],
+    ["baselines", "on", "1"],
+    ["ci", "on", "1"],
+  ]);
+  assert.equal(drawer.summary, "File list (4)");
+  assert.ok(drawer.paths.includes("test/kite.test.js"));
+  assert.ok(drawer.paths.includes("assets/baselines/frame-in-flight.png"));
+  assert.ok(drawer.paths.includes(".github/workflows/ci.yml"));
+  assert.match(drawer.readAt, /read /);
+  assert.equal(drawer.state, true);
+  assert.match(drawer.spendText, /atlas-7b/);
+  assert.match(drawer.modelTime, /observed /);
+
+  axi("open", `${baseUrl}/#/task/old-task`);
+  const oldTask = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        if (document.querySelector("#view h1")?.textContent !== "old-task") return null;
+        const modelCells = [...document.querySelectorAll("#view td[data-label='Model']")].map((n) => n.textContent);
+        return {
+          headings: [...document.querySelectorAll("#view h2")].map((h) => h.textContent),
+          modelCells,
+          modelTime: document.querySelector("#view [data-model-time]")?.textContent ?? "",
+          badges: [...document.querySelectorAll("#view .fr-ticket__badges .fm-badge")].map((b) => b.textContent),
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the old-task page",
+  );
+  assert.ok(oldTask.headings.includes("Spend records"));
+  assert.equal(oldTask.modelCells.length, 1);
+  assert.match(oldTask.modelCells[0], /^nimbus-x1/);
+  assert.match(oldTask.modelTime, /dispatch-resolution\.json/);
+  assert.match(oldTask.modelTime, /observed /);
+  assert.ok(oldTask.badges.includes("nimbus-x1"));
+
+  axi("open", `${baseUrl}/#/task/windsock-main`);
+  const windsock = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        if (document.querySelector("#view h1")?.textContent !== "windsock-main") return null;
+        const block = document.querySelector("#view .fr-prfiles [data-pr-url]");
+        if (!block) return null;
+        return {
+          text: block.textContent,
+          readAt: block.querySelector("[data-pr-read-at]")?.textContent ?? "",
+          marks: block.querySelectorAll(".fr-prmark").length,
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the windsock-main not-measured PR block",
+  );
+  assert.match(windsock.text, /PR files: not measured/);
+  assert.match(windsock.text, /GitHub read failed/);
+  assert.match(windsock.readAt, /read /);
+  assert.equal(windsock.marks, 0);
+
+  axi("open", `${baseUrl}/#/task/orphan-survey`);
+  const orphan = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        if (document.querySelector("#view h1")?.textContent !== "orphan-survey") return null;
+        const modelCells = [...document.querySelectorAll("#view td[data-label='Model']")].map((n) => n.textContent);
+        if (modelCells.length === 0) return null;
+        return {
+          modelCells,
+          modelTime: document.querySelector("#view [data-model-time]")?.textContent ?? "",
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the orphan-survey spend records",
+  );
+  assert.ok(orphan.modelCells.some((cell) => cell.includes("mixed models") && cell.includes("FIXTURE-ORPHAN-1: ember-mini") && cell.includes("FIXTURE-ORPHAN-2: cirrus-pro")));
+  assert.ok(orphan.modelCells.includes("model not recorded"));
+  assert.match(orphan.modelTime, /observed /);
+
+  axi("open", `${baseUrl}/#/board?task=orphan-survey`);
+  const drawerSpend = await waitFor(
+    () => axiEval(`() => {
+      const row = [...document.querySelectorAll(".fr-drawer .fr-log__text")]
+        .find((node) => node.textContent.includes("FIXTURE-ORPHAN-1"));
+      return row?.textContent ?? null;
+    }`),
+    10_000,
+    "the orphan-survey drawer spend records",
+  );
+  assert.match(drawerSpend, /mixed models.*FIXTURE-ORPHAN-1: ember-mini.*FIXTURE-ORPHAN-2: cirrus-pro/);
+});
+
+test("the board and list show compact PR file marks and the insights table uses saved models", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board`);
+  const board = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const readCard = (name) => {
+          const card = document.querySelector('[data-ticket-card="' + name + '"]');
+          if (!card) return null;
+          const pr = card.querySelector(".fr-prcompact");
+          if (!pr) return { hasPr: false };
+          return {
+            hasPr: true,
+            text: pr.textContent,
+            marks: [...pr.querySelectorAll(".fr-prmark")].map((m) => [m.dataset.prMark, m.dataset.prState, m.dataset.prCount]),
+          };
+        };
+        if (!readCard("kite-alpha")) return null;
+        return {
+          alpha: readCard("kite-alpha"),
+          glider: readCard("glider-fix"),
+          windsock: readCard("windsock-main"),
+          noPr: readCard("driftwood-scan"),
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the board cards",
+  );
+  assert.equal(board.alpha.hasPr, true);
+  assert.match(board.alpha.text, /4 files/);
+  assert.deepEqual(board.alpha.marks, [
+    ["tests", "on", "1"],
+    ["baselines", "on", "1"],
+    ["ci", "on", "1"],
+  ]);
+  assert.deepEqual(board.glider.marks, [
+    ["tests", "off", "0"],
+    ["baselines", "off", "0"],
+    ["ci", "off", "0"],
+  ]);
+  assert.match(board.windsock.text, /PR files: not measured/);
+  assert.equal(board.noPr.hasPr, false);
+
+  axi("open", `${baseUrl}/#/list`);
+  const list = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const headers = [...document.querySelectorAll(".fr-table th")].map((th) => th.textContent);
+        const rows = [...document.querySelectorAll(".fr-table tbody tr")];
+        const find = (name) => rows.find((row) => row.querySelector("td strong")?.textContent === name);
+        const alpha = find("kite-alpha");
+        const glider = find("glider-fix");
+        if (!alpha || !glider) return null;
+        const cell = (row) => row.querySelector("td[data-label='PR files']");
+        return {
+          headers,
+          alphaText: cell(alpha)?.textContent ?? "",
+          alphaMarks: [...(cell(alpha)?.querySelectorAll(".fr-prmark") ?? [])].map((m) => [m.dataset.prMark, m.dataset.prState, m.dataset.prCount]),
+          gliderText: cell(glider)?.textContent ?? "",
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the list PR files column",
+  );
+  assert.ok(list.headers.includes("PR files"));
+  assert.match(list.alphaText, /4 files/);
+  assert.deepEqual(list.alphaMarks, [
+    ["tests", "on", "1"],
+    ["baselines", "on", "1"],
+    ["ci", "on", "1"],
+  ]);
+  assert.match(list.gliderText, /2 files/);
+
+  axi("open", `${baseUrl}/#/insights?w=90`);
+  const insights = await waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const matrix = document.querySelector(".fr-matrix");
+        if (!matrix) return null;
+        const rows = [...matrix.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((td) => td.textContent));
+        const lint = rows.find((row) => row[0] === "nimbus-x1" && row[1] === "lint");
+        return {
+          lint: lint ?? null,
+          modelTime: [...document.querySelectorAll("[data-model-time]")].map((n) => n.textContent),
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    "the insights model matrix",
+  );
+  assert.deepEqual(insights.lint?.slice(0, 5), ["nimbus-x1", "lint", "2", "1m", "80.0k"]);
+  assert.ok(insights.modelTime.some((text) => /Model data saved /.test(text)));
+});
+
+test("Health shows unreadable caches as source errors", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
+  const cacheDir = join(tmpHome, "data", "flight-recorder");
+  const refreshFile = join(tmpHome, "state", "health-refresh.status");
+  await chmod(cacheDir, 0o000);
+  try {
+    await writeFile(refreshFile, "");
+    assert.equal(axi("open", baseUrl + "/#/health").status, 0);
+    const rows = await waitFor(() => axiEval(`() => {
+      const badges = [...document.querySelectorAll(".fr-healthrow")].map((row) => {
+        const badge = row.querySelector(".fm-badge");
+        return [row.querySelector("strong").textContent, {
+          text: badge.textContent,
+          danger: badge.classList.contains("fm-badge--danger"),
+        }];
+      });
+      const rows = Object.fromEntries(badges);
+      return rows["PR files"]?.text === "error" ? rows : null;
+    }`), 10_000, "Health source badges");
+    assert.deepEqual(rows["PR files"], { text: "error", danger: true });
+    assert.deepEqual(rows["task models"], { text: "error", danger: true });
+    assert.deepEqual(rows["pipeline spend"], { text: "ok", danger: false });
+  } finally {
+    await chmod(cacheDir, 0o700);
+    await rm(refreshFile, { force: true });
+  }
+});
+
+test("changed views do not overflow horizontally at 375px and 1440px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["375x812x1", "1440x900x1"]) {
+    axi("emulate", "--viewport", viewport);
+    for (const [view, heading] of [["board", "Board"], ["list", "List"], ["insights", "Insights"], ["task/kite-alpha", "kite-alpha"], ["task/old-task", "old-task"], ["task/orphan-survey", "orphan-survey"], ["task/windsock-main", "windsock-main"]]) {
+      axi("open", `${baseUrl}/#/${view}`);
+      const result = await waitFor(
+        () => {
+          const r = axiEval(`() => ({
+            hash: location.hash,
+            heading: document.querySelector("#view h1")?.textContent ?? "",
+            scrollW: document.documentElement.scrollWidth,
+            innerW: window.innerWidth,
+          })`);
+          return r.hash === `#/${view}` && r.heading === heading ? r : null;
+        },
+        10_000,
+        `${view} at ${viewport}`,
+      );
+      assert.ok(result.scrollW <= result.innerW, `${view} does not overflow at ${viewport} (${result.scrollW} > ${result.innerW})`);
+    }
+  }
 });
 
 test("clock refresh keeps the focused cycle link and the board scroll position", async (t) => {

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "updated_at": 1797889500,
+  "tasks": {
+    "kite-alpha": {
+      "harness": "pi",
+      "model": "atlas-7b",
+      "effort": "max",
+      "source": "state/kite-alpha.meta",
+      "observed_at": 1797889400,
+      "segments": [
+        {
+          "harness": "pi",
+          "model": "atlas-7b",
+          "effort": "max",
+          "source": "state/kite-alpha.meta",
+          "since": 1797458000,
+          "spawn_gen": "s1797458000.00000.00001",
+          "observed_at": 1797889400
+        }
+      ]
+    },
+    "windsock-main": {
+      "harness": "claude",
+      "model": "nimbus-x1",
+      "effort": "medium",
+      "source": "state/windsock-main.meta",
+      "observed_at": 1797889400,
+      "segments": [
+        {
+          "harness": "claude",
+          "model": "nimbus-x1",
+          "effort": "medium",
+          "source": "state/windsock-main.meta",
+          "since": 1797800000,
+          "spawn_gen": "s1797800000.1",
+          "observed_at": 1797889400
+        }
+      ]
+    },
+    "old-task": {
+      "harness": "claude",
+      "model": "nimbus-x1",
+      "effort": "medium",
+      "source": "data/old-task/dispatch-resolution.json",
+      "observed_at": 1797889300,
+      "segments": [
+        {
+          "harness": "claude",
+          "model": "nimbus-x1",
+          "effort": "medium",
+          "source": "data/old-task/dispatch-resolution.json",
+          "since": null,
+          "observed_at": 1797889300
+        }
+      ]
+    },
+    "orphan-survey": {
+      "harness": "codex",
+      "model": "cirrus-pro",
+      "effort": "high",
+      "source": "state/orphan-survey.meta",
+      "observed_at": 1794481300,
+      "segments": [
+        {
+          "harness": "pi",
+          "model": "ember-mini",
+          "effort": "low",
+          "source": "state/orphan-survey.meta",
+          "since": 1794096000,
+          "spawn_gen": "s1794096000.1",
+          "observed_at": 1794222300
+        },
+        {
+          "harness": "codex",
+          "model": "cirrus-pro",
+          "effort": "high",
+          "source": "state/orphan-survey.meta",
+          "since": 1794355200,
+          "spawn_gen": "s1794355200.2",
+          "observed_at": 1794481300
+        }
+      ]
+    }
+  }
+}

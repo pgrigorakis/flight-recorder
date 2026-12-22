@@ -248,6 +248,135 @@ function emptyState(title, body) {
   return el("div", { class: "fr-empty" }, el("strong", { text: title }), body ? el("span", { text: body }) : null);
 }
 
+const PR_MARKS = [
+  ["tests", "Tests"],
+  ["baselines", "Baselines"],
+  ["ci", "CI workflows"],
+];
+
+function prMarkNodes(counts, options = {}) {
+  const compact = options.compact === true;
+  return PR_MARKS.map(([key, fullLabel]) => {
+    const count = counts?.[key] ?? 0;
+    const label = compact && key === "ci" ? "CI" : fullLabel;
+    const on = count > 0;
+    const description = on ? `${fullLabel}: ${count} changed file${count === 1 ? "" : "s"}` : `No ${fullLabel.toLowerCase()} changes`;
+    return el("span", {
+      class: `fr-prmark${on ? " fr-prmark--on" : " fr-prmark--off"}`,
+      "data-pr-mark": key,
+      "data-pr-count": String(count),
+      "data-pr-state": on ? "on" : "off",
+      title: description,
+      "aria-label": description,
+      text: `${label} ${count}`,
+    });
+  });
+}
+
+function prCompact(task) {
+  if (!task.prUrls?.length) return null;
+  const summary = task.prFiles;
+  if (!summary || !summary.measured) {
+    return el(
+      "span",
+      { class: "fr-prcompact fr-prcompact--unmeasured", "data-pr-files": "not-measured", title: task.prUrls.join(" ") },
+      el("span", { class: "fr-prcount", text: "PR files: not measured" }),
+    );
+  }
+  const countText = `${summary.files} changed file${summary.files === 1 ? "" : "s"}`;
+  const extra = summary.notMeasured > 0 ? ` · ${summary.notMeasured} PR${summary.notMeasured === 1 ? "" : "s"} not measured` : "";
+  const time = summary.readAt ? ` · read ${fmtEpoch(summary.readAt)}` : "";
+  return el(
+    "span",
+    { class: "fr-prcompact", "data-pr-files": "measured", title: `${countText}${extra}${time}` },
+    el("span", { class: "fr-prcount", text: `${summary.files} files` }),
+    ...prMarkNodes(summary, { compact: true }),
+    summary.notMeasured > 0 ? el("span", { class: "fr-prmissing", text: `+${summary.notMeasured} not measured` }) : null,
+  );
+}
+
+function prFilesDetail(prFiles) {
+  const entries = Array.isArray(prFiles) ? prFiles : [];
+  if (entries.length === 0 || entries.every((entry) => entry.missing)) {
+    return el("p", { class: "fr-panel__note", "data-pr-files": "not-measured", text: "PR files: not measured" });
+  }
+  const blocks = entries.map((entry) => {
+    const headline = entry.measured
+      ? `PR files: ${entry.total} changed file${entry.total === 1 ? "" : "s"}`
+      : "PR files: not measured";
+    const metaBits = [];
+    if (entry.readAt) metaBits.push(el("span", { class: "fr-meta-mono", "data-pr-read-at": entry.readAt, text: `read ${fmtEpoch(entry.readAt)}` }));
+    if (entry.measured && entry.state) metaBits.push(el("span", { class: "fm-badge fm-badge--neutral", text: entry.state }));
+    if (entry.measured && entry.head) metaBits.push(el("span", { class: "fr-meta-mono", text: `head ${entry.head.slice(0, 12)}` }));
+    const body = [
+      el(
+        "div",
+        { class: "fr-prfile__top" },
+        el("a", { class: "fr-prfile__url", href: entry.url, target: "_blank", rel: "noreferrer", text: entry.url }),
+        el(
+          "div",
+          { class: "fr-prfile__marks" },
+          el("strong", { class: "fr-prfile__headline", text: headline }),
+          entry.measured ? el("div", { class: "fr-prmarks" }, ...prMarkNodes(entry.counts)) : null,
+          !entry.measured && entry.reason ? el("span", { class: "fr-prfile__reason", text: entry.reason }) : null,
+        ),
+        metaBits.length ? el("div", { class: "fr-prfile__meta" }, ...metaBits) : null,
+      ),
+    ];
+    if (entry.measured) {
+      const items = entry.files.map((file) => {
+        const tags = [];
+        if (file.marks.tests) tags.push("tests");
+        if (file.marks.baselines) tags.push("baselines");
+        if (file.marks.ci) tags.push("CI");
+        return el(
+          "li",
+          { class: "fr-prfile__item" },
+          el("span", { class: "fr-prfile__path mono", text: file.previousPath ? `${file.previousPath} → ${file.path}` : file.path }),
+          tags.length ? el("span", { class: "fr-prfile__tags", text: tags.join(" · ") }) : null,
+        );
+      });
+      body.push(
+        el(
+          "details",
+          { class: "fr-prfile__files" },
+          el("summary", { text: `File list (${entry.files.length})` }),
+          el("ul", { class: "fr-prfile__list" }, ...items),
+        ),
+      );
+    }
+    return el("div", { class: "fr-prfile", "data-pr-url": entry.url, "data-pr-files": entry.measured ? "measured" : "not-measured" }, ...body);
+  });
+  return el("div", { class: "fr-prfiles", "data-pr-files": "detail" }, ...blocks);
+}
+
+function modelLabel(model, mixed = false) {
+  return mixed ? "mixed models" : model ?? "model not recorded";
+}
+
+function spendModelLabel(row) {
+  const label = modelLabel(row.model, row.models?.length > 1);
+  const runs = (row.runs ?? []).map((run) => `${run.id}: ${modelLabel(run.model)}`);
+  if (!runs.length) return label;
+  return [label, ...runs].join(" · ");
+}
+
+function modelDataNote(task) {
+  const saved = task?.savedModel;
+  const fileTime = state.snap?.saved?.modelsUpdatedAt;
+  if (saved?.observedAt) {
+    return el("p", {
+      class: "fr-panel__note",
+      "data-model-time": saved.observedAt,
+      text: `Model data: ${saved.source ?? "saved model file"} · observed ${fmtEpoch(saved.observedAt)}.`,
+    });
+  }
+  if (fileTime) {
+    return el("p", { class: "fr-panel__note", "data-model-time": fileTime, text: `Model data saved ${fmtEpoch(fileTime)}.` });
+  }
+  return null;
+}
+
 function ticketCard(task, query) {
   const selected = query.task === task.key;
   const badges = [];
@@ -261,6 +390,7 @@ function ticketCard(task, query) {
     badges.push(el("span", { class: "fm-badge fm-badge--warn", text: `${task.holds.length} open hold${task.holds.length > 1 ? "s" : ""}` }));
   }
   if (task.counts.rounds > 0) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: `${task.counts.rounds} runs` }));
+  const pr = prCompact(task);
   return el(
     "button",
     {
@@ -278,6 +408,7 @@ function ticketCard(task, query) {
     ),
     el("div", { class: "fr-ticket__sub", text: task.model ?? task.kind ?? "no meta yet" }),
     el("div", { class: "fr-ticket__badges" }, ...badges),
+    pr ? el("div", { class: "fr-ticket__pr" }, pr) : null,
     task.lastEvent ? el("div", { class: "fr-ticket__excerpt", text: task.lastEvent.text }) : null,
   );
 }
@@ -388,6 +519,7 @@ function listView() {
       el("td", { "data-label": "Host", text: task.host }),
       el("td", { "data-label": "Harness", text: task.harness ?? "—" }),
       el("td", { "data-label": "Model", class: "mono", text: task.model ?? "—" }),
+      el("td", { "data-label": "PR files" }, prCompact(task) ?? "—"),
       el("td", { "data-label": "Holds", text: task.holds.length ? String(task.holds.length) : "0" }),
       el("td", { "data-label": "Runs", text: `${task.counts.rounds}${task.counts.unmeasuredRows ? ` (${task.counts.unmeasuredRows} unmeasured rows)` : ""}` }),
       el("td", { "data-label": "Last event", class: "nowrap" }, task.lastEvent?.at ? ageSpan(task.lastEvent.at, "fr-meta-mono") : "—"),
@@ -411,7 +543,7 @@ function listView() {
               el(
                 "tr",
                 {},
-                ...["Task", "Stage", "Stage age", "Project", "Host", "Harness", "Model", "Holds", "Runs", "Last event"].map((label) => el("th", { text: label })),
+                ...["Task", "Stage", "Stage age", "Project", "Host", "Harness", "Model", "PR files", "Holds", "Runs", "Last event"].map((label) => el("th", { text: label })),
               ),
             ),
             el("tbody", {}, ...tasks.map(row)),
@@ -753,7 +885,7 @@ function taskPage(detail) {
           el(
             "thead",
             {},
-            el("tr", {}, ...["Recorded", "Source", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit", "Repo"].map((label) => el("th", { text: label }))),
+            el("tr", {}, ...["Recorded", "Model", "Source", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit", "Repo"].map((label) => el("th", { text: label }))),
           ),
           el(
             "tbody",
@@ -764,6 +896,7 @@ function taskPage(detail) {
                 "tr",
                 { style: { cursor: "default" } },
                 el("td", { "data-label": "Recorded", class: "nowrap mono", text: fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null) }),
+                el("td", { "data-label": "Model", class: "mono fr-spend-model", text: spendModelLabel(row) }),
                 el(
                   "td",
                   { "data-label": "Source" },
@@ -839,7 +972,7 @@ function taskPage(detail) {
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Lifetime" })),
       ticketTiming(task, "timeline"),
-      el("p", { class: "fr-panel__note", text: "PR files: not measured" }),
+      prFilesDetail(detail.prFiles),
     ),
     el(
       "div",
@@ -861,6 +994,7 @@ function taskPage(detail) {
       { class: "fr-section" },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Spend records" })),
       spendTable,
+      modelDataNote(task),
     ),
     el(
       "div",
@@ -1028,7 +1162,7 @@ function drawerBody(detail) {
       statCard(fmtTokens(tokensOut), "tokens out"),
       statCard(pairedCachePct(measuredRows), "cache hit"),
     ),
-    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), ticketTiming(task, "timeline"), el("p", { class: "fr-panel__note", text: "PR files: not measured" })),
+    el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), ticketTiming(task, "timeline"), prFilesDetail(detail.prFiles)),
     el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Cycle split" }), ticketTiming(task, "split")),
     task.holds.length ? el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Open holds" }), el("div", { class: "fr-holdlist" }, ...task.holds.map(holdCardMini))) : null,
     el(
@@ -1049,13 +1183,14 @@ function drawerBody(detail) {
                   "span",
                   { class: "fr-log__text" },
                   measured
-                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${row.total.invocations === undefined ? "invocations unrecorded" : row.total.invocations + " invocations"} · ${row.total.duration_ms === undefined ? "duration unrecorded" : fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
-                    : `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · unmeasured`,
+                    ? `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${spendModelLabel(row)} · ${row.total.invocations === undefined ? "invocations unrecorded" : row.total.invocations + " invocations"} · ${row.total.duration_ms === undefined ? "duration unrecorded" : fmtAge(row.total.duration_ms / 1000)} · cache ${fmtPct(row.total.cache_read_tokens?.total, row.total.input_tokens?.total)}`
+                    : `${fmtEpoch(Math.floor(Date.parse(row.recorded_at) / 1000) || null)} · ${spendModelLabel(row)} · unmeasured`,
                 ),
                 measured ? el("span", { class: "fm-badge fm-badge--online", text: "measured" }) : el("span", { class: "fm-badge fm-badge--warn", text: "unmeasured" }),
               );
             }),
           ),
+      modelDataNote(task),
     ),
     el(
       "div",
@@ -1144,9 +1279,9 @@ function breakdownPanel(title, rows, emptyText) {
             el(
               "div",
               { class: "fr-brow" },
-              el("span", { class: "fr-brow__name", title: row.key, text: row.key ?? "model not recorded" }),
+              el("span", { class: "fr-brow__name", title: modelLabel(row.key, row.mixed), text: modelLabel(row.key, row.mixed) }),
               el("span", { class: "fr-brow__bar" }, el("span", { class: "fr-brow__fill", style: { width: `${((sumRecorded([row.tokensIn, row.tokensOut])) / maxTokens) * 100}%` } })),
-              el("span", { class: "fr-brow__val", text: `${fmtTokens(sumRecorded([row.tokensIn, row.tokensOut]))} tok · ${row.runs} runs` }),
+              el("span", { class: "fr-brow__val", text: `${fmtTokens(sumRecorded([row.tokensIn, row.tokensOut]))} tok${row.mixed ? "" : ` · ${row.runs} runs`}` }),
             ),
           ),
         );
@@ -1277,6 +1412,9 @@ function insightsView() {
         breakdownPanel("By model", win.byModel, "No measured pipeline runs in this window."),
         breakdownPanel("By repo", win.byProject, "No measured pipeline runs in this window."),
       ),
+      state.snap.saved?.modelsUpdatedAt
+        ? el("p", { class: "fr-panel__note", "data-model-time": state.snap.saved.modelsUpdatedAt, text: `Model data saved ${fmtEpoch(state.snap.saved.modelsUpdatedAt)}.` })
+        : null,
     ),
     cyclePanel(win.cycle),
     el(
@@ -1302,8 +1440,8 @@ function insightsView() {
         ? el(
             "div",
             { class: "fr-panel" },
-            el("p", { class: "fr-panel__note", text: "Rounds use the task’s current model. Earlier model changes cannot be separated." }),
-            el("ul", {}, ...win.byModel.map((row) => el("li", { text: `${row.key ?? "model not recorded"} · ${row.runs} rounds` }))),
+            el("p", { class: "fr-panel__note", text: `Models come from saved task profiles matched by generation or run start time.${state.snap.saved?.modelsUpdatedAt ? ` Model data saved ${fmtEpoch(state.snap.saved.modelsUpdatedAt)}.` : ""}` }),
+            el("ul", {}, ...win.byModel.filter((row) => !row.mixed).map((row) => el("li", { text: `${modelLabel(row.key, row.mixed)} · ${row.runs} rounds` }))),
             win.matrix.length ? el(
               "div",
               { class: "fr-matrixwrap" },
@@ -1318,7 +1456,7 @@ function insightsView() {
                     el(
                       "tr",
                       {},
-                      el("td", { text: row.model ?? "model not recorded" }),
+                      el("td", { text: modelLabel(row.model, row.mixed) }),
                       el("td", { text: row.purpose }),
                       el("td", { text: String(row.invocations ?? "—") }),
                       el("td", { text: fmtDuration(row.durationMs) }),
@@ -1683,7 +1821,11 @@ function healthView() {
       { class: "fr-healthrow" },
       el("strong", { text: source.name }),
       el("span", { class: "mono", text: source.path }),
-      source.missing ? el("span", { class: "fm-badge fm-badge--warn", text: "missing" }) : el("span", { class: "fm-badge fm-badge--online", text: "ok" }),
+      source.ok === false
+        ? el("span", { class: "fm-badge fm-badge--danger", text: "error" })
+        : source.missing
+          ? el("span", { class: "fm-badge fm-badge--warn", text: "missing" })
+          : el("span", { class: "fm-badge fm-badge--online", text: "ok" }),
       el("span", { class: "mono", text: source.files !== undefined ? `${source.files} files` : source.rows !== undefined ? `${source.rows} rows` : "—" }),
       el("span", { class: "mono", "data-age": source.lastMtimeMs ? Math.floor(source.lastMtimeMs / 1000) : null, "data-ago": true, text: source.lastMtimeMs ? `${fmtAge(nowSec() - Math.floor(source.lastMtimeMs / 1000))} ago` : "—" }),
     );
