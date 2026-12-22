@@ -4,7 +4,7 @@
   "description": "Read-only live web dashboard of Firstmate fleet task lifetimes: stages, timelines, spend graphs, fleet topology.",
   "type": "module",
   "private": true,
-  "license": "SEE LICENSE IN THIRD-PARTY-NOTICES.md",
+  "license": "UNLICENSED",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/",
