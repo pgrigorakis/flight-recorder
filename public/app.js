@@ -692,10 +692,14 @@ function fitTimelineLabels() {
 
 function gantt(task) {
   const segments = task.segments ?? [];
-  const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
   if (task.startedAt === null || segments.length === 0) {
+    if (task.historySaved === false) {
+      return el("div", {}, el("p", { class: "fr-panel__note", "data-no-history": true, text: "No history was saved for this ticket." }));
+    }
+    const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
     return el("div", {}, emptyState("No timed status events yet", "Stage durations appear once the status log carries timestamps."), verificationNote);
   }
+  const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
   const start = task.startedAt;
   const end = start + task.split.total;
   const span = end - start;

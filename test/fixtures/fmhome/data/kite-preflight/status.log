@@ -1,0 +1,4 @@
+working [at=1797500000]: preflight checks started
+needs-decision [key=kite-preflight-window] [at=1797550000]: pick a test window
+working [at=1797600000]: test window approved, checks resumed
+done [at=1797650000]: preflight checks merged

@@ -85,6 +85,8 @@ A ticket is one record, merged by home plus task id across every source:
 4. `data/pipeline-spend.jsonl` contributes past tickets with pipeline run timings and tokens. A task that exists only here shows Unknown for its stage and has no measured stage durations.
 5. `state/branch-outcomes.jsonl` never creates a ticket; it annotates the Activity feed.
 
+Saved history fills the timeline bar, cycle split, start, and end of a ticket that already exists. The current sources keep ownership of the ticket stage, title, holds, and decisions. A live local `state/<task>.status` wins. A local ticket without a live status file uses its own `data/<task>/status*.log`, or else `data/flight-recorder/history/local/`. A secondmate ticket uses `data/flight-recorder/history/<secondmate id>/`. When a task id is reused, the app uses only the one file with the newest event and never joins two files; when two files end with the same event, the app uses the archive `data/<task>/status*.log`. A ticket that is not active ends its bar at its last saved event and never grows until now. An active secondmate ticket ends at the save time of its history file or the summary time, whichever is earlier. A saved history with no ticket creates no ticket. A missing or malformed file leaves the ticket as it is, and a malformed file adds an error in Health. A ticket with no history says in one short sentence that no history was saved for it. The app reads only regular files inside the history folder and reads history files again only when they change.
+
 The app never invents a stage or a duration. When a hold has no date, its card shows the age reported by the source or “age unknown,” and its timeline omits the hold marker.
 
 ## Data sources
@@ -94,6 +96,8 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | Path | Used for |
 | --- | --- |
 | `state/*.status` | append-only state lines; folded into stages and durations |
+| `data/<task>/status*.log` | local archived status logs after a ticket finishes; used for saved ticket history |
+| `data/flight-recorder/history/<home>/` | saved status history mirror for `local` and each secondmate id: `state/<task>.status` and `data/<task>/status*.log`; fills the Lifetime bar and cycle split |
 | `state/*.meta` | task meta: harness, model, effort, kind, project |
 | `state/branch-outcomes.jsonl` | Activity feed rows |
 | `data/pipeline-spend.jsonl` | pipeline runs: duration, tokens, purposes. Rows with `"source":"unavailable"` count as unmeasured, never as zero |
