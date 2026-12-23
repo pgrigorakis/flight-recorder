@@ -448,3 +448,90 @@ test("a view drawing error shows a plain error on that tab and is not reported a
   assert.ok(failed.errors.some((message) => message.includes("view draw failed")));
   assert.equal(failed.errors.some((message) => message.includes("snapshot fetch failed")), false);
 });
+
+test("an unregistered mate board link and Clear filters leave the board unfiltered", async (t) => {
+  skipIfNoAxi(t);
+  const home = await mkdtemp(join(tmpdir(), "fr-fleet-unregistered-"));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  await writeFile(join(home, "state", "secondmate-summary-cache", "robin.json"), JSON.stringify({
+    schema: "fm-secondmate-home-summary.v1",
+    home: "homes/robin",
+    state: "active_child_work",
+    generated: "2026-12-21T21:52:50Z",
+    generated_epoch: 1797889970,
+    valid: true,
+    reason: null,
+    active_children: [],
+    holds: [],
+    decisions_open: [],
+    queued: [{
+      id: "robin-asked",
+      title: "Invented unregistered robin ticket",
+      question: null,
+      blocked_by: null,
+      blocked_by_ids: [],
+      unresolved_blocker_ids: [],
+      blocked_reason: null,
+      hold_reason: null,
+      hold_kind: null,
+      hold_until: null,
+      hold_bucket: null,
+      hold_age_days: 1,
+      captain_actionable: false,
+      repo: "demo",
+      kind: "ship",
+      since: "2026-12-20",
+    }],
+    landed: [],
+    endpoints: [],
+    counts: { active_children: 0, decisions_open: 0, holds: 0, queued: 1, landed: 0, endpoints: 0 },
+    omitted: {},
+  }));
+  const server = await startServer(home);
+  t.after(async () => {
+    server.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  });
+  axi("emulate", "--viewport", "1440x900x1");
+  openPage(`${server.url}/#/fleet`);
+  const card = await waitFor(() => axiEval(`() => {
+    const panel = document.querySelector('[data-secondmate="robin"]');
+    if (!panel) return null;
+    return {
+      text: panel.textContent,
+      link: panel.querySelector("[data-mate-board-link]")?.getAttribute("href") ?? "",
+    };
+  }`), 10_000, "the unregistered robin card");
+  assert.match(card.text, /not in registry/);
+  assert.equal(card.link, "#/board?secondmate=robin");
+  openPage(`${server.url}/${card.link}`);
+  const filtered = await waitFor(() => axiEval(`() => {
+    const cards = [...document.querySelectorAll("[data-ticket-card]")].map((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1));
+    if (!cards.includes("robin-asked")) return null;
+    return { hash: location.hash, cards: cards.sort() };
+  }`), 10_000, "the unregistered mate board");
+  assert.equal(filtered.hash, "#/board?secondmate=robin");
+  assert.deepEqual(filtered.cards, ["robin-asked"]);
+  openPage(`${server.url}/#/board?secondmate=alpha-mate`);
+  const before = await waitFor(() => axiEval(`() => {
+    const cards = [...document.querySelectorAll("[data-ticket-card]")];
+    if (cards.length === 0) return null;
+    return {
+      count: cards.length,
+      clear: [...document.querySelectorAll(".fr-toolbar button")].some((node) => node.textContent === "Clear filters"),
+    };
+  }`), 10_000, "the secondmate filtered board");
+  assert.equal(before.clear, true);
+  axiEval(`() => { const button = [...document.querySelectorAll(".fr-toolbar button")].find((node) => node.textContent === "Clear filters"); button.click(); return true; }`);
+  const after = await waitFor(() => axiEval(`() => {
+    if (location.hash !== "#/board") return null;
+    const cards = [...document.querySelectorAll("[data-ticket-card]")].map((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1));
+    return {
+      cards: cards.sort(),
+      clear: [...document.querySelectorAll(".fr-toolbar button")].some((node) => node.textContent === "Clear filters"),
+    };
+  }`), 10_000, "the board after clearing the secondmate filter");
+  assert.equal(after.clear, false);
+  assert.ok(after.cards.includes("phone-running"), "Clear filters shows tickets outside the secondmate filter");
+  assert.ok(after.cards.length > before.count);
+});
