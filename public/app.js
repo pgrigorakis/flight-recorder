@@ -571,6 +571,12 @@ function ticketCard(task, query) {
     badges.push(el("span", { class: "fm-badge fm-badge--warn", text: `${task.holds.length} open hold${task.holds.length > 1 ? "s" : ""}` }));
   }
   if (task.counts.rounds > 0) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: `${task.counts.rounds} runs` }));
+  for (const badge of badges) {
+    if (!badge.classList.contains("fm-badge")) continue;
+    const text = badge.textContent;
+    badge.textContent = "";
+    badge.append(el("span", { class: "fm-badge__text", text }));
+  }
   const pr = prCompact(task);
   const waiting = ticketWaitingNode(task);
   const reason = task.stage === "other" && task.stageReason ? el("div", { class: "fr-ticket__reason", "data-stage-reason": "true", text: `Reason: ${task.stageReason}` }) : null;
@@ -2378,14 +2384,10 @@ const slots = fleet.slots;
   const quotaStateLabels = {
     fresh: "fresh",
     stale: "stale",
-    signed_out: "signed out",
-    unavailable: "unavailable",
     not_measured: "not measurable",
   };
   const quotaStateBadge = {
     stale: "fm-badge--warn",
-    signed_out: "fm-badge--warn",
-    unavailable: "fm-badge--neutral",
     not_measured: "fm-badge--warn",
   };
   const quotaProviderState = (provider) => provider.state ?? (provider.measured ? "fresh" : "not_measured");
@@ -2419,13 +2421,9 @@ const slots = fleet.slots;
       const note =
         state === "stale"
           ? "Quota reading is stale; no current number is shown."
-          : state === "signed_out"
-            ? "Provider is signed out; no quota number is available."
-            : state === "unavailable"
-              ? "Provider is unavailable; no quota number is available."
-              : provider.reason
-                ? `Not measurable: ${provider.reason}`
-                : "Provider quota is not measurable.";
+          : provider.reason
+            ? `Not measurable: ${provider.reason}`
+            : "Provider quota is not measurable.";
       return el("div", panelAttrs, head, el("div", { class: "fr-panel__note", text: note }), el("div", { class: "fr-quota__measured" }, measurementNote(provider)));
     }
     return el(
@@ -2540,7 +2538,10 @@ const slots = fleet.slots;
   };
   const visibleQuotaProviders = quota.providers
     .map((provider, index) => ({ provider, index }))
-    .filter(({ provider }) => quotaProviderState(provider) !== "signed_out");
+    .filter(({ provider }) => {
+      const state = quotaProviderState(provider);
+      return state !== "signed_out" && state !== "unavailable";
+    });
   const quotaView = quota.available
     ? el(
         "div",
@@ -2562,7 +2563,7 @@ const slots = fleet.slots;
           : visibleQuotaProviders.length
             ? el("div", { class: "fr-grid-2" }, ...visibleQuotaProviders.map(({ provider, index }) => quotaProviderCard(provider, index)))
             : quota.providers.length
-              ? el("div", { class: "fr-callout", text: "All providers are signed out." })
+              ? el("div", { class: "fr-callout", text: "All providers are signed out or unavailable." })
               : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "Quota files carry no provider windows."),
         quota.switches.length
           ? el(

@@ -597,7 +597,7 @@ test("the fleet view shows machines, phone tests, secondmates, quota, and the fi
   assert.equal(result.quotaMarkers, 0);
 });
 
-test("Fleet shows one sentence when every quota provider is signed out", async (t) => {
+test("Fleet shows one sentence when every quota provider is signed out or unavailable", async (t) => {
   skipIfNoAxi(t);
   if (!axiAvailable) return;
   t.after(() => {
@@ -625,7 +625,7 @@ test("Fleet shows one sentence when every quota provider is signed out", async (
           const snapshot = await response.json();
           snapshot.quota.providers = [
             { provider: "Harbor", state: "signed_out", measured: true, percentRemaining: null, windows: [], markers: [] },
-            { provider: "Quarry", state: "signed_out", measured: true, percentRemaining: null, windows: [], markers: [] },
+            { provider: "Quarry", state: "unavailable", measured: true, percentRemaining: null, windows: [], markers: [] },
           ];
           return new Response(JSON.stringify(snapshot));
         };
@@ -633,19 +633,19 @@ test("Fleet shows one sentence when every quota provider is signed out", async (
       frame.srcdoc = shell.replace("<head>", "<head><script>(" + setup + ")()</" + "script>");
     });
     return true;
-  }`), 10000, "the all-signed-out quota fixture");
+  }`), 10000, "the signed-out and unavailable quota fixture");
   const result = await waitFor(() => axiEval(`() => {
     const doc = document.querySelector("#quota-signed-out-fixture")?.contentDocument;
     if (!doc) return null;
     const section = [...doc.querySelectorAll(".fr-section")].find((node) => node.querySelector("h2")?.textContent === "Quota");
-    if (!section || !section.textContent.includes("All providers are signed out.")) return null;
-    return {
-      cards: [...doc.querySelectorAll(".fr-quota")].map((card) => card.dataset.quotaProvider),
-      text: section.textContent,
-    };
-  }`), 10000, "the all-signed-out sentence");
-  assert.deepEqual(result.cards, [], "no quota card is shown when every provider is signed out");
-  assert.match(result.text, /All providers are signed out\./);
+    if (!section) return null;
+    const cards = [...doc.querySelectorAll(".fr-quota")].map((card) => card.dataset.quotaProvider);
+    const callout = section.querySelector(".fr-callout")?.textContent ?? "";
+    if (cards.length === 0 && !callout) return null;
+    return { cards, text: section.textContent };
+  }`), 10000, "the signed-out and unavailable sentence");
+  assert.deepEqual(result.cards, [], "no quota card is shown when every provider is signed out or unavailable");
+  assert.match(result.text, /All providers are signed out or unavailable\./);
   assert.doesNotMatch(result.text, /Harbor|Quarry/);
 });
 
