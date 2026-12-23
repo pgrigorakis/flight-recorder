@@ -1,0 +1,1 @@
+- moth - Own all lamp work routed by the main firstmate. (host: dune; root: homes/moth/root; home: homes/moth; scope: lamp product work; projects: lantern; added 2026-12-01)

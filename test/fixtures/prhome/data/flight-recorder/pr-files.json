@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "updated_at": 1797889700,
+  "prs": [
+    {
+      "url": "https://github.com/example-org/lantern/pull/51",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-51",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/52",
+      "measured": true,
+      "state": "merged",
+      "head": "fixture-head-52",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/53",
+      "measured": true,
+      "state": "merged",
+      "head": "fixture-head-53",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/54",
+      "measured": true,
+      "state": "closed",
+      "head": "fixture-head-54",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/58",
+      "measured": true,
+      "state": "merged",
+      "head": "fixture-head-58",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/59",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-59",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/60",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-60",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/61",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-61",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/62",
+      "measured": true,
+      "state": "merged",
+      "head": "fixture-head-62",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/63",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-63",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/71",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-71",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/73",
+      "measured": true,
+      "state": "open",
+      "head": "fixture-head-73",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/74",
+      "measured": true,
+      "state": "closed",
+      "head": "fixture-head-74",
+      "read_at": 1797889700,
+      "files": [
+        "src/lantern.js",
+        "test/lantern.test.js"
+      ]
+    },
+    {
+      "url": "https://github.com/example-org/lantern/pull/55",
+      "measured": false,
+      "read_at": 1797889700,
+      "reason": "GitHub read failed"
+    }
+  ]
+}

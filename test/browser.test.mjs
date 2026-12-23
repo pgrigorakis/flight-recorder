@@ -14,6 +14,8 @@ const SESSION = "fr-e2e";
 
 const axiAvailable = spawnSync("chrome-devtools-axi", ["--version"], { encoding: "utf8", timeout: 15_000 }).status === 0;
 
+const PR_FIXTURE_DIR = fileURLToPath(new URL("./fixtures/prhome/", import.meta.url));
+
 let tmpHome = null;
 let serverProc = null;
 let baseUrl = null;
@@ -49,30 +51,33 @@ function skipIfNoAxi(t) {
   if (!axiAvailable) t.skip("chrome-devtools-axi is not on PATH");
 }
 
-before(async () => {
-  if (!axiAvailable) return;
-  tmpHome = await mkdtemp(join(tmpdir(), "fr-browser-home-"));
-  await cp(FIXTURE_DIR, tmpHome, { recursive: true });
-  await utimes(join(tmpHome, "data", "flight-recorder", "history", "kestrel", "state", "k1.status"), K1_SAVED_AT, K1_SAVED_AT);
-  serverProc = spawn(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--now", String(NOW)], {
+async function startServer(home) {
+  const proc = spawn(process.execPath, [SERVER_PATH, "--home", home, "--port", "0", "--now", String(NOW)], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`server did not start within 15s: ${out}`)), 15_000);
-    serverProc.stdout.on("data", (chunk) => {
+    proc.stdout.on("data", (chunk) => {
       out += chunk;
-      const match = /listening on (http:\/\/\S+)/.exec(out);
-      if (match) {
+      if (/listening on (http:\/\/\S+)/.test(out)) {
         clearTimeout(timer);
         resolve();
       }
     });
-    serverProc.stderr.on("data", (chunk) => {
+    proc.stderr.on("data", (chunk) => {
       out += chunk;
     });
   });
-  baseUrl = /listening on (http:\/\/\S+)/.exec(out)[1];
+  return { proc, url: /listening on (http:\/\/\S+)/.exec(out)[1] };
+}
+
+before(async () => {
+  if (!axiAvailable) return;
+  tmpHome = await mkdtemp(join(tmpdir(), "fr-browser-home-"));
+  await cp(FIXTURE_DIR, tmpHome, { recursive: true });
+  await utimes(join(tmpHome, "data", "flight-recorder", "history", "kestrel", "state", "k1.status"), K1_SAVED_AT, K1_SAVED_AT);
+  ({ proc: serverProc, url: baseUrl } = await startServer(tmpHome));
 });
 
 after(async () => {
@@ -1312,4 +1317,62 @@ test("a readable disagreeing summary marks its home and keeps its tickets", asyn
   assert.match(result.text, /Summary records disagree: in-flight backlog item has terminal child state: plover-hold=done/, "the home shows the reason");
   assert.ok(result.children.some((text) => text.includes("plover-hold")), "a queued ticket stays visible");
   assert.ok(result.children.some((text) => text.includes("plover-landed")), "a landed ticket stays visible");
+});
+
+test("the board keeps open PRs in PR/CI and the ticket detail explains closed and unknown PRs", async (t) => {
+  skipIfNoAxi(t);
+  if (!axiAvailable) return;
+  const home = await mkdtemp(join(tmpdir(), "fr-browser-pr-"));
+  let server = null;
+  try {
+    await cp(PR_FIXTURE_DIR, home, { recursive: true });
+    server = await startServer(home);
+    for (const viewport of ["375x812x1", "1440x900x1"]) {
+      axi("emulate", "--viewport", viewport);
+      axi("open", `${server.url}/#/board`);
+      const columns = await waitFor(() => axiEval(`() => {
+        const cards = [...document.querySelectorAll("[data-ticket-card]")];
+        if (cards.length === 0) return null;
+        const inColumn = (label) => {
+          const column = [...document.querySelectorAll(".fr-col")].find((node) => node.querySelector(".fr-col__head")?.textContent.includes(label));
+          return [...(column?.querySelectorAll("[data-ticket-card]") ?? [])].map((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1)).sort();
+        };
+        return { prCi: inColumn("PR/CI"), done: inColumn("Done/Merged") };
+      }`), 10_000, `the board columns at ${viewport}`);
+      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
+      assert.deepEqual(columns.done, ["lantern-closed", "lantern-merged", "lantern-merged-untimed", "lantern-plain", "lantern-ready", "lantern-unknown-backlog", "lantern-unknown-merged", "moth-landed-closed", "moth-landed-unknown"]);
+
+      for (const [name, stage, note, bar, end] of [
+        ["lantern-open", "PR/CI", null, ["Working", "PR/CI"], "now"],
+        ["lantern-merged", "Done/Merged", null, ["Working", "PR/CI"], null],
+        ["lantern-closed", "Done/Merged", "The PR was closed without a merge.", ["Working"], null],
+        ["lantern-unknown", "PR/CI", "The PR state is not known.", ["Working", "PR/CI"], "now"],
+      ]) {
+        for (const [route, scope, title] of [[`board?task=${name}`, ".fr-drawer", ".fr-drawer__title"], [`task/${name}`, "#view", "h1"]]) {
+          axi("open", `${server.url}/#/${route}`);
+          const detail = await waitFor(() => axiEval(`() => {
+            const scope = document.querySelector("${scope}");
+            if (scope?.querySelector("${title}")?.textContent !== "${name}") return null;
+            const timing = scope.querySelector('[data-timing="timeline"]');
+            if (!timing) return null;
+            return {
+              text: scope.textContent,
+              note: scope.querySelector("[data-pr-status]")?.textContent ?? null,
+              bar: [...timing.querySelectorAll(".fr-timeline__seg")].map((seg) => seg.getAttribute("title").split(":")[0]),
+              end: [...timing.querySelectorAll(".fr-timeline__range span")].at(-1).textContent,
+              overflow: document.documentElement.scrollWidth > window.innerWidth,
+            };
+          }`), 10_000, `${route} at ${viewport}`);
+          assert.ok(detail.text.includes(stage), `${route} shows ${stage}`);
+          assert.equal(detail.note, note, route);
+          assert.deepEqual(detail.bar, bar, route);
+          assert.equal(detail.end === "now", end === "now", route);
+          assert.equal(detail.overflow, false, `${route} does not overflow at ${viewport}`);
+        }
+      }
+    }
+  } finally {
+    server?.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  }
 });
