@@ -169,13 +169,19 @@ test("Fleet shows machines, active workers, phone tests, secondmates, and quota 
       const mate = (name) => {
         const panel = document.querySelector('[data-secondmate="' + name + '"]');
         if (!panel) return null;
+        const list = panel.querySelector(".fr-mate__questionlist");
+        const deferred = panel.querySelector("[data-mate-deferred]");
         return {
           host: panel.querySelector("[data-mate-host]")?.textContent ?? "",
           state: panel.querySelector("[data-mate-state]")?.textContent ?? "",
+          stateRaw: panel.querySelector("[data-mate-state]")?.getAttribute("data-mate-state") ?? "",
           active: panel.querySelector("[data-mate-active]")?.textContent ?? "",
           waiting: panel.querySelector("[data-mate-waiting]")?.textContent ?? "",
           last: panel.querySelector("[data-mate-last]")?.textContent ?? "",
+          questionCount: panel.querySelector("[data-mate-question-count]")?.getAttribute("data-mate-question-count") ?? "",
           questions: [...panel.querySelectorAll("[data-mate-question]")].map((node) => node.textContent),
+          deferred: deferred?.textContent ?? "",
+          deferredAfterList: Boolean(list && deferred && (list.compareDocumentPosition(deferred) & Node.DOCUMENT_POSITION_FOLLOWING)),
           link: panel.querySelector("[data-mate-board-link]")?.getAttribute("href") ?? "",
           text: panel.textContent,
           childLinks: panel.querySelectorAll(".fr-mate__child").length,
@@ -203,6 +209,28 @@ test("Fleet shows machines, active workers, phone tests, secondmates, and quota 
         delta: mate("delta-mate"),
         quotaText: quotaSection?.textContent ?? "",
         quotaProviders: [...document.querySelectorAll("[data-quota-provider]")].map((node) => node.dataset.quotaProvider),
+        quotaCards: [...document.querySelectorAll("[data-quota-provider]")].map((card) => {
+          const bar = card.querySelector(".fr-splitbar");
+          const seg = bar?.querySelector(".fr-splitbar__seg");
+          const badge = card.querySelector("[data-quota-left]");
+          return {
+            provider: card.dataset.quotaProvider,
+            badgeText: badge?.textContent ?? "",
+            badgeClass: badge?.className ?? "",
+            bar: bar ? {
+              role: bar.getAttribute("role") ?? "",
+              label: bar.getAttribute("aria-label") ?? "",
+              now: bar.getAttribute("aria-valuenow") ?? "",
+              min: bar.getAttribute("aria-valuemin") ?? "",
+              max: bar.getAttribute("aria-valuemax") ?? "",
+              width: seg?.style.width ?? "",
+              background: seg ? getComputedStyle(seg).backgroundColor : "",
+              trackWidth: bar.getBoundingClientRect().width,
+              trackHeight: bar.getBoundingClientRect().height,
+              segWidth: seg?.getBoundingClientRect().width ?? 0,
+            } : null,
+          };
+        }),
         slotSection: Boolean(document.querySelector('[data-fleet-section="slots"]')),
       };
     }`);
@@ -243,29 +271,72 @@ test("Fleet shows machines, active workers, phone tests, secondmates, and quota 
   assert.ok(result.waiting.some((item) => item.ticket === "phone-old" && item.text.includes("waiting for the old phone test") && item.text.includes("phone data 33m old")));
 
   assert.equal(result.alpha.host, "box-a");
-  assert.match(result.alpha.state, /active child work/);
+  assert.equal(result.alpha.state, "working");
+  assert.equal(result.alpha.stateRaw, "active_child_work");
   assert.equal(result.alpha.active, "1 active");
-  assert.equal(result.alpha.waiting, "2 waiting");
+  assert.equal(result.alpha.waiting, "3 waiting");
   assert.match(result.alpha.last, /last activity .+ ago/);
+  assert.equal(result.alpha.questionCount, "2");
   assert.equal(result.alpha.questions.length, 2);
   assert.ok(result.alpha.questions.some((text) => text.includes("Approve the invented budget?")));
+  assert.ok(!result.alpha.questions.some((text) => text.includes("Choose the invented trim later?")), "a deferred decision is not an open question");
+  assert.equal(result.alpha.deferred, "1 decision deferred, next on Jan 15");
+  assert.equal(result.alpha.deferredAfterList, true, "the deferred line follows the open question list");
   assert.equal(result.alpha.link, "#/board?secondmate=alpha-mate");
   assert.equal(result.alpha.childLinks, 0);
   assert.doesNotMatch(result.alpha.text, /long invented charter|invented scope description/);
   assert.equal(result.beta.host, "box-b");
+  assert.equal(result.beta.state, "waiting");
+  assert.equal(result.beta.stateRaw, "externally_held");
+  assert.equal(result.beta.deferred, "");
   assert.match(result.beta.last, /last activity .+ ago/);
   assert.equal(result.gamma.host, "host not known");
   assert.equal(result.gamma.state, "state not known");
+  assert.equal(result.gamma.stateRaw, "");
   assert.match(result.gamma.last, /not known/);
   assert.equal(result.delta.host, "box-d");
-  assert.equal(result.delta.state, "state not known");
-  assert.match(result.delta.last, /last activity not known/);
+  assert.equal(result.delta.state, "waiting");
+  assert.equal(result.delta.stateRaw, "captain_decision");
+  assert.equal(result.delta.questionCount, "0");
+  assert.deepEqual(result.delta.questions, []);
+  assert.equal(result.delta.deferred, "1 decision deferred, next on Jan 15");
+  assert.match(result.delta.text, /No open questions\./);
+  assert.match(result.delta.last, /last activity .+ ago/);
 
-  assert.deepEqual(result.quotaProviders, ["Harbor", "Quarry"]);
+  assert.deepEqual(result.quotaProviders, ["Harbor", "Quarry", "Tide", "Meadow", "Crest", "Dune", "Reef"]);
   assert.match(result.quotaText, /67% left/);
+  assert.match(result.quotaText, /0% left/);
+  assert.match(result.quotaText, /50% left/);
+  assert.match(result.quotaText, /100% left/);
   assert.match(result.quotaText, /resets/);
   assert.match(result.quotaText, /measured .+ ago/);
   assert.doesNotMatch(result.quotaText, /Hidden|signed out/);
+  const quotaCards = Object.fromEntries(result.quotaCards.map((card) => [card.provider, card]));
+  const expectedBars = [
+    ["Harbor", 67, "67%", "rgb(47, 107, 79)", "fm-badge--online"],
+    ["Quarry", 82, "82%", "rgb(47, 107, 79)", "fm-badge--online"],
+    ["Tide", 0, "0%", "rgb(192, 69, 42)", "fm-badge--danger"],
+    ["Meadow", 50, "50%", "rgb(47, 107, 79)", "fm-badge--online"],
+    ["Crest", 100, "100%", "rgb(47, 107, 79)", "fm-badge--online"],
+    ["Dune", 25, "25%", "rgb(224, 165, 46)", "fm-badge--warn"],
+    ["Reef", 10, "10%", "rgb(192, 69, 42)", "fm-badge--danger"],
+  ];
+  for (const [provider, left, width, background, badgeClass] of expectedBars) {
+    const card = quotaCards[provider];
+    assert.ok(card?.bar, `${provider} has a quota bar`);
+    assert.equal(card.badgeText, `${left}% left`, `${provider} badge shows what is left`);
+    assert.match(card.badgeClass, new RegExp(badgeClass), `${provider} badge colour`);
+    assert.equal(card.bar.role, "progressbar", `${provider} bar is a progress bar`);
+    assert.equal(card.bar.label, `${left}% left`, `${provider} bar label matches the value left`);
+    assert.equal(card.bar.now, String(left), `${provider} bar value matches what is left`);
+    assert.equal(card.bar.min, "0");
+    assert.equal(card.bar.max, "100");
+    assert.equal(card.bar.width, width, `${provider} bar fills with what is left`);
+    assert.equal(card.bar.background, background, `${provider} bar colour follows what is left`);
+  }
+  const emptyBar = quotaCards.Tide.bar;
+  assert.ok(emptyBar.trackWidth > 0 && emptyBar.trackHeight > 0, "an empty quota bar stays visible");
+  assert.equal(emptyBar.segWidth, 0, "0% left is an empty bar");
   assert.equal(result.slotSection, false, "an unmeasured slot section is removed");
   assert.doesNotMatch(result.quotaText, /SlotBox/);
   for (const viewport of ["375x812x1", "1440x900x1"]) {
@@ -277,6 +348,87 @@ test("Fleet shows machines, active workers, phone tests, secondmates, and quota 
     }`), 8_000, `Fleet layout at ${viewport}`);
     assert.ok(layout.scrollW <= layout.innerW, `Fleet fits at ${viewport} (${layout.scrollW} > ${layout.innerW})`);
   }
+});
+
+test("Fleet shows plain words for every second mate state and keeps the raw value in data-mate-state", async (t) => {
+  skipIfNoAxi(t);
+  const home = await mkdtemp(join(tmpdir(), "fr-fleet-states-"));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const registryPath = join(home, "data", "secondmates.md");
+  await writeFile(registryPath, (await readFile(registryPath, "utf8"))
+    + "- epsilon-mate - Invented idle mate. (host: box-e; root: homes/box-e/root; home: homes/epsilon-mate; scope: demo work; projects: demo; added 2026-12-03)\n"
+    + "- zeta-mate - Invented unlisted state mate. (host: box-z; root: homes/box-z/root; home: homes/zeta-mate; scope: demo work; projects: demo; added 2026-12-03)\n");
+  const summary = (homePath, state) => JSON.stringify({
+    schema: "fm-secondmate-home-summary.v1",
+    home: homePath,
+    state,
+    generated: "2026-12-21T21:52:50Z",
+    generated_epoch: 1797889970,
+    valid: true,
+    reason: null,
+    active_children: [],
+    holds: [],
+    decisions_open: [],
+    queued: [],
+    landed: [],
+    endpoints: [],
+    counts: { active_children: 0, decisions_open: 0, holds: 0, queued: 0, landed: 0, endpoints: 0 },
+    omitted: {},
+  });
+  await writeFile(join(home, "state", "secondmate-summary-cache", "epsilon.json"), summary("homes/epsilon-mate", "no_active_work"));
+  await writeFile(join(home, "state", "secondmate-summary-cache", "zeta.json"), summary("homes/zeta-mate", "sideways_state"));
+  const server = await startServer(home);
+  t.after(async () => {
+    server.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  });
+  axi("emulate", "--viewport", "1440x900x1");
+  openPage(`${server.url}/#/fleet`);
+  const result = await waitFor(() => axiEval(`() => {
+    const read = (name) => {
+      const panel = document.querySelector('[data-secondmate="' + name + '"]');
+      if (!panel) return null;
+      const badge = panel.querySelector("[data-mate-state]");
+      return { state: badge?.textContent ?? "", raw: badge?.getAttribute("data-mate-state") ?? "" };
+    };
+    const values = {
+      alpha: read("alpha-mate"),
+      beta: read("beta-mate"),
+      epsilon: read("epsilon-mate"),
+      gamma: read("gamma-mate"),
+      zeta: read("zeta-mate"),
+    };
+    return Object.values(values).every(Boolean) ? values : null;
+  }`), 10_000, "the second mate state labels");
+  assert.deepEqual(result.alpha, { state: "working", raw: "active_child_work" });
+  assert.deepEqual(result.beta, { state: "waiting", raw: "externally_held" });
+  assert.deepEqual(result.epsilon, { state: "idle", raw: "no_active_work" });
+  assert.deepEqual(result.gamma, { state: "state not known", raw: "" });
+  assert.deepEqual(result.zeta, { state: "sideways state", raw: "sideways_state" });
+});
+
+test("Fleet shows the Provider switches box only when a quota file records a switch", async (t) => {
+  skipIfNoAxi(t);
+  const home = await mkdtemp(join(tmpdir(), "fr-fleet-switches-"));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const quotaPath = join(home, "data", "quota.json");
+  const quota = JSON.parse(await readFile(quotaPath, "utf8"));
+  quota.switches = [{ task: "invented-switch", at: 1797889950, from: "Harbor", to: "Quarry", reason: "invented reason" }];
+  await writeFile(quotaPath, JSON.stringify(quota));
+  const server = await startServer(home);
+  t.after(async () => {
+    server.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  });
+  axi("emulate", "--viewport", "1440x900x1");
+  openPage(`${server.url}/#/fleet`);
+  const result = await waitFor(() => axiEval(`() => {
+    const box = document.querySelector("[data-provider-switches]");
+    if (!box) return null;
+    return { heading: box.querySelector("h3")?.textContent ?? "", text: box.textContent };
+  }`), 10_000, "the Provider switches box");
+  assert.equal(result.heading, "Provider switches");
+  assert.match(result.text, /invented-switch: Harbor → Quarry at .* · invented reason/);
 });
 
 test("Fleet shows the last finished phone run and no active workers when idle", async (t) => {

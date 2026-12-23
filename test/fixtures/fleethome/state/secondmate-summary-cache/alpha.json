@@ -13,15 +13,17 @@
     {"id": "orphan-hold", "title": "Omitted blocker", "reason": "blocked", "source": "child", "blocked_by_ids": ["missing-ticket"], "unresolved_blocker_ids": ["missing-ticket"]}
   ],
   "decisions_open": [
-    {"id": "d1", "summary": "Approve the invented budget?", "hold_kind": "captain", "since": "2026-12-20"}
+    {"id": "d1", "summary": "Approve the invented budget?", "hold_kind": "captain", "since": "2026-12-20"},
+    {"id": "d2", "key": "alpha-dated", "summary": "Choose the invented trim later?", "hold_kind": "captain", "since": "2026-12-21"}
   ],
   "queued": [
-    {"id": "alpha-queued", "title": "Invented queued alpha ticket", "question": null, "blocked_by": null, "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": null, "hold_kind": null, "hold_until": null, "hold_bucket": null, "hold_age_days": 1, "captain_actionable": false, "repo": "demo-two", "kind": "ship", "since": "2026-12-20"}
+    {"id": "alpha-queued", "title": "Invented queued alpha ticket", "question": null, "blocked_by": null, "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": null, "hold_kind": null, "hold_until": null, "hold_bucket": null, "hold_age_days": 1, "captain_actionable": false, "repo": "demo-two", "kind": "ship", "since": "2026-12-20"},
+    {"id": "alpha-dated", "title": "Invented dated alpha ticket", "question": null, "blocked_by": null, "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": "Captain answered Later: choose the invented trim", "hold_kind": "captain", "hold_until": "2027-01-15", "hold_bucket": "dated", "hold_age_days": 2, "captain_actionable": true, "repo": "demo-two", "kind": "ship", "since": "2026-12-20"}
   ],
   "landed": [],
   "endpoints": [
     {"id": "remote-worker", "state": "working", "source": "pane"}
   ],
-  "counts": {"active_children": 1, "decisions_open": 1, "holds": 1, "queued": 1, "landed": 0, "endpoints": 1},
+  "counts": {"active_children": 1, "decisions_open": 2, "holds": 1, "queued": 2, "landed": 0, "endpoints": 1},
   "omitted": {}
 }

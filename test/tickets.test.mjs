@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildTicketSet, buildThinTicket, stageFromBacklogSection, epochFromDateOnly, decodeHoldReason } from "../lib/tickets.mjs";
-import { buildTask, buildWindowInsights } from "../lib/model.mjs";
+import { buildFleet, buildTask, buildWindowInsights } from "../lib/model.mjs";
 import { resolveSpendValidation } from "../lib/saved.mjs";
 
 const NOW = 1797890000;
@@ -612,4 +612,58 @@ test("cache hit rates use only paired input and cache-read measurements", () => 
   assert.equal(insights.totals.tokensIn, 200);
   assert.equal(insights.totals.cacheRead, 120);
   assert.equal(insights.totals.cacheHitPct, 80);
+});
+
+test("buildFleet defers decisions linked by key or ticket id and opens them on the date", () => {
+  const home = "homes/dated-mate";
+  const queued = (id, holdUntil) => ({
+    id,
+    title: `Ticket ${id}`,
+    question: null,
+    blockedBy: [],
+    unresolvedBlockerIds: [],
+    blockedReason: null,
+    holdReason: "Captain answered Later",
+    holdKind: "captain",
+    holdUntil,
+    holdBucket: "dated",
+    holdAgeDays: 1,
+    captainActionable: true,
+    repo: null,
+    kind: "ship",
+    since: "2026-12-20",
+  });
+  const decisions = [
+    { id: "d-missing", question: "No ticket", holdKind: "captain", holdUntil: null, since: "2026-12-20" },
+    { id: "d-words", question: "Ticket t-key", holdKind: "captain", holdUntil: null, since: "2026-12-20" },
+    { id: "d-key", key: "t-key", question: "Deferred by key", holdKind: "captain", holdUntil: null, since: "2026-12-20" },
+    { id: "d-ticket", ticketId: "t-id", question: "Deferred by ticket id", holdKind: "captain", holdUntil: null, since: "2026-12-20" },
+    { id: "t-self", question: "Deferred by own id", holdKind: "captain", holdUntil: null, since: "2026-12-20" },
+  ];
+  const summary = makeSummary({
+    home,
+    state: "captain_decision",
+    queued: [queued("t-key", "2027-01-15"), queued("t-id", "2027-01-15"), queued("t-self", "2027-01-15")],
+    decisionsOpen: decisions,
+  });
+  const registry = [{ name: "dated-mate", host: "box-a", home }];
+  const build = (now) => {
+    const set = buildTicketSet({
+      statusTickets: [],
+      registry,
+      summaries: [summary],
+      backlogSections: [],
+      spendRowsByTask: new Map(),
+      recordNames: new Set(),
+      now,
+    });
+    const extras = new Map([[home, { holds: [], decisions: decisions.map((decision) => ({ ...decision, at: epochFromDateOnly(decision.since) })) }]]);
+    return buildFleet(set.tickets, [], registry, [summary], now, extras).secondmates[0];
+  };
+  const before = build(NOW);
+  assert.deepEqual(before.openQuestions.map((question) => question.text), ["No ticket", "Ticket t-key"]);
+  assert.deepEqual(before.deferredQuestions, { count: 3, nextAt: epochFromDateOnly("2027-01-15") });
+  const onDate = build(epochFromDateOnly("2027-01-15"));
+  assert.deepEqual(onDate.openQuestions.map((question) => question.text), ["No ticket", "Ticket t-key", "Deferred by key", "Deferred by ticket id", "Deferred by own id"]);
+  assert.deepEqual(onDate.deferredQuestions, { count: 0, nextAt: null });
 });

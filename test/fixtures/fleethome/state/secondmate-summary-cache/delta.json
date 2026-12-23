@@ -1,0 +1,21 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "home": "homes/delta-mate",
+  "state": "captain_decision",
+  "generated": "2026-12-21T21:52:50Z",
+  "generated_epoch": 1797889970,
+  "valid": true,
+  "reason": null,
+  "active_children": [],
+  "holds": [],
+  "decisions_open": [
+    {"id": "dd1", "ticket_id": "delta-dated", "summary": "Decide the invented later trim?", "hold_kind": "captain", "since": "2026-12-21"}
+  ],
+  "queued": [
+    {"id": "delta-dated", "title": "Invented dated delta ticket", "question": null, "blocked_by": null, "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": "Captain answered Later: decide the invented trim", "hold_kind": "captain", "hold_until": "2027-01-15", "hold_bucket": "dated", "hold_age_days": 1, "captain_actionable": true, "repo": "demo", "kind": "ship", "since": "2026-12-20"}
+  ],
+  "landed": [],
+  "endpoints": [],
+  "counts": {"active_children": 0, "decisions_open": 1, "holds": 0, "queued": 1, "landed": 0, "endpoints": 0},
+  "omitted": {}
+}

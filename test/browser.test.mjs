@@ -467,6 +467,7 @@ test("the fleet view shows machines, phone tests, secondmates, quota, and the fi
           return {
             host: panel.querySelector("[data-mate-host]")?.textContent ?? "",
             state: panel.querySelector("[data-mate-state]")?.textContent ?? "",
+            stateRaw: panel.querySelector("[data-mate-state]")?.getAttribute("data-mate-state") ?? "",
             active: panel.querySelector("[data-mate-active]")?.textContent ?? "",
             waiting: panel.querySelector("[data-mate-waiting]")?.textContent ?? "",
             last: panel.querySelector("[data-mate-last]")?.textContent ?? "",
@@ -502,6 +503,7 @@ test("the fleet view shows machines, phone tests, secondmates, quota, and the fi
             old: card.dataset.quotaOld,
             text: card.textContent,
           })),
+          switchesBox: Boolean(document.querySelector("[data-provider-switches]")),
           switchesText: document.querySelector("[data-provider-switches]")?.textContent ?? "",
           quotaMarkers: document.querySelectorAll(".fr-quota__marker").length,
         };
@@ -526,7 +528,8 @@ test("the fleet view shows machines, phone tests, secondmates, quota, and the fi
   assert.match(result.phoneText, /No tickets wait for phones\./);
 
   assert.equal(result.harrier.host, "heron");
-  assert.match(result.harrier.state, /active child work/);
+  assert.equal(result.harrier.state, "working");
+  assert.equal(result.harrier.stateRaw, "active_child_work");
   assert.match(result.harrier.active, /2 active/);
   assert.match(result.harrier.waiting, /3 waiting/);
   assert.doesNotMatch(result.harrier.last, /not known/);
@@ -536,10 +539,15 @@ test("the fleet view shows machines, phone tests, secondmates, quota, and the fi
   assert.equal(result.harrier.link, "#/board?secondmate=harrier");
 
   assert.equal(result.kestrel.host, "otter");
+  assert.equal(result.kestrel.state, "needs your answer");
+  assert.equal(result.kestrel.stateRaw, "captain_decision");
   assert.ok(result.kestrel.questions.some((text) => /Approve the spring survey budget\?/.test(text)));
   assert.equal(result.robin.host, "host not known");
   assert.equal(result.robin.state, "state not known");
+  assert.equal(result.robin.stateRaw, "");
   assert.match(result.robin.last, /not known/);
+  assert.equal(result.plover.state, "waiting");
+  assert.equal(result.plover.stateRaw, "externally_held");
   assert.equal(result.plover.text.includes("Summary records disagree: in-flight backlog item has terminal child state: plover-hold=done"), true);
 
   assert.match(result.slotText, /Qwen/, "slot capacity names the Qwen cap");
@@ -583,7 +591,8 @@ test("the fleet view shows machines, phone tests, secondmates, quota, and the fi
   assert.equal(unmeasuredQuota.state, "not_measured");
   assert.match(unmeasuredQuota.text, /not measurable/);
   assert.doesNotMatch(unmeasuredQuota.text, /% left|runway [0-9]/);
-  assert.match(result.switchesText, /No confirmed source for provider-switch markers/);
+  assert.equal(result.switchesBox, false, "no empty Provider switches box is shown");
+  assert.equal(result.switchesText, "");
   assert.doesNotMatch(result.quotaText, /kite-alpha moved/);
   assert.equal(result.quotaMarkers, 0);
 });
@@ -1370,12 +1379,14 @@ test("a readable disagreeing summary marks its home and keeps its tickets", asyn
       if (!panel) return null;
       return {
         badges: [...panel.querySelectorAll(".fm-badge")].map((badge) => badge.textContent.trim()),
+        stateRaw: panel.querySelector("[data-mate-state]")?.getAttribute("data-mate-state") ?? "",
         text: panel.textContent,
         childLinks: panel.querySelectorAll(".fr-mate__child").length,
         boardHref: panel.querySelector("[data-mate-board-link]")?.getAttribute("href") ?? "",
       };
     }`), 10_000, "the plover home panel");
-  assert.ok(result.badges.some((badge) => badge.endsWith("externally held")), "the home keeps its summary state");
+  assert.ok(result.badges.includes("waiting"), "the home shows the plain waiting state");
+  assert.equal(result.stateRaw, "externally_held", "the raw state stays in the data attribute");
   assert.ok(result.badges.includes("records disagree"), "the home clearly marks the disagreeing summary");
   assert.match(result.text, /Summary records disagree: in-flight backlog item has terminal child state: plover-hold=done/, "the home shows the reason");
   assert.equal(result.childLinks, 0, "the full child list is replaced by a board link");

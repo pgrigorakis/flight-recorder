@@ -2226,9 +2226,27 @@ function fleetView() {
       ? el("div", { class: "fr-phone-waits", "data-phone-waiting-list": "true" }, ...waitingNodes)
       : el("p", { class: "fr-panel__note", "data-no-phone-waiting": "true", text: "No tickets wait for phones." }),
   );
+  const mateStateText = (state) => {
+    const labels = {
+      captain_decision: "needs your answer",
+      active_child_work: "working",
+      externally_held: "waiting",
+      no_active_work: "idle",
+      unknown: "state not known",
+    };
+    if (!state) return "state not known";
+    return labels[state] ?? String(state).replaceAll("_", " ");
+  };
   const mateCard = (mate) => {
     const state = mate.summary?.state ?? mate.record?.state ?? null;
-    const stateText = state ? String(state).replaceAll("_", " ") : "state not known";
+    const questions = mate.openQuestions ?? [];
+    const deferred = mate.deferredQuestions ?? { count: 0, nextAt: null };
+    const stateText = state === "captain_decision" && deferred.count > 0 && questions.length === 0
+      ? "waiting"
+      : mateStateText(state);
+    const deferredText = deferred.count > 0
+      ? `${deferred.count} ${deferred.count === 1 ? "decision" : "decisions"} deferred${deferred.nextAt !== null && deferred.nextAt !== undefined ? `, next on ${fmtDay(deferred.nextAt, "UTC")}` : ""}`
+      : null;
     const last = Number.isFinite(mate.lastActivity)
       ? el(
           "span",
@@ -2237,7 +2255,6 @@ function fleetView() {
           el("span", { "data-age": mate.lastActivity, "data-ago": true, text: `${fmtAge(Math.max(0, nowSec() - mate.lastActivity))} ago` }),
         )
       : el("span", { class: "fr-meta-mono", "data-mate-last": "none", text: "last activity not known" });
-    const questions = mate.openQuestions ?? [];
     return el(
       "div",
       { class: "fr-panel fr-mate", "data-secondmate": mate.name },
@@ -2274,6 +2291,7 @@ function fleetView() {
               ),
             )
           : el("p", { class: "fr-panel__note", "data-no-mate-questions": "true", text: "No open questions." }),
+        deferredText ? el("p", { class: "fr-panel__note", "data-mate-deferred": deferred.count, text: deferredText }) : null,
       ),
       el("a", { class: "fm-btn fm-btn--sm fm-btn--ghost", href: `#/board?secondmate=${encodeURIComponent(mate.name)}`, "data-mate-board-link": true, text: "Open filtered board" }),
     );
@@ -2371,16 +2389,13 @@ const slots = fleet.slots;
     not_measured: "fm-badge--warn",
   };
   const quotaProviderState = (provider) => provider.state ?? (provider.measured ? "fresh" : "not_measured");
+  const quotaLeftColor = (left) => left <= 10 ? "var(--rust-500)" : left <= 25 ? "var(--gold-500)" : "var(--sea-500)";
   const quotaProviderCard = (provider, index) => {
     const state = quotaProviderState(provider);
     const measuredCurrent = provider.measured !== false && state === "fresh";
     const old = provider.old === true;
     const percent = provider.percentRemaining;
-    const fillPct = provider.usedPct !== null && provider.usedPct !== undefined
-      ? Math.min(100, Math.max(0, provider.usedPct))
-      : percent !== null && percent !== undefined
-        ? Math.min(100, Math.max(0, 100 - percent))
-        : null;
+    const leftPct = percent !== null && percent !== undefined ? Math.min(100, Math.max(0, percent)) : null;
     const percentBadgeClass = percent <= 10 ? "fm-badge--danger" : percent <= 25 ? "fm-badge--warn" : "fm-badge--online";
     const head = el(
       "div",
@@ -2454,11 +2469,19 @@ const slots = fleet.slots;
             })
           : null,
       ),
-      fillPct !== null
+      leftPct !== null
         ? el(
             "div",
-            { class: "fr-splitbar", style: { marginTop: "10px" } },
-            el("div", { class: "fr-splitbar__seg", style: { width: `${fillPct}%`, background: fillPct >= 90 ? "var(--rust-500)" : fillPct >= 75 ? "var(--gold-500)" : "var(--sea-500)" } }),
+            {
+              class: "fr-splitbar",
+              style: { marginTop: "10px" },
+              role: "progressbar",
+              "aria-label": `${Math.round(percent * 10) / 10}% left`,
+              "aria-valuenow": leftPct,
+              "aria-valuemin": 0,
+              "aria-valuemax": 100,
+            },
+            el("div", { class: "fr-splitbar__seg", style: { width: `${leftPct}%`, background: quotaLeftColor(leftPct) } }),
           )
         : null,
       provider.windows && provider.windows.length
@@ -2541,12 +2564,12 @@ const slots = fleet.slots;
             : quota.providers.length
               ? el("div", { class: "fr-callout", text: "All providers are signed out." })
               : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), "Quota files carry no provider windows."),
-        el(
-          "div",
-          { class: "fr-panel", style: { marginTop: "12px" }, "data-provider-switches": true },
-          el("h3", { text: "Provider switches" }),
-          quota.switches.length
-            ? el(
+        quota.switches.length
+          ? el(
+              "div",
+              { class: "fr-panel", style: { marginTop: "12px" }, "data-provider-switches": true },
+              el("h3", { text: "Provider switches" }),
+              el(
                 "div",
                 {},
                 ...quota.switches.map((marker) =>
@@ -2556,9 +2579,9 @@ const slots = fleet.slots;
                     text: `${marker.task}: ${marker.from ?? "?"} → ${marker.to ?? "?"} at ${fmtEpoch(marker.at)}${marker.reason ? ` · ${marker.reason}` : ""}`,
                   }),
                 ),
-              )
-            : el("p", { class: "fr-panel__note", style: { marginTop: 0 }, text: "No confirmed source for provider-switch markers; none are shown." }),
-        ),
+              ),
+            )
+          : null,
       )
     : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), `${quota.reason}.`);
     const slotHasMeasured = Boolean(slots?.available && (slots.caps ?? []).some((cap) => cap.measured === true));

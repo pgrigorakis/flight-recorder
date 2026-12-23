@@ -296,7 +296,7 @@ When a quota provider entry carries `runway`, Fleet shows that quota-axi result 
 
 A provider that is stale, unavailable, or not measurable is saved with that `state` and shows that state instead of a number. A signed-out provider is saved with the `signed_out` state, but Fleet shows no quota card for it; when every provider is signed out, Fleet shows a short sentence instead of the quota cards. When `quota-axi --json` fails, `data/quota.json` has `measured: false`, `measured_at`, and a short `reason`; Fleet shows that quota is not measured with its attempt time. Invalid JSON or malformed entries in slot or quota files appear in Health as parse errors and mark the source failed.
 
-Provider-switch markers have no confirmed source. The snapshot writes `switches: []`, and Fleet shows an honest empty state for provider switches unless another quota file supplies markers. Slot files can also list `hosts`, which Fleet shows as host badges when the slot section is shown.
+Provider-switch markers have no confirmed source. The snapshot writes `switches: []`, and Fleet shows the Provider switches box only when another quota file supplies markers. Slot files can also list `hosts`, which Fleet shows as host badges when the slot section is shown.
 
 ## Read-only guarantee
 
