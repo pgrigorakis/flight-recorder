@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readFile, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { parseMetaFile, parsePrFilesData, parseModelsData } from "../lib/parse.mjs";
+import { parseBacklogMd, parseMetaFile, parseModelsData, parsePrFilesData, parseStatusFile, parseSummaryCache, statusEntryPrUrls } from "../lib/parse.mjs";
 import { listDir, readOptional, writeJsonAtomic } from "../lib/io.mjs";
 import { normalizeProfile, spawnEpoch } from "../lib/saved.mjs";
 import { normalizePrUrl, PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
-import { createHomeStore } from "../lib/store.mjs";
+import { HISTORY_REL, isArchiveStatusName, isSafeHistoryName, pickHistoryCandidate } from "../lib/history.mjs";
+import { selectTicketSummaries, summaryTicketPrUrls } from "../lib/tickets.mjs";
 
 const GH_TIMEOUT_MS = 30_000;
 const PR_FILE_STATUSES = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
@@ -47,14 +48,96 @@ function parseArgs(argv) {
   return opts;
 }
 
-async function discoverPrUrls(home) {
-  const urls = new Set(await createHomeStore({ home }).scan({ collectPrUrls: true }));
-  const stateDir = join(home, "state");
-  for (const entry of (await listDir(stateDir)).filter((item) => item.isFile() && item.name.endsWith(".meta"))) {
-    const text = await readOptional(join(stateDir, entry.name));
-    if (text === null) continue;
-    for (const url of parseMetaFile(text, `state/${entry.name}`).prUrls) urls.add(url);
+function optionalHistory(error) {
+  if (["ENOENT", "EACCES", "EPERM", "ENOTDIR", "EISDIR", "ELOOP"].includes(error.code)) return null;
+  throw error;
+}
+
+async function archivedPrUrls(home, liveNames) {
+  const pools = new Map();
+  const add = async (homeId, task, file, origin) => {
+    if (homeId === "local" && liveNames.has(task)) return;
+    const info = await lstat(file).catch(optionalHistory);
+    if (!info?.isFile()) return;
+    const text = await readFile(file, "utf8").catch(optionalHistory);
+    if (text === null) return;
+    const key = `${homeId}\0${task}`;
+    if (!pools.has(key)) pools.set(key, []);
+    pools.get(key).push({ file, origin, entries: parseStatusFile(text, file).entries, mtimeMs: info.mtimeMs });
+  };
+  const directories = async (path) =>
+    ((await listDir(path).catch(optionalHistory)) ?? []).filter((entry) => entry.isDirectory() && isSafeHistoryName(entry.name));
+  const addArchives = async (homeId, dataDir, origin) => {
+    for (const task of await directories(dataDir)) {
+      if (homeId === "local" && liveNames.has(task.name)) continue;
+      const taskDir = join(dataDir, task.name);
+      for (const entry of (await listDir(taskDir).catch(optionalHistory)) ?? []) {
+        if (entry.isFile() && isArchiveStatusName(entry.name)) await add(homeId, task.name, join(taskDir, entry.name), origin);
+      }
+    }
+  };
+
+  await addArchives("local", join(home, "data"), "local-data");
+  const historyRoot = join(home, HISTORY_REL);
+  if ((await lstat(historyRoot).catch(optionalHistory))?.isDirectory()) {
+    for (const entry of await directories(historyRoot)) {
+      const stateDir = join(historyRoot, entry.name, "state");
+      const dataDir = join(historyRoot, entry.name, "data");
+      const stateInfo = await lstat(stateDir).catch(optionalHistory);
+      if (stateInfo?.isDirectory()) {
+        for (const status of (await listDir(stateDir).catch(optionalHistory)) ?? []) {
+          const task = status.name.slice(0, -".status".length);
+          if (status.isFile() && status.name.endsWith(".status") && isSafeHistoryName(task)) {
+            await add(entry.name, task, join(stateDir, status.name), "history-state");
+          }
+        }
+      }
+      if ((await lstat(dataDir).catch(optionalHistory))?.isDirectory()) {
+        await addArchives(entry.name, dataDir, "history-data");
+      }
+    }
   }
+  return [...pools.values()].flatMap((candidates) => pickHistoryCandidate(candidates).entries.flatMap(statusEntryPrUrls));
+}
+
+async function discoverPrUrls(home) {
+  const urls = new Set();
+  const liveNames = new Set();
+  const addUrls = (references) => {
+    for (const url of references) urls.add(url);
+  };
+  const stateDir = join(home, "state");
+  const dataDir = join(home, "data");
+  for (const entry of (await listDir(stateDir)).filter((item) => item.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
+    const path = join(stateDir, entry.name);
+    if (entry.name.endsWith(".meta")) {
+      const text = await readOptional(path);
+      if (text === null) continue;
+      addUrls(parseMetaFile(text, `state/${entry.name}`).prUrls);
+    } else if (entry.name.endsWith(".status") && !entry.name.startsWith(".")) {
+      const text = await readOptional(path);
+      if (text === null) continue;
+      liveNames.add(entry.name.slice(0, -".status".length));
+      addUrls(parseStatusFile(text, `state/${entry.name}`).entries.flatMap(statusEntryPrUrls));
+    }
+  }
+  for (const url of await archivedPrUrls(home, liveNames)) urls.add(url);
+  const backlog = await readOptional(join(dataDir, "backlog.md"));
+  if (backlog !== null) {
+    for (const section of parseBacklogMd(backlog, "data/backlog.md").sections) {
+      for (const item of section.items) addUrls(item.prUrls);
+    }
+  }
+  const summaryDir = join(stateDir, "secondmate-summary-cache");
+  const summaries = [];
+  for (const entry of (await listDir(summaryDir)).filter((item) => item.isFile() && item.name.endsWith(".json"))) {
+    const text = await readOptional(join(summaryDir, entry.name));
+    if (text === null) continue;
+    const file = `state/secondmate-summary-cache/${entry.name}`;
+    const { summary } = parseSummaryCache(text, file);
+    if (summary) summaries.push({ file, ...summary });
+  }
+  for (const summary of selectTicketSummaries(summaries).summaries) addUrls(summaryTicketPrUrls(summary));
   return [...urls].sort();
 }
 

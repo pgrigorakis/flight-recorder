@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, chmod } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, chmod, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -622,4 +622,19 @@ test("collector refreshes only accepted PR links from the selected log for each 
     assert.deepEqual(store.taskDetail(tickets[name].key).prFiles.map(({ url }) => url), [pr(id)], name);
   }
   assert.equal(snapshot.health.errorCount, 2);
+});
+
+test("collector writes both caches when dashboard-only inputs cannot be read", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  await symlink("branch-outcomes.jsonl", join(home, "state", "branch-outcomes.jsonl"));
+  await symlink("projects.md", join(home, "data", "projects.md"));
+  await put(home, "state/lantern.meta", "harness=pi\nmodel=atlas\n");
+  const url = "https://github.com/example-org/lantern/pull/78";
+  await put(home, "state/lantern.status", `done [at=100]: PR ${url}?view=1#files. Ignore ${url}-invalid\n`);
+  const result = await runCollect(workspace, 1000, {});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual((await readSaved(home, "pr-files.json")).prs.map((pr) => pr.url), [url]);
+  assert.equal((await readSaved(home, "models.json")).tasks.lantern.model, "atlas");
 });

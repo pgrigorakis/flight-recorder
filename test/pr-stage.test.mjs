@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,5 +136,83 @@ test("a merge in a later collection moves the ticket to Done/Merged", async () =
     assert.equal(next.endedAt, 1797850000);
   } finally {
     await writeFile(path, original);
+  }
+});
+
+test("a known open PR takes precedence over a Done backlog item", () => {
+  const task = ticket("lantern-shelved");
+  assert.equal(task.backlogDone, true);
+  assert.equal(task.prStatus.state, "open");
+  assert.equal(task.stage, "pr_ci");
+});
+
+test("separately reported PRs leave a gap between merge and the next report", async () => {
+  const path = join(home, "state", "lantern-two.status");
+  const original = await readFile(path, "utf8");
+  const pr = (id) => `https://github.com/example-org/lantern/pull/${id}`;
+  try {
+    await writeFile(path, [
+      `working [at=${at(5)}]: work started`,
+      `done [at=${at(4)}]: PR ${pr(58)}`,
+      `done [at=${at(3)}]: merged ${pr(58)}`,
+      `done [at=${at(2)}]: PR ${pr(59)}`,
+      `done [at=${at(1)}]: release notes filed`,
+    ].join("\n"));
+    const next = (await store.scan()).tasks.find((task) => task.name === "lantern-two");
+    assert.equal(next.stageSince, at(2));
+    assert.deepEqual(next.windows.ci, [[at(4), at(3)], [at(2), NOW]]);
+    assert.equal(next.split.ci, 3 * DAY);
+    assert.deepEqual(next.segments.map(({ stage }) => stage), ["working", "pr_ci", "done", "pr_ci"]);
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("a second PR with no merge time keeps the timeline through the final note", async () => {
+  const metaPath = join(home, "state", "lantern-merged.meta");
+  try {
+    await writeFile(metaPath, "pr=https://github.com/example-org/lantern/pull/53\n");
+    const next = (await store.scan()).tasks.find((task) => task.name === "lantern-merged");
+    assert.equal(next.stage, "done");
+    assert.equal(next.endedAt, 1797850000);
+    assert.deepEqual(next.windows.ci, [[at(3), 1797850000]]);
+    assert.equal(next.split.ci, 1797850000 - at(3));
+  } finally {
+    await rm(metaPath);
+  }
+});
+
+test("a legacy merge report settles only its valid PR reference", async () => {
+  const path = join(home, "state", "lantern-unknown.status");
+  const original = await readFile(path, "utf8");
+  const pr = "https://github.com/example-org/lantern/pull/55";
+  const scan = async (url) => {
+    await writeFile(path, `${original}done [at=${at(0.25)}]: done: hinge merged, see ${url}\n`);
+    return (await store.scan()).tasks.find((task) => task.name === "lantern-unknown");
+  };
+  try {
+    const malformed = await scan(pr + "-invalid");
+    assert.equal(malformed.stage, "pr_ci");
+    const merged = await scan(pr + "/files?view=1#diff.");
+    assert.equal(merged.stage, "done");
+    assert.equal(merged.endedAt, at(0.25));
+    assert.deepEqual(merged.prUrls, [pr]);
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("a malformed primary archive is reported even when live history wins", async () => {
+  const dir = join(home, "data", "lantern-plain");
+  try {
+    await mkdir(dir);
+    await writeFile(join(dir, "status.log"), "! malformed archive\ndone [at=100]: PR https://github.com/example-org/lantern/pull/51\n");
+    const next = await store.scan();
+    assert.equal(next.health.errors.find(({ file }) => file === "data/lantern-plain/status.log")?.line, 1);
+    const task = next.tasks.find(({ name }) => name === "lantern-plain");
+    assert.deepEqual(task.prUrls, []);
+    assert.equal(task.stage, "done");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
