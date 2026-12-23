@@ -1,0 +1,10 @@
+harness=claude
+model=invented-mate
+kind=secondmate
+mode=secondmate
+window=remote:delta-mate
+endpoint_task_id=delta-mate
+home=homes/delta-mate
+remote_host=box-d
+projects=demo
+project=proj/demo

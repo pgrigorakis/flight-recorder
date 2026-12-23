@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildTicketSet, buildThinTicket, stageFromBacklogSection, epochFromDateOnly, decodeHoldReason } from "../lib/tickets.mjs";
-import { buildTask, buildWindowInsights } from "../lib/model.mjs";
+import { buildFleet, buildTask, buildWindowInsights } from "../lib/model.mjs";
+import { parseStatusFile } from "../lib/parse.mjs";
 import { resolveSpendValidation } from "../lib/saved.mjs";
 
 const NOW = 1797890000;
@@ -612,4 +613,148 @@ test("cache hit rates use only paired input and cache-read measurements", () => 
   assert.equal(insights.totals.tokensIn, 200);
   assert.equal(insights.totals.cacheRead, 120);
   assert.equal(insights.totals.cacheHitPct, 80);
+});
+
+function makeQueued(id, holdUntil = null, holdBucket = null) {
+  return {
+    id,
+    title: `Ticket ${id}`,
+    question: null,
+    blockedBy: [],
+    unresolvedBlockerIds: [],
+    blockedReason: null,
+    holdReason: holdUntil ? "Captain answered Later" : null,
+    holdKind: holdUntil ? "captain" : null,
+    holdUntil,
+    holdBucket,
+    holdAgeDays: 1,
+    captainActionable: Boolean(holdUntil),
+    repo: null,
+    kind: "ship",
+    since: "2026-12-20",
+  };
+}
+
+function buildMate({ home, summary, record = null, decisions = [], now = NOW }) {
+  const registry = [{ name: home.split("/").pop().replace("-mate", "-mate"), host: "box-a", home }];
+  const set = buildTicketSet({
+    statusTickets: [],
+    registry,
+    summaries: [summary],
+    backlogSections: [],
+    spendRowsByTask: new Map(),
+    recordNames: new Set(),
+    now,
+  });
+  const extras = new Map([[home, { holds: [], decisions: decisions.map((decision) => ({ ...decision, at: epochFromDateOnly(decision.since) })) }]]);
+  return buildFleet(set.tickets, record ? [record] : [], registry, [summary], now, extras).secondmates[0];
+}
+
+test("buildFleet defers a status hold whose captain-hold key names a dated ticket", () => {
+  const home = "homes/dated-mate";
+  const ticketId = "prune-60-to-50";
+  const summary = makeSummary({
+    home,
+    state: "captain_decision",
+    queued: [makeQueued(ticketId, "2027-01-15", "dated")],
+    decisionsOpen: [],
+  });
+  const record = {
+    name: "dated-mate",
+    home,
+    state: "needs_you",
+    holds: [
+      { key: `captain-hold-${ticketId}-1`, stage: "needs_you", at: NOW - 100, text: "captain hold prune-60-to-50: choose the invented trim later", until: null },
+      { key: "captain-hold-missing-1", stage: "needs_you", at: NOW - 90, text: "captain hold missing: stays open", until: null },
+    ],
+    lastEvent: { state: "needs-decision", at: NOW - 100 },
+    lines: 2,
+  };
+  const before = buildMate({ home, summary, record, now: NOW });
+  assert.deepEqual(before.openQuestions.map((question) => question.text), ["captain hold missing: stays open"]);
+  assert.deepEqual(before.deferredQuestions, { count: 1, nextAt: epochFromDateOnly("2027-01-15") });
+  const onDate = buildMate({ home, summary, record, now: epochFromDateOnly("2027-01-15") });
+  assert.deepEqual(onDate.openQuestions.map((question) => question.text), [
+    "captain hold prune-60-to-50: choose the invented trim later",
+    "captain hold missing: stays open",
+  ]);
+  assert.deepEqual(onDate.deferredQuestions, { count: 0, nextAt: null });
+});
+
+test("buildFleet uses a status hold until date on the line as the decision's own date", () => {
+  const home = "homes/until-mate";
+  const ticketId = "tide-check";
+  const summary = makeSummary({
+    home,
+    state: "captain_decision",
+    queued: [makeQueued(ticketId)],
+    decisionsOpen: [],
+  });
+  const text = [
+    `working [at=${NOW - 200}]: start`,
+    `needs-decision [key=captain-hold-${ticketId}-1] [until=2027-01-20] [at=${NOW - 100}]: captain hold tide-check: wait for the later date`,
+    "",
+  ].join("\n");
+  const { entries, errors } = parseStatusFile(text, "state/until-mate.status");
+  assert.deepEqual(errors, []);
+  assert.equal(entries[1].until, "2027-01-20");
+  const build = (now) => {
+    const task = buildTask("until-mate", entries, { kind: "secondmate" }, { now });
+    const record = { name: "until-mate", home, state: task.stage, holds: task.holds, lastEvent: task.lastEvent, lines: entries.length };
+    return buildMate({ home, summary, record, now });
+  };
+  const before = build(NOW);
+  assert.deepEqual(before.openQuestions, []);
+  assert.deepEqual(before.deferredQuestions, { count: 1, nextAt: epochFromDateOnly("2027-01-20") });
+  const onDate = build(epochFromDateOnly("2027-01-20"));
+  assert.deepEqual(onDate.openQuestions.map((question) => question.text), ["captain hold tide-check: wait for the later date"]);
+  assert.deepEqual(onDate.deferredQuestions, { count: 0, nextAt: null });
+});
+
+test("buildFleet defers a summary decision by its own hold date until that date", () => {
+  const home = "homes/own-date-mate";
+  const summary = makeSummary({
+    home,
+    state: "captain_decision",
+    queued: [],
+    decisionsOpen: [
+      { id: "d1", question: "Approve?", holdKind: "captain", holdUntil: "2027-01-15", since: "2026-12-20" },
+    ],
+  });
+  const before = buildMate({ home, summary, decisions: summary.decisionsOpen, now: NOW });
+  assert.deepEqual(before.openQuestions, []);
+  assert.deepEqual(before.deferredQuestions, { count: 1, nextAt: epochFromDateOnly("2027-01-15") });
+  const onDate = buildMate({ home, summary, decisions: summary.decisionsOpen, now: epochFromDateOnly("2027-01-15") });
+  assert.deepEqual(onDate.openQuestions.map((question) => question.text), ["Approve?"]);
+  assert.deepEqual(onDate.deferredQuestions, { count: 0, nextAt: null });
+});
+
+test("buildFleet counts a decision once when summary and status hold both carry it", () => {
+  const home = "homes/dup-mate";
+  const summary = makeSummary({
+    home,
+    state: "captain_decision",
+    queued: [makeQueued("dup-deferred", "2027-01-15", "dated"), makeQueued("dup-open")],
+    decisionsOpen: [
+      { id: "dup-deferred", question: "Deferred from both sources", holdKind: "captain", holdUntil: null, since: "2026-12-20" },
+      { id: "dup-open", question: "Open from both sources", holdKind: "captain", holdUntil: null, since: "2026-12-20" },
+    ],
+  });
+  const record = {
+    name: "dup-mate",
+    home,
+    state: "needs_you",
+    holds: [
+      { key: "captain-hold-dup-deferred-1", stage: "needs_you", at: NOW - 100, text: "captain hold dup-deferred: later", until: null },
+      { key: "captain-hold-dup-open-1", stage: "needs_you", at: NOW - 90, text: "captain hold dup-open: now", until: null },
+    ],
+    lastEvent: { state: "needs-decision", at: NOW - 100 },
+    lines: 2,
+  };
+  const before = buildMate({ home, summary, record, decisions: summary.decisionsOpen, now: NOW });
+  assert.deepEqual(before.openQuestions.map((question) => question.text), ["Open from both sources"]);
+  assert.deepEqual(before.deferredQuestions, { count: 1, nextAt: epochFromDateOnly("2027-01-15") });
+  const onDate = buildMate({ home, summary, record, decisions: summary.decisionsOpen, now: epochFromDateOnly("2027-01-15") });
+  assert.deepEqual(onDate.openQuestions.map((question) => question.text), ["Deferred from both sources", "Open from both sources"]);
+  assert.deepEqual(onDate.deferredQuestions, { count: 0, nextAt: null });
 });

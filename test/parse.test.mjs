@@ -86,6 +86,14 @@ test("status line: invalid bare and bracketed deadlines preserve the status", ()
   }
 });
 
+test("status line: a bare date until is a valid deadline", () => {
+  for (const deadline of ["until 2027-01-15", "[until=2027-01-15]"]) {
+    const { entries, errors } = parseStatusFile(`needs-decision [key=hold-1] [at=1] ${deadline}: wait\n`, "f");
+    assert.deepEqual(errors, []);
+    assert.equal(entries[0].until, "2027-01-15");
+  }
+});
+
 test("status line: a bracketed until attribute carries the wait boundary", () => {
   const { entries, errors } = parseStatusFile("paused [wait=job] [until=2026-12-22T23:46Z] [at=1797982711]: waiting for the run\n", "f");
   assert.deepEqual(errors, []);

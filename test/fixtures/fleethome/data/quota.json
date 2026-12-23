@@ -22,6 +22,46 @@
       "runway": {"status": "through_reset"},
       "windows": [{"id": "weekly", "label": "week", "kind": "weekly", "resets_at": "2026-12-28T00:00:00Z", "percent_remaining": 82}]
     },
+    {
+      "provider": "Tide",
+      "measured": true,
+      "measured_at": 1797889980,
+      "state": "fresh",
+      "percent_remaining": 0,
+      "runway": {"status": "through_reset"}
+    },
+    {
+      "provider": "Meadow",
+      "measured": true,
+      "measured_at": 1797889980,
+      "state": "fresh",
+      "percent_remaining": 50,
+      "runway": {"status": "through_reset"}
+    },
+    {
+      "provider": "Crest",
+      "measured": true,
+      "measured_at": 1797889980,
+      "state": "fresh",
+      "percent_remaining": 100,
+      "runway": {"status": "through_reset"}
+    },
+    {
+      "provider": "Dune",
+      "measured": true,
+      "measured_at": 1797889980,
+      "state": "fresh",
+      "percent_remaining": 25,
+      "runway": {"status": "through_reset"}
+    },
+    {
+      "provider": "Reef",
+      "measured": true,
+      "measured_at": 1797889980,
+      "state": "fresh",
+      "percent_remaining": 10,
+      "runway": {"status": "through_reset"}
+    },
     {"provider": "Hidden", "measured": true, "measured_at": 1797889980, "state": "signed_out"}
   ],
   "switches": []
