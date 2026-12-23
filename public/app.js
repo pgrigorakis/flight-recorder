@@ -1143,7 +1143,7 @@ function gantt(task) {
       }
       return el("div", {}, el("p", { class: "fr-panel__note", "data-not-started": true, text: "Not started yet" }));
     }
-    return el("div", {}, emptyState("No timed status events yet", "Stage durations appear once the status log carries timestamps."), verificationNote);
+    return el("div", {}, emptyState("No measurable time in the saved history"), verificationNote);
   }
   const start = task.startedAt;
   const end = start + task.split.total;

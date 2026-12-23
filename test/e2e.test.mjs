@@ -141,7 +141,7 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
     "glider-fix": "done",
     "glider-trim-sweep": "paused",
     "kite-alpha": "needs_you",
-    "kite-beta": "pr_ci",
+    "kite-beta": "working",
     "kite-followup": "pr_ci",
     "kite-preflight": "done",
     "old-flight": "done",
@@ -600,7 +600,7 @@ test("appending a status line triggers a live SSE update and a refold", async ()
   const beta = taskBy(body, "kite-beta");
   assert.equal(beta.counts.lines, 7);
   assert.match(beta.lastEvent.text, /e2e live probe line/);
-  assert.equal(beta.stage, "pr_ci");
+  assert.equal(beta.stage, "working");
 });
 
 async function waitForChangeEvent(base = baseUrl) {

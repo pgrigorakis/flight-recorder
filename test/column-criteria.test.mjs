@@ -153,6 +153,32 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   assert.equal(byName["q-dated-blocked"].holds[0].text, "Wait for the date and the blocker");
 });
 
+test("current ordinary status pauses expose their deadline as a hold", async (t) => {
+  const home = await tempHome("fr-criteria-status-date-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const until = "2027-01-15T12:00:00Z";
+  const pause = (at) => `paused [until=${until}] [at=${at}]: Wait for the tide\n`;
+  await writeAt(join(home, "state", "local-date.status"), pause(NOW - 100));
+  await writeAt(join(home, "state", "secondmate-summary-cache", "shell.json"), JSON.stringify(summary({
+    generated_epoch: NOW - 50,
+    active_children: ["remote-date", "stale-date"].map((id) => ({
+      id, state: "paused", repo: "invented", name: id,
+    })),
+  })));
+  const history = join(home, "data", "flight-recorder", "history", "shell", "state");
+  await writeAt(join(history, "remote-date.status"), pause(NOW - 40));
+  await writeAt(join(history, "stale-date.status"), pause(NOW - 100));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const byName = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
+  for (const name of ["local-date", "remote-date"]) {
+    assert.equal(byName[name].stage, "paused", name);
+    assert.deepEqual(byName[name].holds.map(({ until, text }) => [until, text]), [
+      ["2027-01-15T12:00:00Z", "Wait for the tide"],
+    ], name);
+  }
+  assert.equal(byName["stale-date"].holds.length, 0);
+});
+
 test("waiting for phones stays in PR/CI only for an open PR with a [wait=phone] line", async (t) => {
   const home = await tempHome("fr-criteria-phone-");
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -161,7 +187,7 @@ test("waiting for phones stays in PR/CI only for an open PR with a [wait=phone] 
   await writeAt(join(home, "state", "phone-wait.status"), [
     `working [at=${NOW - 100}]: started`,
     `done [at=${NOW - 90}]: PR ready: ${openUrl}`,
-    `paused [wait=phone] [at=${NOW - 80}]: waiting for the phone test`,
+    `paused [wait=phone] [until=2027-01-15T12:00:00Z] [at=${NOW - 80}]: waiting for the phone test`,
     "",
   ].join("\n"));
   await writeAt(join(home, "state", "phone-text.status"), [
@@ -180,6 +206,7 @@ test("waiting for phones stays in PR/CI only for an open PR with a [wait=phone] 
   const byName = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
   assert.equal(byName["phone-wait"].stage, "pr_ci");
   assert.equal(byName["phone-wait"].waitingForPhones, true);
+  assert.equal(byName["phone-wait"].holds.length, 0);
   assert.equal(byName["phone-text"].stage, "paused");
   assert.equal(byName["phone-text"].waitingForPhones, false);
   assert.equal(byName["phone-nopr"].stage, "paused");
@@ -191,12 +218,14 @@ test("waiting for phones ignores a stale saved history line that a remote summar
   t.after(() => rm(home, { recursive: true, force: true }));
   const staleUrl = "https://github.com/example-org/invented/pull/12";
   const needsUrl = "https://github.com/example-org/invented/pull/13";
+  const pausedUrl = "https://github.com/example-org/invented/pull/15";
   const currentUrl = "https://github.com/example-org/invented/pull/14";
   await writeAt(join(home, "state", "secondmate-summary-cache", "shell.json"), JSON.stringify(summary({
     generated_epoch: NOW - 50,
     active_children: [
       { id: "remote-stale", state: "working", repo: "invented", name: "Remote stale", doing: `PR ready: ${staleUrl}` },
       { id: "remote-stale-needs", state: "needs-decision", repo: "invented", name: "Remote needs", doing: `PR ready: ${needsUrl}` },
+      { id: "remote-stale-paused", state: "paused", repo: "invented", name: "Remote paused", doing: `PR ready: ${pausedUrl}` },
       { id: "remote-current", state: "working", repo: "invented", name: "Remote current", doing: `PR ready: ${currentUrl}` },
     ],
   })));
@@ -210,19 +239,23 @@ test("waiting for phones ignores a stale saved history line that a remote summar
     `paused [wait=phone] [at=${NOW - 100}]: waiting for the phone test`,
     "",
   ].join("\n"));
+  await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-stale-paused.status"),
+    `paused [wait=phone] [at=${NOW - 100}]: waiting for the phone test\n`);
   await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-current.status"), [
     `working [at=${NOW - 90}]: started`,
     `paused [wait=phone] [at=${NOW - 40}]: waiting for the phone test`,
     "",
   ].join("\n"));
   await writeAt(join(home, "data", "flight-recorder", "pr-files.json"), prFiles([
-    [staleUrl, "open"], [needsUrl, "open"], [currentUrl, "open"],
+    [staleUrl, "open"], [needsUrl, "open"], [currentUrl, "open"], [pausedUrl, "open"],
   ]));
   const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
   const byName = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
   assert.equal(byName["remote-stale"].waitingForPhones, false);
   assert.equal(byName["remote-stale-needs"].stage, "needs_you");
   assert.equal(byName["remote-stale-needs"].waitingForPhones, false);
+  assert.equal(byName["remote-stale-paused"].stage, "paused");
+  assert.equal(byName["remote-stale-paused"].waitingForPhones, false);
   assert.equal(byName["remote-current"].waitingForPhones, true);
 });
 

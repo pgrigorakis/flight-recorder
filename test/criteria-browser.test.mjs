@@ -542,6 +542,8 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
       omitted: {},
     }));
     await writeAt(join(home, "state", "phone-wait.status"), `working [at=${NOW - 100}]: start\ndone [at=${NOW - 90}]: PR ready: ${phoneUrl}\npaused [wait=phone] [at=${NOW - 80}]: waiting for the phone test\n`);
+    await writeAt(join(home, "state", "dated-status.status"), `paused [until=2027-01-15T12:00:00Z] [at=${NOW - 60}]: Wait for the next tide\n`);
+    await writeAt(join(home, "state", "done-untimed.status"), "done: merged already\n");
     await writeAt(join(home, "state", "done-saved.status"), `done [at=${NOW - 50}]: merged already\n`);
     await writeAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
       version: 1,
@@ -570,6 +572,8 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
         pausedColumn: columnOf("tide-hold"),
         pausedText: paused?.querySelector(".fr-ticket__wait")?.textContent ?? "",
         pausedUntil: paused?.querySelector("[data-until]")?.getAttribute("data-until") ?? null,
+        statusPauseColumn: columnOf("dated-status"),
+        statusPauseText: cardOf("dated-status")?.querySelector(".fr-ticket__wait")?.textContent ?? "",
         blockedColumn: columnOf("blocked-child"),
         blockedText: blocked?.querySelector(".fr-ticket__wait")?.textContent ?? "",
         blockerHref: blockerLink?.getAttribute("href") ?? null,
@@ -586,6 +590,8 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.equal(board.pausedUntil, "2027-01-15");
     assert.match(board.pausedText, /2027-01-15/);
     assert.match(board.pausedText, /Wait for the tide — 15:00/);
+    assert.equal(board.statusPauseColumn, "paused");
+    assert.match(board.statusPauseText, /Until 2027-01-15T12:00:00Z.*Wait for the next tide/);
     assert.equal(board.blockedColumn, "blocked");
     assert.match(board.blockedText, /Waiting for/);
     assert.match(board.blockedText, /blocker-ticket/);
@@ -629,14 +635,15 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.match(donePage.timing, /^No history was saved for this ticket\.$/);
     assert.doesNotMatch(donePage.timing, /Not started yet/);
 
-    axi("open", `${url}/#/task/done-saved`);
-    const doneSavedPage = await waitFor(() => axiEval(`() => {
-      if (document.querySelector("#view h1")?.textContent !== "done-saved") return null;
-      const timing = document.querySelector('#view [data-timing="timeline"]')?.textContent ?? "";
-      return { timing };
-    }`), 10_000, "the done-saved ticket page");
-    assert.match(doneSavedPage.timing, /No timed status events yet/);
-    assert.doesNotMatch(doneSavedPage.timing, /No history was saved/);
+    for (const name of ["done-saved", "done-untimed"]) {
+      axi("open", `${url}/#/task/${name}`);
+      const savedPage = await waitFor(() => axiEval(`() => {
+        if (document.querySelector("#view h1")?.textContent !== ${JSON.stringify(name)}) return null;
+        const timing = document.querySelector('#view [data-timing="timeline"]')?.textContent ?? "";
+        return { timing };
+      }`), 10_000, `the ${name} ticket page`);
+      assert.match(savedPage.timing, /^No measurable time in the saved history/, name);
+    }
   });
 });
 

@@ -105,7 +105,7 @@ Saved history fills the timeline bar, cycle split, start, and end of a ticket th
 | 4 | Verifying | A test job that the worker started is running. |
 | 5 | Paused | It waits for a date, including the user's "later" answers, or for a planned event. |
 | 6 | Blocked | It waits for another ticket or for a problem to be solved. |
-| 7 | PR/CI | A pull request is open: its checks run, or it waits for a phone or an automatic merge. |
+| 7 | PR/CI | A pull request is open: its checks run, or it waits for a phone or an automatic merge. The `until` time on a `[wait=phone]` pause estimates the phone run, while the ticket hold date controls the Paused rule. |
 | 8 | Working | A worker is active on it. |
 | 9 | Queued | Nothing stops it; it waits for a free worker. |
 | 10 | Other | No rule matches, so it is an error that must be looked at. |
@@ -116,7 +116,7 @@ The facts behind the rules:
 - **Failed:** the newest worker outcome is failed and no active worker state overrides it.
 - **Needs you:** an open worker question, an undated captain hold, a cached hold with `captain_actionable`, or a finished local ticket with an open PR in a project whose `data/projects.md` entry has no `+yolo` tag when a `done` status line names that PR and the ticket does not wait for phones. A ticket from another machine uses only its hold and question signals.
 - **Verifying:** a newest `paused` line with `[wait=job]` that has no `until` time or a future valid `until` time, or a fresh live `run-step` working state. The existing deadline handling stays.
-- **Paused:** an open hold with a future date, including the user's later answers, or a newest status line that is an ordinary `paused`. An expired date is no hold. A ticket with both a future date and an unresolved blocker stays Paused and shows both reasons. A future date always wins, also when the ticket waits for phones. A newest ordinary `paused` line with `[wait=phone]` and an open PR is the one exception: it stays in PR/CI and is marked `waiting for phones`; no other text is used to guess it.
+- **Paused:** an open hold with a future date, including the user's later answers, or a newest status line that is an ordinary `paused`. An ordinary paused status shows its `until` time when present. A ticket with both a future hold date and an unresolved blocker stays Paused and shows both reasons. A future hold date takes priority over a phone wait. A current `paused` line with `[wait=phone]` and an open PR qualifies for PR/CI and gets the `waiting for phones` mark.
 - **Blocked:** a blocked status, a blocked hold, or unresolved blockers. For cached tickets, `unresolved_blocker_ids` name the real blockers; resolved blockers leave it Queued. The waiting reason is shown in plain words, with the name of the blocking ticket and a link when that ticket exists. Backlog hold text is decoded after the `fm-hold-v1:` prefix; UTF-8 text is decoded, and an undecodable value never appears as raw code.
 - **PR/CI:** an open pull request, also when its worker is active or queued, or when it waits for a phone or an automatic merge.
 - **Working:** a working status, summary state, endpoint state, or fresh live working state.
