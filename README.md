@@ -94,7 +94,7 @@ These rules apply to the tickets of every home. They apply only to a ticket that
 | PR state | Column |
 | --- | --- |
 | At least one PR is open | PR/CI |
-| No PR is open, and the state of at least one PR is not known | Done/Merged when the backlog or a summary’s landed list marks the ticket complete, or when `merged` status lines name all PRs with unknown states. Otherwise the ticket stays in PR/CI. The ticket detail says that the state is not known. |
+| No PR is open, and the state of at least one PR is not known | Done/Merged when the backlog, the done archive, or a summary’s landed list marks the ticket complete, or when `merged` status lines name all PRs with unknown states. Otherwise the ticket stays in PR/CI. The ticket detail says that the state is not known. |
 | All PRs are merged | Done/Merged |
 | A PR closed without a merge, and no PR is open or not known | Done/Merged. The ticket detail says that the PR was closed without a merge. |
 
