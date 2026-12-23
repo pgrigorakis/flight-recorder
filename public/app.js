@@ -1517,6 +1517,7 @@ function fleetView() {
         mate.host ? el("span", { class: "fm-badge fm-badge--info", text: mate.host }) : null,
         mate.unregistered ? el("span", { class: "fm-badge fm-badge--warn", text: "not in registry" }) : null,
         mate.summary?.state ? el("span", { class: "fm-badge fm-badge--neutral", text: mate.summary.state.replaceAll("_", " ") }) : el("span", { class: "fm-badge fm-badge--warn", text: "no cached summary" }),
+        mate.summary?.valid === false ? el("span", { class: "fm-badge fm-badge--warn", "data-summary-disagree": true, text: "records disagree" }) : null,
       ),
       el("div", { class: "fr-ticket__sub", text: mate.scope ?? mate.description ?? "" }),
       mate.summary
@@ -1529,6 +1530,9 @@ function fleetView() {
             el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.queuedCount} queued` }),
             el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.landedCount} landed` }),
           )
+        : null,
+      mate.summary?.valid === false
+        ? el("p", { class: "fr-panel__note fr-panel__note--warn", "data-summary-reason": true, text: `Summary records disagree: ${mate.summary.reason ?? "no reason recorded"}` })
         : null,
       decisions.length
         ? el(

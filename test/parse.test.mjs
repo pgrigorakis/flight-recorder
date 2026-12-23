@@ -62,6 +62,25 @@ test("status line: colon inside text does not cut the header", () => {
   assert.equal(entries[0].text, "first finding: run 42 is not a test failure");
 });
 
+test("status line: until time between attributes and colon is valid", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] [at=1797982711] until 2026-12-22T23:46Z: waiting for the run\n", "f");
+  assert.deepEqual(errors, []);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].at, 1797982711);
+  assert.equal(entries[0].until, "2026-12-22T23:46Z");
+  assert.equal(entries[0].text, "waiting for the run");
+});
+
+test("status line: an invalid until value is reported and other lines survive", () => {
+  const { entries, errors } = parseStatusFile("paused [at=1] until tomorrow: waiting\nworking [at=2]: ok\n", "f");
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].state, "working");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].line, 1);
+  assert.match(errors[0].message, /until/);
+});
+
 test("status line: unknown state is flagged", () => {
   const { entries } = parseStatusFile("weird-state [at=1]: x\n", "f");
   assert.equal(entries[0].unknown, true);

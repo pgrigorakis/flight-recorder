@@ -236,6 +236,36 @@ test("buildTicketSet warns on unknown backlog sections and duplicate cache homes
   assert.equal(iced.stage, null, "an unknown section yields no invented stage");
 });
 
+test("buildTicketSet keeps tickets from a readable summary whose records disagree", () => {
+  const set = buildTicketSet({
+    statusTickets: [],
+    registry: [{ name: "plover", host: "osprey", home: "homes/plover" }],
+    summaries: [
+      makeSummary({
+        home: "homes/plover",
+        state: "externally_held",
+        valid: false,
+        reason: "in-flight backlog item has terminal child state: broken-queued=done",
+        queued: [
+          { id: "broken-queued", title: "Queued item", question: null, blockedBy: [], blockedReason: null, holdReason: null, holdKind: null, holdUntil: null, holdBucket: null, holdAgeDays: 0, captainActionable: false, repo: null, kind: "ops", since: null },
+        ],
+        landed: [
+          { id: "broken-landed", title: "Landed item", kind: "ship", completionVerb: "merged", completionDate: "2026-12-20" },
+        ],
+      }),
+    ],
+    backlogSections: [],
+    spendRowsByTask: new Map(),
+    recordNames: new Set(),
+    now: NOW,
+  });
+  const byName = Object.fromEntries(set.tickets.map((ticket) => [ticket.name, ticket]));
+  assert.deepEqual(Object.keys(byName).sort(), ["broken-landed", "broken-queued"]);
+  assert.equal(byName["broken-queued"].stage, "queued");
+  assert.equal(byName["broken-landed"].stage, "done");
+  assert.equal(byName["broken-queued"].home, "homes/plover");
+});
+
 test("cycle split assigns every elapsed second once", () => {
   const now = 10000;
   const work = buildTask("work", [{ state: "working", at: 9000, text: "work" }], {}, { now });

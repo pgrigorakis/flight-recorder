@@ -133,7 +133,7 @@ test("the served page names an icon that decodes to an SVG document", async () =
 test("snapshot folds fixture tasks into stages with holds and counts", async () => {
   const { status, body } = await getJson("/api/snapshot");
   assert.equal(status, 200);
-  assert.equal(body.tasks.length, 24);
+  assert.equal(body.tasks.length, 26);
   const stages = Object.fromEntries(body.tasks.map((t) => [t.name, t.stage]));
   assert.deepEqual(stages, {
     "driftwood-scan": "needs_you",
@@ -160,6 +160,8 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
     kq1: "queued",
     kq2: "needs_you",
     kl1: "done",
+    "plover-hold": "queued",
+    "plover-landed": "done",
   });
 
   const alpha = taskBy(body, "kite-alpha");
@@ -268,6 +270,14 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.equal(landed.startedAt, 1797500000);
   assert.equal(landed.endedAt, 1797640000, "a finished secondmate ticket ends at its last saved event, not the summary time");
   assert.equal(landed.split.total, 140000);
+
+  const untilHistory = taskBy(body, "l2");
+  assert.equal(untilHistory.stage, "done");
+  assert.equal(untilHistory.historySaved, true, "a line with until <time> before the colon is valid history");
+  assert.equal(untilHistory.startedAt, 1797500000);
+  assert.equal(untilHistory.endedAt, 1797640000);
+  assert.deepEqual(untilHistory.segments.map((segment) => segment.stage), ["working", "paused", "working"]);
+  assert.deepEqual(untilHistory.split, { total: 140000, waiting: 0, verify: 0, ci: 0, agent: 120000, unattributed: 20000, measured: true });
 
   const active = taskBy(body, "k1");
   assert.equal(active.stage, "working", "the summary owns the active stage");
@@ -382,10 +392,10 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
     [null, true, 30_000, 50],
   ]);
 
-  assert.equal(w90.cycle.tasks, 10);
+  assert.equal(w90.cycle.tasks, 11);
   assert.equal(w90.cycle.p50.total, 150_000);
   assert.equal(w90.cycle.p90.total, 950_400);
-  assert.equal(w90.cycle.perTask.length, 10);
+  assert.equal(w90.cycle.perTask.length, 11);
   assert.deepEqual(w90.loops, {
     roundsTotal: 6,
     tasksWithRepeatRounds: 2,
@@ -422,6 +432,7 @@ test("fleet and registries come from home data only", async () => {
     [
       ["local", 14],
       ["heron", 5],
+      ["osprey", 2],
       ["otter", 5],
     ],
   );
@@ -457,6 +468,14 @@ test("fleet and registries come from home data only", async () => {
   assert.equal(kestrel.extraDecisions.length, 1);
   assert.equal(kestrel.children.length, 5);
   assert.equal(body.fleet.secondmates.find((m) => m.name === "robin").host, null);
+  const plover = body.fleet.secondmates.find((m) => m.name === "plover");
+  assert.equal(plover.summary.state, "externally_held");
+  assert.equal(plover.summary.valid, false);
+  assert.equal(plover.summary.reason, "in-flight backlog item has terminal child state: plover-hold=done");
+  assert.equal(plover.summary.queuedCount, 1);
+  assert.equal(plover.summary.landedCount, 1);
+  assert.equal(plover.children.length, 2, "a readable summary whose records disagree still lists its tickets");
+  assert.deepEqual(plover.children.map((child) => [child.name, child.stage]), [["plover-hold", "queued"], ["plover-landed", "done"]]);
 
   assert.deepEqual(body.projects.map((p) => p.name), ["paper-kites", "windsock", "glider"]);
   assert.equal(body.quota.available, true);
@@ -501,6 +520,7 @@ test("tickets merge across every source by home and task id", async () => {
   assert.ok(!names.has("ghost-wake"), "an outcome row never creates a ticket");
   assert.ok(!names.has("harrier"), "a secondmate record is never a ticket");
   assert.ok(names.has("c1") && names.has("k1"), "summary cache children become tickets");
+  assert.ok(names.has("plover-hold") && names.has("plover-landed"), "a readable summary whose records disagree still contributes tickets");
   assert.ok(names.has("kite-followup"), "a backlog item with spend rows merges into one ticket");
 
   const detail = await getJson("/api/task/orphan-survey");
@@ -1343,23 +1363,23 @@ test("a live local status file wins over saved history", async (t) => {
   assert.equal(detail.entries.length, 6, "task detail keeps the live status log");
 });
 
-test("a malformed saved history leaves the ticket unchanged and reports a Health error", async (t) => {
+test("a malformed saved history line is skipped and its other lines still fill the ticket", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "fr-malformed-history-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   await cp(FIXTURE_DIR, home, { recursive: true });
   const badHistory = "data/flight-recorder/history/local/state/orphan-survey.status";
   const badArchive = "data/orphan-survey/status.log";
-  await writeFile(join(home, badHistory), "working [at=100]: started\nbroken history line\n");
+  await writeFile(join(home, badHistory), "working [at=100]: started\nbroken history line\ndone [at=200]: finished\n");
   await mkdir(join(home, "data", "orphan-survey"), { recursive: true });
-  await writeFile(join(home, badArchive), "working [at=100]: started\nbroken archive line\n");
+  await writeFile(join(home, badArchive), "working [at=100]: started\nbroken archive line\ndone [at=200]: finished\n");
   await writeFile(join(home, "data", "flight-recorder", "history", "local", "state", "ghost-bad.status"), "not a status line\n");
   const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
   const orphan = taskBy(snapshot, "orphan-survey");
-  assert.equal(orphan.startedAt, null);
-  assert.equal(orphan.endedAt, null);
-  assert.equal(orphan.historySaved, false);
-  assert.equal(orphan.split.measured, false);
-  assert.equal(orphan.segments.length, 0);
+  assert.equal(orphan.startedAt, 100, "the good lines on either side of the malformed line are used");
+  assert.equal(orphan.endedAt, 200);
+  assert.equal(orphan.historySaved, true);
+  assert.equal(orphan.split.measured, true);
+  assert.deepEqual(orphan.segments.map((segment) => [segment.stage, segment.start, segment.end]), [["working", 100, 200]]);
   assert.ok(!snapshot.tasks.some((task) => task.name === "ghost-bad"));
   for (const [file, line] of [[badHistory, 2], [badArchive, 2], ["data/flight-recorder/history/local/state/ghost-bad.status", 1]]) {
     const error = snapshot.health.errors.find((item) => item.file === file && item.severity === "error");
@@ -1367,6 +1387,33 @@ test("a malformed saved history leaves the ticket unchanged and reports a Health
     assert.equal(error.line, line);
   }
   assert.equal(snapshot.health.sources.find((source) => source.name === "saved history").ok, false);
+});
+
+test("an unreadable local history file leaves the ticket as it was", async (t) => {
+  if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
+  const home = await mkdtemp(join(tmpdir(), "fr-unreadable-history-"));
+  const archive = "data/orphan-survey/status.log";
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  await mkdir(join(home, "data", "orphan-survey"), { recursive: true });
+  await writeFile(join(home, archive), "working [at=100]: started\ndone [at=200]: finished\n");
+  await chmod(join(home, archive), 0o000);
+  const unreadable = await createHomeStore({ home, nowRef: NOW }).scan();
+  await rm(join(home, "data", "orphan-survey"), { recursive: true, force: true });
+  const missing = await createHomeStore({ home, nowRef: NOW }).scan();
+  const timeline = (snap) => {
+    const task = taskBy(snap, "orphan-survey");
+    return {
+      historySaved: task.historySaved,
+      startedAt: task.startedAt,
+      endedAt: task.endedAt,
+      segments: task.segments,
+      split: task.split,
+    };
+  };
+  assert.equal(timeline(unreadable).historySaved, false, "an unreadable history file does not count as saved history");
+  assert.deepEqual(timeline(unreadable), timeline(missing));
+  assert.equal(unreadable.health.errors.find((error) => error.file === archive)?.severity, "error");
 });
 
 test("saved history ignores symlinks and reads only regular files inside the history folder", async (t) => {
@@ -1436,7 +1483,7 @@ console.log(JSON.stringify({ first, second, changed: globalThis.__historyReads }
   const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, "--input-type=module", "-e", script], { encoding: "utf8", timeout: 30_000 });
   assert.equal(result.status, 0, result.stderr);
   const counts = JSON.parse(result.stdout.trim());
-  assert.equal(counts.first, 6, "the first scan reads each saved history file once");
+  assert.equal(counts.first, 7, "the first scan reads each saved history file once");
   assert.equal(counts.second, 0, "an unchanged scan does not read saved history files again");
   assert.deepEqual(counts.changed, ["kestrel/state/k1.status"], "only the changed history file is read again");
 });
