@@ -579,6 +579,7 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
         blockedText: blocked?.querySelector(".fr-ticket__wait")?.textContent ?? "",
         blockerHref: blockerLink?.getAttribute("href") ?? null,
         blockerTarget: blockerLink?.textContent ?? null,
+        blockerData: blockerLink?.getAttribute("data-blocker") ?? null,
         phoneColumn: columnOf("phone-wait"),
         phoneMark: phone?.querySelector("[data-waiting-for-phones]")?.textContent ?? null,
         otherColumn: columnOf("spend-orphan"),
@@ -595,10 +596,10 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.match(board.statusPauseText, /Until 2027-01-15T12:00:00Z.*Wait for the next tide/);
     assert.doesNotMatch(board.statusPauseBadges, /open hold/);
     assert.equal(board.blockedColumn, "blocked");
-    assert.match(board.blockedText, /The trim fixture is broken · Waiting for/);
-    assert.match(board.blockedText, /blocker-ticket/);
+    assert.match(board.blockedText, /The trim fixture is broken · Waiting for Blocker ticket/);
     assert.ok(!board.blockedText.includes("Hidden title reason"), "the title is not shown as the waiting reason");
     assert.equal(board.blockerTarget, "Blocker ticket");
+    assert.equal(board.blockerData, "blocker-ticket");
     assert.ok(board.blockerHref?.startsWith("#/task/blocker-ticket?home="), "the blocker links to the blocking ticket");
     assert.equal(board.phoneColumn, "pr_ci");
     assert.equal(board.phoneMark, "waiting for phones");
