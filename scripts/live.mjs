@@ -6,7 +6,6 @@ import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeJsonAtomic } from "../lib/io.mjs";
-import { createHomeStore } from "../lib/store.mjs";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const AGENT_PATH = join(ROOT, "live-agent.mjs");
@@ -203,7 +202,6 @@ async function main() {
       lastMessageAt: null,
       tasks: {},
       statuses: new Map(),
-      inbox: new Map(),
       lastBacklog: undefined,
       child: null,
       lastAnyAt: null,
@@ -216,7 +214,6 @@ async function main() {
     });
   }
 
-  const ticketStore = createHomeStore({ home: hubHome });
   let liveWriteChain = Promise.resolve();
   function buildLiveDoc() {
     const sourceDocs = {};
@@ -225,7 +222,6 @@ async function main() {
         connected: source.connected,
         lastMessageAt: source.lastMessageAt,
         tasks: { ...source.tasks },
-        inbox: Object.fromEntries(source.inbox),
       };
     }
     return { version: 1, updatedAt: liveUpdatedAt, sources: sourceDocs };
@@ -233,22 +229,7 @@ async function main() {
   function persistLive() {
     const doc = buildLiveDoc();
     liveWriteChain = liveWriteChain
-      .then(async () => {
-        if (Object.values(doc.sources).some((source) => Object.keys(source.inbox).length > 0)) {
-          const inboxes = Object.fromEntries(Object.keys(doc.sources).map((id) => [id, Object.create(null)]));
-          try {
-            await ticketStore.scan({
-              liveDataOverride: doc,
-              onSteering: (source, id, at) => { inboxes[source][id] = at; },
-            });
-            for (const [id, inbox] of Object.entries(inboxes)) doc.sources[id].inbox = inbox;
-          } catch (err) {
-            log(`cannot project steering times: ${err.message}`);
-            for (const source of Object.values(doc.sources)) delete source.inbox;
-          }
-        }
-        await writeJsonAtomic(flightDir, "live.json", doc);
-      })
+      .then(() => writeJsonAtomic(flightDir, "live.json", doc))
       .catch((err) => {
         log(`cannot write live.json: ${err.message}`);
       });
@@ -373,7 +354,7 @@ async function main() {
     runArgv(config.summary, "summary", (result) => {
       summaryRunning = false;
       if (stopping) return;
-      if (result.ok) recordChange();
+      if (result.ok) schedulePublish();
       maybeRunSummary();
     });
   }
@@ -612,28 +593,6 @@ async function main() {
         applyWorker(source, message);
         return;
       }
-      case "inbox": {
-        if (typeof message.id !== "string" || !SOURCE_ID_RE.test(message.id)) {
-          log(`source ${source.id}: ignored invalid inbox task id`);
-          return;
-        }
-        const at = message.at;
-        if (at === null) {
-          if (source.inbox.has(message.id)) {
-            source.inbox.delete(message.id);
-            recordChange();
-          }
-          return;
-        }
-        if (typeof at !== "number" || !Number.isFinite(at) || at < 0) {
-          log(`source ${source.id}: ignored malformed inbox time`);
-          return;
-        }
-        if (source.inbox.get(message.id) === at) return;
-        source.inbox.set(message.id, at);
-        recordChange();
-        return;
-      }
       default:
         log(`source ${source.id}: ignored unknown message type`);
     }
@@ -728,7 +687,6 @@ async function main() {
     }
     trackChild(child);
     source.child = child;
-    source.inbox.clear();
     source.lastAnyAt = Date.now();
     source.buffer = Buffer.alloc(0);
     source.pendingReplace = null;

@@ -543,6 +543,10 @@ test("api rejects unknown routes, bad methods, and traversal", async () => {
   assert.equal(missing.status, 404);
   const badName = await fetch(`${baseUrl}/api/task/%2e%2e%2fserver`, { signal: AbortSignal.timeout(5000) });
   assert.equal(badName.status, 400);
+  const badQueryName = await fetch(`${baseUrl}/api/task?id=..%2Fserver&home=local`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(badQueryName.status, 400);
+  const badHome = await fetch(`${baseUrl}/api/task?id=k1&home=homes%00evil`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(badHome.status, 400);
   const unknownApi = await fetch(`${baseUrl}/api/nope`, { signal: AbortSignal.timeout(5000) });
   assert.equal(unknownApi.status, 404);
   assert.equal(await rawGet("/..%2fserver.mjs"), 403);
@@ -759,7 +763,7 @@ test("same-named tickets keep their own detail and spend after source changes", 
   const outcomes = await readFile(outcomePath, "utf8");
   const alphaSpend = JSON.parse(spend.split("\n")[0]);
   const { body: initial } = await getJson("/api/snapshot");
-  const remoteKey = taskBy(initial, "c1").key;
+  const remoteTask = taskBy(initial, "c1");
   try {
     const event = await waitForChangeEvent();
     await writeFile(statusPath, "");
@@ -767,7 +771,7 @@ test("same-named tickets keep their own detail and spend after source changes", 
     await appendFile(outcomePath, JSON.stringify({ task: "c1", epoch: NOW, verdict: "routine", summary: "Fixture result" }) + "\n");
     assert.equal(await event.changed(), true);
     const local = (await getJson("/api/task/c1")).body;
-    const remote = (await getJson(`/api/task/${encodeURIComponent(remoteKey)}`)).body;
+    const remote = (await getJson(`/api/task?${new URLSearchParams({ id: remoteTask.name, home: remoteTask.home })}`)).body;
     assert.equal(local.task.home, "local");
     assert.equal(local.task.startedAt, null);
     assert.equal(local.task.split.measured, false);
@@ -1340,8 +1344,7 @@ test("saved history fills the task detail status log without changing current ow
   assert.equal(preflight.entries[0].state, "working");
   assert.equal(preflight.task.stage, "done");
   assert.deepEqual(preflight.task.holds, []);
-  const activeKey = encodeURIComponent("homes/kestrel\u0000k1");
-  const active = (await getJson(`/api/task/${activeKey}`)).body;
+  const active = (await getJson("/api/task?id=k1&home=homes%2Fkestrel")).body;
   assert.equal(active.entries.length, 3);
   assert.equal(active.task.stage, "working");
   assert.equal(active.task.endedAt, K1_SAVED_AT);

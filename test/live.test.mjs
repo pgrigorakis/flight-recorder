@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, utimes, writeFile, appendFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -808,18 +808,7 @@ test("a latest paused wait-job line shows Verifying while its until time has not
     await status("t-waiting", `waiting [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 300}]: idle\n`);
     await status("t-parked", `parked [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 300}]: idle\n`);
     await status("t-untimed-hold", `needs-decision [key=k3]: decide?\n${pause} [at=${NOW - 300}]: waiting\n`);
-    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
-      schema: "fm-secondmate-home-summary.v1",
-      home: "homes/relay",
-      generated_epoch: NOW - 150,
-      valid: true,
-      active_children: [{ id: "remote-phone", state: "working" }, { id: "remote-hold", state: "paused" }],
-    }));
-    for (const id of ["remote-phone", "remote-hold"]) {
-      const first = id === "remote-hold" ? `needs-decision [key=remote] [at=${NOW - 200}]: decide?` : `working [at=${NOW - 200}]: start`;
-      await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", `${id}.status`),
-        `${first}\n${pause} [at=${NOW - 100}]: waiting\n`);
-    }
+    await status("t-fraction", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 0.5)}: waiting\n`);
     await writeFileAt(join(home, LIVE_REL), liveDoc({
       local: {
         connected: true,
@@ -827,8 +816,7 @@ test("a latest paused wait-job line shows Verifying while its until time has not
         tasks: { "t-future": { state: "working", source: "pane", detail: "busy", readAt: NOW } },
       },
     }));
-    const store = createHomeStore({ home, nowRef: NOW });
-    const snap = await store.scan();
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
     const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
     assert.equal(stage("t-future"), "verifying");
     assert.equal(stage("t-no-until"), "paused", "a wait=job pause without an until boundary stays Paused");
@@ -843,250 +831,137 @@ test("a latest paused wait-job line shows Verifying while its until time has not
     assert.equal(stage("t-waiting"), "paused");
     assert.equal(stage("t-parked"), "paused");
     assert.equal(stage("t-untimed-hold"), "needs_you");
-    assert.equal(stage("remote-phone"), "verifying");
-    assert.equal(stage("remote-hold"), "needs_you");
-    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
-    for (const id of ["t-future", "remote-phone"]) {
-      assert.equal(expired.tasks.find((task) => task.name === id).stage, "paused");
-    }
+    assert.equal(stage("t-fraction"), "verifying", "the deadline keeps fractional precision");
+    const future = snap.tasks.find((task) => task.name === "t-future");
+    assert.deepEqual(future.segments.at(-1), { stage: "verifying", start: NOW - 100, end: NOW });
+    assert.equal(future.split.verify, 100);
+    assert.equal(future.verificationMeasured, true);
+    const untimed = snap.tasks.find((task) => task.name === "t-untimed");
+    assert.equal(untimed.segments.at(-1)?.stage, "verifying");
+    assert.ok(untimed.split.verify > 0);
     const held = snap.tasks.find((task) => task.name === "t-hold");
     assert.equal(held.holds.length, 1, "the open hold stays visible on the ticket");
+    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
+    assert.equal(expired.tasks.find((item) => item.name === "t-future").stage, "working", "the fresh worker state takes over after the deadline");
+    for (const id of ["t-passed", "t-untimed"]) {
+      const task = expired.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "paused");
+      assert.equal(task.segments.at(-1)?.stage, "paused");
+    }
+    const justAfter = await createHomeStore({ home, nowRef: NOW + 1 }).scan();
+    assert.equal(justAfter.tasks.find((task) => task.name === "t-fraction").stage, "paused", "the fractional deadline expires after its exact instant");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("a fresh steering inbox message reopens a finished ticket as Working", async () => {
-  const home = await tempDir("fr-reopen-");
+test("phone-test pauses use one status line for stage, bar, and split on local and remote tickets", async () => {
+  const home = await tempDir("fr-phone-paths-");
   try {
-    await mkdir(join(home, "state"), { recursive: true });
-    await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
-    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
-    await status("t-reopen", `working [at=${NOW - 700}]: start\ndone [at=${NOW - 600}]: shipped\n`);
-    await status("t-older", `done [at=${NOW - 100}]: shipped\n`);
-    await status("t-newer-line", `done [at=${NOW - 600}]: shipped\npaused [at=${NOW - 300}]: idle\n`);
-    await status("t-merged", `done [at=${NOW - 600}]: merged demo https://github.com/example-org/demo/pull/9\n`);
-    await status("t-new-cycle", `done [at=${NOW - 800}]: merged demo https://github.com/example-org/demo/pull/9\nworking [at=${NOW - 700}]: new cycle\ndone [at=${NOW - 600}]: PR ready https://github.com/example-org/demo/pull/12\n`);
-    await status("t-same-second", `done [at=${NOW - 300}]: shipped\n`);
-    await status("t-recorded-merge", `done [at=${NOW - 700}]: merged demo https://github.com/example-org/demo/pull/11\ndone [at=${NOW - 600}]: shipped\n`);
-    await status("t-closed", `done [at=${NOW - 600}]: shipped\n`);
-    await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
-      version: 1,
-      updated_at: NOW - 20,
-      prs: [
-        { url: "https://github.com/example-org/demo/pull/12", measured: true, state: "open", head: "a1b2c3", read_at: NOW - 20, files: [] },
-        { url: "https://github.com/example-org/demo/pull/9", measured: true, state: "merged", head: "a1b2c3", read_at: NOW - 20, files: ["src/app.js"] },
-        { url: "https://github.com/example-org/demo/pull/10", measured: true, state: "closed", head: "d4e5f6", read_at: NOW - 20, files: ["src/other.js"] },
-      ],
-    }));
-    await writeFileAt(join(home, "state", "t-closed.meta"), "pr=https://github.com/example-org/demo/pull/10\n");
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "relay", "state"), { recursive: true });
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const pause = `paused [wait=job] [until=${iso(NOW + 5)}]`;
+    await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] local-saved - Saved history ticket\n- [ ] held-phone - Held phone fixture (hold: Zml4dHVyZQ==) (hold-kind: captain) (hold-until: 2027-01-15)\n\n## Done\n- [x] archived-pause - Finished fixture\n- [x] archived-phone - Finished phone fixture\n");
+    await writeFileAt(join(home, "data", "local-saved", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
+    await writeFileAt(join(home, "data", "held-phone", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
+    await writeFileAt(join(home, "data", "archived-pause", "status.log"), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: old pause\n`);
+    await writeFileAt(join(home, "data", "archived-phone", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: old phone\n`);
     await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
       schema: "fm-secondmate-home-summary.v1",
       home: "homes/relay",
-      generated_epoch: NOW - 10,
+      generated_epoch: NOW - 150,
       valid: true,
-      landed: [{ id: "remote-closed", completion: { verb: "closed" } }, { id: "remote-reopen" }],
+      active_children: [{ id: "remote-phone", state: "working" }],
+      landed: [{ id: "remote-done" }],
     }));
-    for (const id of ["remote-closed", "remote-reopen"]) {
-      await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", `${id}.status`),
-        `working [at=${NOW - 700}]: start\ndone [at=${NOW - 600}]: shipped\n`);
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-phone.status"),
+      `working [at=${NOW - 200}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-done.status"),
+      `working [at=${NOW - 200}]: start\n${pause} [at=${NOW - 100}]: old\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    for (const id of ["local-saved", "remote-phone"]) {
+      const task = snap.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "verifying", id);
+      assert.equal(task.segments.at(-1)?.stage, "verifying", `${id} bar`);
+      assert.ok(task.segments.at(-1).end > task.segments.at(-1).start, `${id} verifying duration`);
+      assert.ok(task.split.verify > 0, `${id} split counts verifying`);
+      assert.equal(task.verificationMeasured, true, `${id} verification is measured`);
     }
-    await writeFileAt(join(home, LIVE_REL), liveDoc({
-      local: {
-        connected: true,
-        lastMessageAt: NOW - 5,
-        tasks: { "t-reopen": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 5 } },
-        inbox: {
-          "t-reopen": NOW - 300,
-          "t-older": NOW - 500,
-          "t-newer-line": NOW - 200,
-          "t-merged": NOW - 300,
-          "t-closed": NOW - 300,
-          "t-recorded-merge": NOW - 300,
-          "t-new-cycle": NOW - 300,
-          "t-same-second": NOW - 299.8,
-        },
-      },
-      relay: {
-        connected: true,
-        lastMessageAt: NOW - 5,
-        tasks: {},
-        inbox: { "remote-closed": NOW - 300, "remote-reopen": NOW - 300 },
-      },
-    }));
-    const store = createHomeStore({ home, nowRef: NOW });
-    const snap = await store.scan();
-    const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
-    assert.equal(stage("t-reopen"), "working");
-    assert.equal(stage("t-older"), "done");
-    assert.equal(stage("t-newer-line"), "paused");
-    assert.equal(stage("t-merged"), "done");
-    assert.equal(stage("t-closed"), "done");
-    assert.equal(stage("t-new-cycle"), "working");
-    assert.equal(stage("t-same-second"), "done");
-    assert.equal(stage("t-recorded-merge"), "done");
-    assert.equal(stage("remote-closed"), "done");
-    for (const id of ["t-reopen", "remote-reopen"]) {
-      const reopened = snap.tasks.find((task) => task.name === id);
-      assert.equal(reopened.stage, "working");
-      assert.equal(reopened.stageSince, NOW - 300);
-      assert.equal(reopened.endedAt, null);
-      assert.deepEqual(reopened.segments.at(-1), { stage: "working", start: NOW - 300, end: NOW });
-      assert.equal(reopened.split.agent, 400);
-      assert.equal(reopened.split.total, 700);
+    const remoteDone = snap.tasks.find((item) => item.name === "remote-done");
+    assert.equal(remoteDone.stage, "done");
+    assert.notEqual(remoteDone.segments.at(-1)?.stage, "verifying");
+    assert.equal(snap.tasks.find((item) => item.name === "held-phone").stage, "needs_you", "an open decision wins over Verifying");
+    for (const id of ["archived-pause", "archived-phone"]) {
+      const task = snap.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "done", "an old archived pause never moves a finished ticket");
+      assert.notEqual(task.segments.at(-1)?.stage, "verifying");
     }
-    const next = `paused [at=${NOW - 200}]: awaiting reply\n`;
-    await appendFile(join(home, "state", "t-reopen.status"), next);
-    await appendFile(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-reopen.status"), next);
-    await writeFileAt(join(home, LIVE_REL), liveDoc({
-      local: { connected: true, lastMessageAt: NOW, tasks: {}, inbox: { "t-reopen": NOW - 300 } },
-      relay: { connected: true, lastMessageAt: NOW, tasks: {}, inbox: { "remote-reopen": NOW - 300 } },
-    }));
-    const updated = await store.scan();
-    for (const id of ["t-reopen", "remote-reopen"]) {
-      const task = updated.tasks.find((item) => item.name === id);
-      assert.deepEqual(task.segments.find(({ start }) => start === NOW - 300),
-        { stage: "working", start: NOW - 300, end: NOW - 200 });
-      assert.equal(task.split.agent, 200);
+    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
+    for (const id of ["local-saved", "remote-phone"]) {
+      assert.equal(expired.tasks.find((item) => item.name === id).stage, "paused", `${id} after deadline never falls back to an older working source`);
     }
+    assert.equal(expired.tasks.find((item) => item.name === "archived-pause").stage, "done");
+    assert.equal(expired.tasks.find((item) => item.name === "archived-phone").stage, "done");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("a stale live link never reopens a finished ticket", async () => {
-  const home = await tempDir("fr-reopen-stale-");
+test("a paused phone-test line follows ordinary pause worker precedence after it expires", async () => {
+  const home = await tempDir("fr-phone-worker-");
   try {
     await mkdir(join(home, "state"), { recursive: true });
     await mkdir(join(home, "data"), { recursive: true });
-    await writeFileAt(join(home, "state", "t-reopen.status"), `done [at=${NOW - 600}]: shipped\n`);
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+    await status("expired-worker", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW - 50)}: waiting\n`);
+    await status("missing-worker", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: waiting\n`);
+    await status("invalid-worker", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until 2026-12-22T23:46: waiting\n`);
+    await status("expired-pane", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW - 50)}: waiting\n`);
     await writeFileAt(join(home, LIVE_REL), liveDoc({
       local: {
         connected: true,
-        lastMessageAt: NOW - 400,
-        tasks: {},
-        inbox: { "t-reopen": NOW - 300 },
+        lastMessageAt: NOW,
+        tasks: {
+          "expired-worker": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 5 },
+          "missing-worker": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 5 },
+          "invalid-worker": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 5 },
+          "expired-pane": { state: "working", source: "pane", detail: "busy", readAt: NOW - 5 },
+        },
       },
     }));
-    const store = createHomeStore({ home, nowRef: NOW });
-    const snap = await store.scan();
-    assert.equal(snap.tasks.find((task) => task.name === "t-reopen").stage, "done");
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
+    assert.equal(stage("expired-worker"), "verifying");
+    assert.equal(stage("missing-worker"), "verifying");
+    assert.equal(stage("invalid-worker"), "verifying");
+    assert.equal(stage("expired-pane"), "working");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("the agent reports steering inbox times and never reads message text", async () => {
-  const root = await tempDir("fr-agent-inbox-");
-  const home = join(root, "home");
+test("an invalid until reports one Health error and keeps the full status line", async () => {
+  const home = await tempDir("fr-invalid-until-");
   try {
-    await mkdir(join(home, "state", "alpha.inbox", "handled"), { recursive: true });
-    const inbox = join(home, "state", "alpha.inbox");
-    const waiting = join(inbox, "001.msg");
-    const handled = join(inbox, "handled", "001.msg");
-    const newer = join(inbox, "handled", "002.msg");
-    const firstAt = NOW - 40;
-    const secondAt = NOW - 20;
-    await writeFile(waiting, "secret captain words only the worker reads\n");
-    await utimes(waiting, firstAt, firstAt);
-    for (const dir of [inbox, join(inbox, "handled")]) {
-      const draft = join(dir, "draft.msg");
-      await writeFile(draft, "draft\n");
-      await utimes(draft, NOW, NOW);
-    }
-    const proc = spawn(process.execPath, [AGENT_PATH, "--home", home], { stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    proc.stdout.on("data", (chunk) => { out += chunk; });
-    const reports = () => out.split("\n").slice(0, -1).map((line) => JSON.parse(line)).filter((event) => event.type === "inbox");
-    const alphaReports = () => reports().filter((event) => event.id === "alpha");
-    try {
-      await waitFor(() => alphaReports()[0], "initial inbox report");
-      assert.equal(alphaReports()[0].at, firstAt);
-      assert.ok(!out.includes("secret captain words"), "the agent never sends message text");
-      await rename(waiting, handled);
-      const probe = join(home, "state", "z-probe.inbox");
-      await mkdir(probe);
-      await writeFile(join(probe, "001.msg"), "scan probe\n");
-      await waitFor(() => reports().find((event) => event.id === "z-probe"), "inbox scan after the move");
-      assert.deepEqual(alphaReports().map((report) => report.at), [firstAt]);
-      await writeFile(join(inbox, "002.tmp"), "second message\n");
-      await utimes(join(inbox, "002.tmp"), secondAt, secondAt);
-      await rename(join(inbox, "002.tmp"), newer);
-      await waitFor(() => alphaReports()[1], "handled inbox report");
-      assert.equal(alphaReports()[1].at, secondAt);
-      await rm(handled);
-      await rm(newer);
-      await waitFor(() => alphaReports().at(-1)?.at === null, "cleared inbox report");
-    } finally {
-      proc.kill("SIGTERM");
-      await new Promise((resolve) => proc.once("exit", resolve));
-    }
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "local", "state"), { recursive: true });
+    const line = "paused [wait=job] until 2026-12-22T23:46: waiting for the phone test\n";
+    await writeFileAt(join(home, "state", "bad-until.status"), line);
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "local", "state", "bad-until.status"), line);
+    const store = createHomeStore({ home, nowRef: NOW });
+    const snap = await store.scan();
+    const task = snap.tasks.find((item) => item.name === "bad-until");
+    assert.equal(task.stage, "paused");
+    assert.equal(task.lastEvent.text, "waiting for the phone test");
+    const errors = snap.health.errors.filter((error) => /until value is not a time/.test(error.message));
+    assert.equal(errors.length, 1, "the mirrored copy does not duplicate the same Health error");
+    assert.match(errors[0].message, /2026-12-22T23:46/);
+    const detail = store.taskDetail(task.key);
+    assert.equal(detail.entries.at(-1).text, "waiting for the phone test");
   } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("the hub mirrors steering inbox times into live.json", async () => {
-  const root = await tempDir("fr-hub-inbox-");
-  const hubHome = join(root, "hub");
-  const sourceHome = join(root, "source");
-  const configPath = join(root, "config.json");
-  try {
-    await writeFileAt(join(hubHome, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
-      schema: "fm-secondmate-home-summary.v1",
-      home: "homes/relay",
-      generated_epoch: NOW,
-      valid: true,
-      landed: [{ id: "ticket" }],
-    }));
-    const firstAt = NOW - 40;
-    const message = join(sourceHome, "state", "ticket.inbox", "handled", "001.msg");
-    const orphan = join(sourceHome, "state", "orphan.inbox", "001.msg");
-    await writeFileAt(join(sourceHome, "state", "ticket.status"), "done [at=100]: shipped\n");
-    await writeFileAt(join(sourceHome, "state", "orphan.status"), "done [at=100]: orphan\n");
-    await writeFileAt(message, "look again\n");
-    await writeFileAt(orphan, "orphan message\n");
-    await utimes(message, firstAt, firstAt);
-    await utimes(orphan, NOW, NOW);
-    await writeFile(configPath, JSON.stringify({ sources: [{ id: "relay", argv: [process.execPath, "--input-type=module", "-"], home: sourceHome }] }));
-    const hub = spawnHub(hubHome, configPath);
-    try {
-      const livePath = join(hubHome, LIVE_REL);
-      const mirroredOrphan = join(hubHome, "data", "flight-recorder", "history", "relay", "state", "orphan.status");
-      await waitForFileContent(mirroredOrphan, (text) => text.includes("orphan"), "orphan status mirrored");
-      const source = (text) => JSON.parse(text).sources.relay;
-      const published = await waitForFileContent(livePath, (text) => "ticket" in (source(text)?.inbox ?? {}), "eligible inbox time");
-      assert.deepEqual(source(published).inbox, { ticket: firstAt });
-
-      await appendFile(join(sourceHome, "state", "ticket.status"), `paused [at=${NOW - 20}]: back\n`);
-      const mirroredTicket = join(hubHome, "data", "flight-recorder", "history", "relay", "state", "ticket.status");
-      await waitForFileContent(mirroredTicket, (text) => text.includes("back"), "the next status mirrored");
-      const store = createHomeStore({ home: hubHome, nowRef: Math.floor(Date.now() / 1000) });
-      const snapshot = await store.scan();
-      const ticket = snapshot.tasks.find((task) => task.name === "ticket");
-      assert.deepEqual(ticket.segments.find(({ start }) => start === firstAt),
-        { stage: "working", start: firstAt, end: NOW - 20 });
-
-      await rename(join(hubHome, "state"), join(hubHome, "saved-state"));
-      await appendFile(join(sourceHome, "state", "ticket.status"), `working [at=${NOW - 10}]: still active\n`);
-      const withoutProjection = await waitForFileContent(livePath,
-        (text) => source(text)?.connected && !("inbox" in source(text)), "live write without a ticket scan");
-      assert.deepEqual(source(withoutProjection).tasks, {});
-      await rename(join(hubHome, "saved-state"), join(hubHome, "state"));
-      await appendFile(join(sourceHome, "state", "ticket.status"), `working [at=${NOW - 5}]: still active\n`);
-      await waitForFileContent(livePath, (text) => source(text)?.inbox?.ticket === firstAt, "recovered projection");
-
-      const child = await waitFor(() => sourceChildPid(hub.proc.pid, sourceHome), "relay child pid");
-      process.kill(child, "SIGKILL");
-      await waitForFileContent(livePath, (text) => source(text)?.connected === false, "relay disconnected");
-      await rm(message);
-      const reconnected = await waitForFileContent(livePath, (text) => source(text)?.connected === true, "relay reconnected");
-      assert.deepEqual(source(reconnected).inbox, {});
-    } finally {
-      await hub.stop();
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
   }
 });
 

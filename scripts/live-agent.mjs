@@ -34,7 +34,6 @@ const backlogPath = join(dataDir, "backlog.md");
 
 const statusFiles = new Map();
 const metaFiles = new Map();
-const inboxSeen = new Map();
 let eligibleMetas = new Set();
 let backlogSeen = null;
 let stopping = false;
@@ -119,77 +118,6 @@ function onStatusChanged(id) {
   }
 }
 
-async function latestInboxAt(dirPath) {
-  const dirs = [dirPath];
-  const handledPath = join(dirPath, "handled");
-  try {
-    const handled = await stat(handledPath);
-    if (handled.isDirectory()) dirs.push(handledPath);
-  } catch (err) {
-    if (err.code !== "ENOENT") throw err;
-  }
-  let latest = null;
-  for (const dir of dirs) {
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch (err) {
-      if (err.code === "ENOENT") continue;
-      throw err;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || !/^\d+\.msg$/.test(entry.name)) continue;
-      try {
-        const info = await stat(join(dir, entry.name));
-        const at = info.mtimeMs / 1000;
-        if (latest === null || at > latest) latest = at;
-      } catch (err) {
-        if (err.code !== "ENOENT") throw err;
-      }
-    }
-  }
-  return latest;
-}
-
-async function scanInboxDirs(ids) {
-  const seen = new Set(ids);
-  for (const id of ids) {
-    const dirPath = join(stateDir, `${id}.inbox`);
-    let info;
-    try {
-      info = await stat(dirPath);
-    } catch (err) {
-      if (err.code !== "ENOENT") throw err;
-      info = null;
-    }
-    const prev = inboxSeen.get(id);
-    if (!info || !info.isDirectory()) {
-      if (prev !== undefined) {
-        inboxSeen.delete(id);
-        send({ type: "inbox", id, at: null });
-      }
-      continue;
-    }
-    let handledMtime = 0;
-    try {
-      handledMtime = (await stat(join(dirPath, "handled"))).mtimeMs;
-    } catch (err) {
-      if (err.code !== "ENOENT") throw err;
-    }
-    const sig = `${info.mtimeMs}:${info.ino}:${handledMtime}`;
-    if (prev !== undefined && prev.sig === sig) continue;
-    const at = await latestInboxAt(dirPath);
-    inboxSeen.set(id, { sig, at });
-    if (prev === undefined ? at !== null : prev.at !== at) send({ type: "inbox", id, at });
-  }
-  for (const id of [...inboxSeen.keys()]) {
-    if (!seen.has(id)) {
-      inboxSeen.delete(id);
-      send({ type: "inbox", id, at: null });
-    }
-  }
-}
-
 async function scanStatuses() {
   let entries;
   try {
@@ -200,15 +128,8 @@ async function scanStatuses() {
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
   const seen = new Set();
-  const inboxIds = [];
   for (const entry of entries) {
-    if (!entry.isFile() || entry.name.startsWith(".") || !entry.name.endsWith(".status")) {
-      if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name.endsWith(".inbox")) {
-        const inboxId = entry.name.slice(0, -".inbox".length);
-        if (TASK_RE.test(inboxId)) inboxIds.push(inboxId);
-      }
-      continue;
-    }
+    if (!entry.isFile() || entry.name.startsWith(".") || !entry.name.endsWith(".status")) continue;
     const id = entry.name.slice(0, -".status".length);
     if (!TASK_RE.test(id)) continue;
     seen.add(id);
@@ -260,7 +181,6 @@ async function scanStatuses() {
   for (const id of [...statusFiles.keys()]) {
     if (!seen.has(id)) statusFiles.delete(id);
   }
-  await scanInboxDirs(inboxIds);
 }
 
 async function scanMetas() {

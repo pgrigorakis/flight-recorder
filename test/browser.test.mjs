@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, cp, mkdtemp, rm, writeFile, unlink, utimes } from "node:fs/promises";
+import { chmod, cp, mkdtemp, readFile, rm, writeFile, unlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1557,4 +1557,107 @@ test("the done toggle hides done rows in the list at 375px", async (t) => {
   assert.equal(Number(/^(\d+) of/.exec(after.count)[1]), before.all.length - before.done.length, "the list count follows");
   assert.equal(after.overflow, false, "the list does not overflow at 375px");
   axiEval(`() => { localStorage.removeItem("fr-hide-done"); return true; }`);
+});
+
+test("a ticket from another machine opens through a proxy that rejects control characters", async (t) => {
+  skipIfNoAxi(t);
+  const root = await mkdtemp(join(tmpdir(), "fr-proxy-"));
+  const proxyScript = join(root, "proxy.mjs");
+  const logPath = join(root, "requests.log");
+  await writeFile(proxyScript, `import { appendFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+const [targetUrl, logPath] = process.argv.slice(2);
+const target = new URL(targetUrl);
+const server = createServer((req, res) => {
+  const url = req.url ?? "";
+  appendFileSync(logPath, JSON.stringify(url) + "\\n");
+  if (/%00|[\\u0000-\\u001f\\u007f]/i.test(url)) {
+    res.writeHead(400, { "content-type": "text/plain" });
+    res.end("bad request");
+    return;
+  }
+  const upstream = request({ hostname: target.hostname, port: target.port, path: url, method: req.method, headers: req.headers }, (pres) => {
+    res.writeHead(pres.statusCode ?? 502, pres.headers);
+    pres.pipe(res);
+  });
+  upstream.on("error", () => {
+    res.writeHead(502, { "content-type": "text/plain" });
+    res.end("bad gateway");
+  });
+  req.pipe(upstream);
+});
+server.listen(0, "127.0.0.1", () => {
+  const address = server.address();
+  process.stdout.write("listening on http://127.0.0.1:" + address.port + "\\n");
+});
+process.on("SIGTERM", () => {
+  server.closeAllConnections?.();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref();
+});
+`);
+  const proxy = spawn(process.execPath, [proxyScript, baseUrl, logPath], { stdio: ["ignore", "pipe", "pipe"] });
+  let proxyOut = "";
+  proxy.stdout.on("data", (chunk) => { proxyOut += chunk; });
+  const proxyUrl = await waitFor(() => {
+    const match = /listening on (http:\/\/\S+)/.exec(proxyOut);
+    return match ? match[1] : null;
+  }, 10_000, "the control-character proxy");
+  try {
+    for (const [width, height] of [[1440, 900], [375, 812]]) {
+      axi("emulate", "--viewport", `${width}x${height}x1`);
+      axi("open", `${proxyUrl}/#/board`);
+      await waitFor(() => axiEval(`() => {
+        const card = [...document.querySelectorAll("[data-ticket-card]")].find((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1) === "l1");
+        if (!card) return false;
+        card.click();
+        return true;
+      }`), 15_000, `the remote card at ${width}px`);
+      const drawer = await waitFor(() => axiEval(`() => {
+        const drawer = document.querySelector(".fr-drawer");
+        const body = drawer?.querySelector(".fr-drawer__body");
+        if (!body || body.childElementCount === 0) return null;
+        if (!body.textContent.includes("Kite frame study")) return null;
+        return {
+          rows: body.querySelectorAll(".fr-log__row").length,
+          links: [...document.querySelectorAll("a[href]")].map((node) => node.getAttribute("href")),
+          hash: location.hash,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }`), 15_000, `the remote drawer at ${width}px`);
+      assert.ok(drawer.rows > 0, "the remote drawer loads its status log");
+      assert.ok(!/%00|[\u0000-\u001f\u007f]/i.test(drawer.hash), "the drawer address has no control character");
+      assert.ok(drawer.links.every((href) => !/%00|[\u0000-\u001f\u007f]/i.test(href)), "no page link has a control character");
+      assert.equal(drawer.overflow, false, `the remote drawer does not overflow at ${width}px`);
+      const fullHref = axiEval(`() => {
+        const link = [...document.querySelectorAll(".fr-drawer a")].find((node) => node.textContent === "Open full page");
+        return link?.getAttribute("href") ?? null;
+      }`);
+      assert.ok(fullHref, "the remote drawer shows the full page link");
+      assert.ok(!/%00|[\u0000-\u001f\u007f]/i.test(fullHref), "the full page link has no control character");
+      axi("open", `${proxyUrl}/${fullHref}`);
+      const page = await waitFor(() => axiEval(`() => {
+        if (document.querySelector("#view h1")?.textContent !== "l1") return null;
+        const view = document.querySelector("#view");
+        if (!view.textContent.includes("Kite frame study")) return null;
+        return {
+          rows: view.querySelectorAll(".fr-log__row").length,
+          links: [...document.querySelectorAll("a[href]")].map((node) => node.getAttribute("href")),
+          hash: location.hash,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }`), 15_000, `the remote full page at ${width}px`);
+      assert.ok(page.rows > 0, "the remote full page loads its status log");
+      assert.ok(!/%00|[\u0000-\u001f\u007f]/i.test(page.hash), "the ticket page address has no control character");
+      assert.ok(page.links.every((href) => !/%00|[\u0000-\u001f\u007f]/i.test(href)), "no page link has a control character");
+      assert.equal(page.overflow, false, `the remote full page does not overflow at ${width}px`);
+    }
+    const requests = (await readFile(logPath, "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    assert.deepEqual(requests.filter((url) => /%00|[\u0000-\u001f\u007f]/i.test(url)), [], "the app never sent a request address with a control character");
+    assert.ok(requests.some((url) => url.startsWith("/api/task")), "the app fetched the remote ticket detail");
+  } finally {
+    proxy.kill("SIGTERM");
+    await new Promise((resolve) => proxy.once("exit", resolve));
+    await rm(root, { recursive: true, force: true });
+  }
 });

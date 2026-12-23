@@ -215,7 +215,7 @@ function parseHash() {
   const parts = path.split("/").filter(Boolean);
   if (parts[0] === "task" && parts[1]) {
     try {
-      return { view: "task", params: { name: decodeURIComponent(parts[1]) }, query };
+      return { view: "task", params: { name: decodeURIComponent(parts[1]), home: query.home || "local" }, query };
     } catch {
       return { view: "task", params: {}, query };
     }
@@ -223,8 +223,38 @@ function parseHash() {
   return { view: parts[0] || "inbox", params: {}, query };
 }
 
+function splitKey(key) {
+  const index = key.indexOf("\u0000");
+  return index === -1 ? { home: "local", name: key } : { home: key.slice(0, index), name: key.slice(index + 1) };
+}
+
+function keyFor(name, home = "local") {
+  return home && home !== "local" ? `${home}\u0000${name}` : name;
+}
+
+function routeTaskKey() {
+  const { name, home } = state.route.params;
+  return name ? keyFor(name, home) : null;
+}
+
+function queryTaskKey(query) {
+  return query.task ? keyFor(query.task, query.taskHome || "local") : null;
+}
+
+function taskQuery(task) {
+  return task.home === "local" ? { task: task.name } : { task: task.name, taskHome: task.home };
+}
+
+function detailUrl(key) {
+  const { home, name } = splitKey(key);
+  if (home === "local") return `/api/task/${encodeURIComponent(name)}`;
+  return `/api/task?${new URLSearchParams({ id: name, home }).toString()}`;
+}
+
 function taskHref(key) {
-  return `#/task/${encodeURIComponent(key)}`;
+  const { home, name } = splitKey(key);
+  const base = `#/task/${encodeURIComponent(name)}`;
+  return home === "local" ? base : `${base}?home=${encodeURIComponent(home)}`;
 }
 
 function setQuery(patch, view = state.route.view) {
@@ -412,7 +442,7 @@ function modelDataNote(task) {
 }
 
 function ticketCard(task, query) {
-  const selected = query.task === task.key;
+  const selected = queryTaskKey(query) === task.key;
   const badges = [];
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
   if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
@@ -431,7 +461,7 @@ function ticketCard(task, query) {
       class: `fr-ticket${selected ? " is-selected" : ""}`,
       type: "button",
       "data-ticket-card": encodeURIComponent(task.key),
-      onclick: () => setQuery({ task: selected ? null : task.key }),
+      onclick: () => setQuery(selected ? { task: null, taskHome: null } : taskQuery(task)),
       "aria-pressed": selected ? "true" : "false",
     },
     el(
@@ -461,7 +491,7 @@ function filterToolbar(countLabel, doneCount) {
       el("option", { value: "", text: label }),
       ...options.map((option) => el("option", { value: option, text: option, selected: query[name] === option ? "selected" : null })),
     );
-  const active = Object.keys(query).some((key) => key !== "task");
+  const active = Object.keys(query).some((key) => key !== "task" && key !== "taskHome");
   return el(
     "div",
     { class: "fr-toolbar" },
@@ -525,6 +555,7 @@ function switchMode(mode) {
   localStorage.setItem("fr-view", mode);
   const query = { ...state.route.query };
   delete query.task;
+  delete query.taskHome;
   const qs = new URLSearchParams(query).toString();
   location.hash = `#/${mode}${qs ? `?${qs}` : ""}`;
 }
@@ -583,7 +614,7 @@ function listView() {
   const row = (task) =>
     el(
       "tr",
-      { onclick: () => setQuery({ task: task.key }) },
+      { onclick: () => setQuery(taskQuery(task)) },
       el("td", { "data-label": "Task" }, el("strong", { class: "mono", text: task.name })),
       el("td", { "data-label": "Stage" }, stageBadge(task.stage)),
       el("td", { "data-label": "Stage age", class: "nowrap" }, task.stageSince ? ageSpan(task.stageSince, "fr-meta-mono") : "—"),
@@ -890,21 +921,21 @@ function splitBar(split, options = {}) {
   );
 }
 
-function getDetail(name) {
+function getDetail(key) {
   const rev = state.snap?.generatedAt;
-  const hit = state.detailCache.get(name);
+  const hit = state.detailCache.get(key);
   if (hit && hit.rev === rev) return Promise.resolve(hit.data);
-  return fetch(`/api/task/${encodeURIComponent(name)}`, { cache: "no-store" })
+  return fetch(detailUrl(key), { cache: "no-store" })
     .then((res) => {
       if (!res.ok) throw new Error(`task detail http ${res.status}`);
       return res.json();
     })
     .then((data) => {
-      state.detailCache.set(name, { rev, data });
+      state.detailCache.set(key, { rev, data });
       return data;
     })
     .catch((err) => {
-      console.error(`flight recorder: task detail failed for ${name}`, err);
+      console.error(`flight recorder: task detail failed for ${key}`, err);
       return null;
     });
 }
@@ -1150,13 +1181,13 @@ function outcomeRow(row) {
   );
 }
 
-async function renderTaskView(name) {
+async function renderTaskView(key) {
   const view = document.getElementById("view");
   view.replaceChildren(loadingPanel());
-  const detail = await getDetail(name);
-  if (state.route.view !== "task" || state.route.params.name !== name) return;
+  const detail = await getDetail(key);
+  if (state.route.view !== "task" || routeTaskKey() !== key) return;
   if (!detail) {
-    view.replaceChildren(emptyState("Task not found", `No task named ${name} in this home, or the detail fetch failed.`));
+    view.replaceChildren(emptyState("Task not found", `No task named ${splitKey(key).name} in this home, or the detail fetch failed.`));
     return;
   }
   view.replaceChildren(taskPage(detail));
@@ -1172,18 +1203,18 @@ function renderDrawer() {
   const root = document.getElementById("drawer-root");
   root.replaceChildren();
   const showable = state.route.view === "board" || state.route.view === "list";
-  const name = showable ? state.route.query.task : null;
-  if (!name || !state.snap) return;
-  const task = state.snap.tasks.find((t) => t.key === name);
+  const key = showable ? queryTaskKey(state.route.query) : null;
+  if (!key || !state.snap) return;
+  const task = state.snap.tasks.find((t) => t.key === key);
   if (!task) return;
 
-  const close = () => setQuery({ task: null });
+  const close = () => setQuery({ task: null, taskHome: null });
   const scrim = el("div", { class: "fr-drawer-scrim", onclick: close });
   const drawer = el("aside", { class: "fr-drawer", role: "dialog", "aria-label": `Ticket ${task.displayName ?? task.name}` });
   root.append(scrim, drawer);
 
-  getDetail(name).then((detail) => {
-    if (state.route.query.task !== name) return;
+  getDetail(key).then((detail) => {
+    if (queryTaskKey(state.route.query) !== key) return;
     drawer.replaceChildren();
     const body = detail ? drawerBody(detail) : [emptyState("Detail unavailable", "The task detail fetch failed; reload the page.")];
     drawer.append(
@@ -2185,7 +2216,7 @@ function render() {
         view.replaceChildren(notFoundView());
         break;
       }
-      renderTaskView(state.route.params.name);
+      renderTaskView(routeTaskKey());
       break;
     default:
       view.replaceChildren(notFoundView());

@@ -106,6 +106,26 @@ test("status line: an invalid bracketed until value is reported and the line sur
   assert.match(errors[0].message, /until value is not a time/);
 });
 
+test("status line: an invalid bare deadline keeps its full value and text", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] until 2026-12-22T23:46: waiting\nworking [at=2]: ok\n", "f");
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].until, null);
+  assert.equal(entries[0].text, "waiting");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].line, 1);
+  assert.match(errors[0].message, /until value is not a time: 2026-12-22T23:46/);
+});
+
+test("status line: an invalid bare deadline without a space after the colon keeps its text", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] until tomorrow:waiting\n", "f");
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].text, "waiting");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /until value is not a time: tomorrow/);
+});
+
 test("status line: unknown state is flagged", () => {
   const { entries } = parseStatusFile("weird-state [at=1]: x\n", "f");
   assert.equal(entries[0].unknown, true);
