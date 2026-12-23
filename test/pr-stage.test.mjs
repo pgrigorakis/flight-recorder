@@ -146,7 +146,7 @@ test("a known open PR takes precedence over a Done backlog item", () => {
   assert.equal(task.stage, "pr_ci");
 });
 
-test("separately reported PRs leave a gap between merge and the next report", async () => {
+test("separately reported PRs share one continuous CI part", async () => {
   const path = join(home, "state", "lantern-two.status");
   const original = await readFile(path, "utf8");
   const pr = (id) => `https://github.com/example-org/lantern/pull/${id}`;
@@ -159,20 +159,20 @@ test("separately reported PRs leave a gap between merge and the next report", as
       `done [at=${at(1)}]: release notes filed`,
     ].join("\n"));
     const next = (await store.scan()).tasks.find((task) => task.name === "lantern-two");
-    assert.equal(next.stageSince, at(2));
-    assert.deepEqual(next.windows.ci, [[at(4), at(3)], [at(2), NOW]]);
-    assert.equal(next.split.ci, 3 * DAY);
-    assert.deepEqual(next.segments.map(({ stage }) => stage), ["working", "pr_ci", "done", "pr_ci"]);
+    assert.equal(next.stageSince, at(4));
+    assert.deepEqual(next.windows.ci, [[at(4), NOW]]);
+    assert.equal(next.split.ci, 4 * DAY);
+    assert.deepEqual(next.segments.map(({ stage }) => stage), ["working", "pr_ci"]);
   } finally {
     await writeFile(path, original);
   }
 });
 
-test("a second PR with no merge time keeps the timeline through the final note", async () => {
+test("without any recorded merge time the timeline ends at the final note", async () => {
   const path = join(home, "state", "lantern-merged.status");
   const original = await readFile(path, "utf8");
   try {
-    await writeFile(path, original.replace("checks green", "checks green, also https://github.com/example-org/lantern/pull/53"));
+    await writeFile(path, original.replace(/^done .*: merged .*\n/m, ""));
     const next = (await store.scan()).tasks.find((task) => task.name === "lantern-merged");
     assert.equal(next.stage, "done");
     assert.equal(next.endedAt, 1797850000);
@@ -257,6 +257,78 @@ test("board and timeline use chronological merge evidence across work cycles", a
       assert.equal(next.endedAt, end);
       assert.deepEqual(next.windows.ci, [[at(4), at(3)]]);
     }
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("a reported PR starts one CI part when metadata names another open PR", async () => {
+  const path = join(home, "state", "lantern-merged.status");
+  const meta = join(home, "state", "lantern-merged.meta");
+  const original = await readFile(path, "utf8");
+  try {
+    await writeFile(meta, "pr=https://github.com/example-org/lantern/pull/51\n");
+    for (const log of [original, original.replace(/^done .*: merged .*\n/m, "")]) {
+      await writeFile(path, log);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-merged");
+      assert.equal(next.stage, "pr_ci");
+      assert.equal(next.stageSince, at(3));
+      assert.equal(next.endedAt, null);
+      assert.deepEqual(next.windows.ci, [[at(3), NOW]]);
+      assert.equal(next.split.ci, 3 * DAY);
+    }
+  } finally {
+    await writeFile(path, original);
+    await rm(meta);
+  }
+});
+
+test("a completed multi-PR cycle ends at its last recorded merge", async () => {
+  const path = join(home, "state", "lantern-merged.status");
+  const original = await readFile(path, "utf8");
+  const url = "https://github.com/example-org/lantern/pull/53";
+  try {
+    for (const [report, end] of [["", at(2)], [`done [at=${at(1)}]: PR ${url} was merged\n`, at(1)]]) {
+      await writeFile(path, original.replace("checks green", `checks green, also ${url}`) + report);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-merged");
+      assert.equal(next.stage, "done");
+      assert.equal(next.endedAt, end);
+      assert.deepEqual(next.windows.ci, [[at(3), end]]);
+    }
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("a malformed named merge URL cannot settle an adjacent PR", async () => {
+  const path = join(home, "state", "lantern-unknown.status");
+  const original = await readFile(path, "utf8");
+  const url = "https://github.com/example-org/lantern/pull/55";
+  const bad = "https://github.com/example-org/lantern/pull/54-invalid";
+  try {
+    for (const report of [`merged ${bad},${url}`, `PR ${bad},${url} was merged`]) {
+      await writeFile(path, `${original}done [at=${at(0.25)}]: ${report}\n`);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-unknown");
+      assert.equal(next.stage, "pr_ci");
+      assert.deepEqual(next.prUrls, [url]);
+      assert.deepEqual(next.windows.ci, [[at(2), NOW]]);
+    }
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("checks green closes legacy PR ready without a URL", async () => {
+  const path = join(home, "state", "lantern-plain.status");
+  const original = await readFile(path, "utf8");
+  try {
+    await writeFile(path, `working [at=${at(3)}]: work started\ndone [at=${at(2)}]: PR ready\ndone [at=${at(1)}]: checks green\n`);
+    const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+    assert.equal(next.stage, "done");
+    assert.equal(next.stageSince, at(1));
+    assert.equal(next.endedAt, at(1));
+    assert.deepEqual(next.windows.ci, [[at(2), at(1)]]);
+    assert.equal(next.split.ci, DAY);
   } finally {
     await writeFile(path, original);
   }
