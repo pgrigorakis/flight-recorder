@@ -439,7 +439,7 @@ test("the board states what it hides", async (t) => {
   assert.match(result.note, /1 older done ticket hidden/);
   assert.doesNotMatch(result.note, /without a stage/);
   assert.equal(result.doneCount, "8", "the Done column shows the 8 recent or undated done tickets");
-  assert.equal(result.otherCount, "3", "stage-less tickets show in Other with a reason");
+  assert.equal(result.otherCount, "2", "stage-less tickets without an open PR show in Other with a reason");
   assert.equal(result.hasOrphan, true, "stage-less tickets stay on the board in Other");
   assert.equal(result.hasOldFlight, false, "done tickets older than 7 days stay out of the board");
 });
@@ -1411,7 +1411,7 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
         };
         return { prCi: inColumn("PR/CI"), done: inColumn("Done/Merged") };
       }`), 10_000, `the board columns at ${viewport}`);
-      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
+      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-rework", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
       assert.deepEqual(columns.done, ["lantern-closed", "lantern-merged", "lantern-merged-untimed", "lantern-plain", "lantern-ready", "lantern-unknown-backlog", "lantern-unknown-merged", "moth-landed-closed", "moth-landed-unknown"]);
 
       for (const [name, stage, note, bar, end] of [

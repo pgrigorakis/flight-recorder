@@ -46,7 +46,7 @@ test("the saved PR state decides between PR/CI and Done/Merged in every home", (
     "lantern-unknown-merged": "done",
     "lantern-unknown-backlog": "done",
     "lantern-two": "pr_ci",
-    "lantern-rework": "working",
+    "lantern-rework": "pr_ci",
     "lantern-held": "needs_you",
     "lantern-plain": "done",
     "lantern-ready": "done",
@@ -334,14 +334,14 @@ test("checks green closes legacy PR ready without a URL", async () => {
   }
 });
 
-test("an open PR reported in an earlier cycle keeps CI through the next work or hold", async () => {
+test("an open PR reported in an earlier cycle keeps PR/CI through the next work or hold", async () => {
   const path = join(home, "state", "lantern-two.status");
   const original = await readFile(path, "utf8");
   const pr = (id) => `https://github.com/example-org/lantern/pull/${id}`;
   try {
-    for (const [merged, laterReport, nextStatus, stage] of [
-      [58, `done [at=${at(2)}]: PR ${pr(59)}\n`, "working", "working"],
-      [59, "", "blocked", "blocked"],
+    for (const [merged, laterReport, nextStatus, stage, stageSince] of [
+      [58, `done [at=${at(2)}]: PR ${pr(59)}\n`, "working", "pr_ci", null],
+      [59, "", "blocked", "blocked", at(1)],
     ]) {
       await writeFile(path, [
         `working [at=${at(5)}]: work started\n`,
@@ -352,7 +352,7 @@ test("an open PR reported in an earlier cycle keeps CI through the next work or 
       ].join(""));
       const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-two");
       assert.equal(next.stage, stage);
-      assert.equal(next.stageSince, at(1));
+      assert.equal(next.stageSince, stageSince);
       assert.deepEqual(next.windows.ci, [[at(4), at(1)]]);
       assert.equal(next.split.ci, 3 * DAY);
     }
