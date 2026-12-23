@@ -1025,14 +1025,15 @@ test("an ordinary saved pause moves a summary ticket to Paused when its line is 
   }
 });
 
-test("a fresh working pane leaves a ticket Paused until its backlog hold expires", async (t) => {
+test("a fresh working pane preserves Paused and Blocked tickets", async (t) => {
   const home = await tempDir("fr-live-dated-hold-");
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(join(home, "state"), { recursive: true });
   await writeFileAt(join(home, "data", "backlog.md"), [
     "# Backlog",
     "## Queued",
-    "- [ ] tide-watch - Wait for the tide (kind: ops) (since 2026-12-01) (hold: bGF0ZXI=) (hold-kind: captain) (hold-until: 2027-01-15)",
+    "- [ ] tide-watch - Wait for the tide (kind: ops) (since 2026-12-01) (hold-until: 2027-01-15)",
+    "- [ ] trim-watch - Trim fixture (kind: ops) (since 2026-12-01) (hold: QnJva2VuIGZpeHR1cmU=) (hold-kind: blocked)",
     "",
   ].join("\n"));
   const scan = async (now, source) => {
@@ -1040,20 +1041,23 @@ test("a fresh working pane leaves a ticket Paused until its backlog hold expires
       local: {
         connected: true,
         lastMessageAt: now,
-        tasks: { "tide-watch": { state: "working", source, detail: "busy", readAt: now } },
+        tasks: Object.fromEntries(["tide-watch", "trim-watch"].map((id) => [id, { state: "working", source, detail: "busy", readAt: now }])),
       },
     }, now));
     const snapshot = await createHomeStore({ home, nowRef: now }).scan();
-    return snapshot.tasks.find((task) => task.name === "tide-watch");
+    return Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
   };
-  const paused = await scan(NOW, "pane");
+  const { "tide-watch": paused, "trim-watch": blocked } = await scan(NOW, "pane");
+  assert.equal(blocked.live.fresh, true);
+  assert.equal(blocked.stage, "blocked");
+  assert.equal(blocked.holds[0].text, "Broken fixture");
   assert.equal(paused.live.fresh, true);
   assert.equal(paused.stage, "paused");
   assert.equal(paused.holds[0].until, "2027-01-15");
-  const verifying = await scan(NOW, "run-step");
+  const { "tide-watch": verifying } = await scan(NOW, "run-step");
   assert.equal(verifying.stage, "verifying");
   assert.equal(verifying.holds[0].until, "2027-01-15");
-  const expired = await scan(Date.parse("2027-01-16T00:00:00Z") / 1000, "pane");
+  const { "tide-watch": expired } = await scan(Date.parse("2027-01-16T00:00:00Z") / 1000, "pane");
   assert.equal(expired.stage, "working");
   assert.deepEqual(expired.holds, []);
 });

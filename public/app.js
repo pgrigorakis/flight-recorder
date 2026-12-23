@@ -467,7 +467,9 @@ function blockerNode(blockerId, home = "local") {
 function waitingReasonNodes(reason, home = "local") {
   const nodes = [];
   if (reason.until) nodes.push(el("span", { class: "fr-wait__until", "data-until": reason.until, text: `Until ${reason.until}` }));
-  if (reason.text) nodes.push(el("span", { class: "fr-wait__text", text: reason.text.length > 240 ? `${reason.text.slice(0, 240)}…` : reason.text }));
+  for (const text of [reason.text, reason.problem]) {
+    if (text) nodes.push(el("span", { class: "fr-wait__text", text: text.length > 240 ? `${text.slice(0, 240)}…` : text }));
+  }
   if (Array.isArray(reason.blockers) && reason.blockers.length > 0) {
     nodes.push(
       el(

@@ -124,10 +124,11 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   t.after(() => rm(home, { recursive: true, force: true }));
   await writeAt(join(home, "state", "secondmate-summary-cache", "shell.json"), JSON.stringify(summary({
     holds: [
-      { id: "q-dated-blocked", unresolved_blocker_ids: ["blocker-one"] },
+      { id: "q-dated-blocked", unresolved_blocker_ids: ["blocker-two"] },
       { id: "q-summary-blocked", unresolved_blocker_ids: ["blocker-from-summary"] },
     ],
     queued: [
+      queued("q-date-only", { hold_until: "2027-01-15" }),
       queued("q-dated", { hold_reason: "Captain answered Later on 2026-12-23: decide the trim", hold_kind: "captain", hold_until: "2027-02-01", hold_bucket: "dated", captain_actionable: true }),
       queued("q-undated-captain", { hold_reason: "Captain hold: choose a color", hold_kind: "captain", captain_actionable: false }),
       queued("q-actionable", { title: "Actionable title", captain_actionable: true }),
@@ -135,11 +136,14 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
       queued("q-resolved", { title: "Resolved blockers", blocked_by_ids: ["done-one"], unresolved_blocker_ids: [] }),
       queued("q-expired", { hold_reason: "Old hold", hold_kind: "captain", captain_actionable: true, hold_until: "2026-12-01" }),
       queued("q-summary-blocked", { hold_reason: "Hold until March", hold_kind: "captain", hold_until: "2027-03-01" }),
-      queued("q-dated-blocked", { hold_reason: "Wait for the date and the blocker", hold_kind: "captain", hold_until: "2027-03-01", blocked_by_ids: ["blocker-one"], unresolved_blocker_ids: ["blocker-one"], captain_actionable: true }),
+      queued("q-dated-blocked", { hold_reason: "Wait for the date and the blocker", blocked_reason: "The trim fixture is broken", hold_kind: "captain", hold_until: "2027-03-01", blocked_by_ids: ["blocker-one"], unresolved_blocker_ids: ["blocker-one"], captain_actionable: true }),
     ],
   })));
   const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
   const byName = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
+  assert.equal(byName["q-date-only"].stage, "paused");
+  assert.equal(byName["q-date-only"].holds[0].until, "2027-01-15");
+  assert.equal(byName["q-date-only"].holds[0].text, null);
   assert.equal(byName["q-dated"].stage, "paused");
   assert.equal(byName["q-dated"].holds[0].until, "2027-02-01");
   assert.equal(byName["q-dated"].holds[0].text, "Captain answered Later on 2026-12-23: decide the trim");
@@ -154,15 +158,21 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   assert.equal(byName["q-expired"].holds.length, 0);
   assert.equal(byName["q-dated-blocked"].stage, "paused");
   assert.equal(byName["q-dated-blocked"].holds[0].until, "2027-03-01");
-  assert.deepEqual(byName["q-dated-blocked"].holds[0].blockers, ["blocker-one"]);
+  assert.deepEqual(byName["q-dated-blocked"].holds[0].blockers, ["blocker-one", "blocker-two"]);
+  assert.equal(byName["q-dated-blocked"].holds[0].problem, "The trim fixture is broken");
   assert.equal(byName["q-dated-blocked"].holds[0].text, "Wait for the date and the blocker");
 
+  assert.deepEqual(byName["q-summary-blocked"].holds[0].blockers, ["blocker-from-summary"]);
+
   const after = await createHomeStore({ home, nowRef: Date.parse("2027-03-02T00:00:00Z") / 1000 }).scan();
-  for (const [name, blocker] of [["q-dated-blocked", "blocker-one"], ["q-summary-blocked", "blocker-from-summary"]]) {
+  for (const [name, blockers, text] of [
+    ["q-dated-blocked", ["blocker-one", "blocker-two"], "The trim fixture is broken"],
+    ["q-summary-blocked", ["blocker-from-summary"], null],
+  ]) {
     const task = after.tasks.find((item) => item.name === name);
     assert.equal(task.stage, "blocked", name);
-    assert.deepEqual(task.holds.map(({ until, blockers }) => ({ until, blockers })), [
-      { until: null, blockers: [blocker] },
+    assert.deepEqual(task.holds.map(({ until, blockers, text }) => ({ until, blockers, text })), [
+      { until: null, blockers, text },
     ], name);
   }
 });
