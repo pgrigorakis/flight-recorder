@@ -162,6 +162,27 @@ function ageSpan(epoch, className = "fr-age") {
   return el("span", { class: className, "data-age": epoch, text: fmtAge(nowSec() - epoch) });
 }
 
+function liveLinkNode(source) {
+  const connected = source.connected === true;
+  const ago = Number.isFinite(source.lastMessageAt) ? Math.max(0, nowSec() - source.lastMessageAt) : null;
+  const body = connected
+    ? [el("span", { text: "live" })]
+    : ago !== null
+      ? [el("span", {}, "last data ", el("span", { "data-age": source.lastMessageAt, "data-ago": true, text: `${fmtAge(ago)} ago` }))]
+      : [el("span", { text: "no data" })];
+  return el(
+    "span",
+    {
+      class: `fr-homelive${connected ? " is-on" : " is-down"}`,
+      "data-live-home": source.id,
+      "data-live-connected": connected ? "true" : "false",
+      title: `${source.id}: ${connected ? "live" : "link down"}`,
+    },
+    el("span", { class: "fr-homelive__dot" }),
+    ...body,
+  );
+}
+
 function ageClass(seconds) {
   if (seconds > 72 * 3600) return "fr-age fr-age--danger";
   if (seconds > 24 * 3600) return "fr-age fr-age--warn";
@@ -1495,8 +1516,27 @@ function insightsView() {
 function fleetView() {
   const snap = state.snap;
   const fleet = snap.fleet;
-  const hostCard = (host) =>
-    el(
+  const liveSources = snap.live?.sources ?? [];
+  const liveById = new Map(liveSources.map((source) => [source.id, source]));
+  const livePanel = liveSources.length
+    ? el(
+        "div",
+        { class: "fr-section", style: { marginTop: 0 } },
+        el(
+          "div",
+          { class: "fr-section__head" },
+          el("h2", { text: "Live links" }),
+          el("span", { class: "fr-meta-mono", text: `${liveSources.filter((source) => source.connected).length} of ${liveSources.length} live` }),
+        ),
+        el(
+          "div",
+          { class: "fr-panel fr-livelinks" },
+          ...liveSources.map((source) => el("div", { class: "fr-livehome-row" }, el("strong", { text: source.id }), liveLinkNode(source))),
+        ),
+      )
+    : null;
+  const hostCard = (host) => {
+    return el(
       "div",
       { class: "fr-panel fr-panel--poster" },
       el(
@@ -1515,7 +1555,9 @@ function fleetView() {
         ? el("div", { class: "fr-ticket__sub", style: { marginTop: "10px" }, text: `secondmates: ${host.secondmates.join(", ")}` })
         : null,
     );
+  };
   const mateCard = (mate) => {
+    const live = liveById.get(mate.name);
     const decisions = [
       ...(mate.record?.holds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "status log" })),
       ...(mate.extraHolds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "summary cache" })),
@@ -1529,6 +1571,7 @@ function fleetView() {
         { class: "fr-taskhead", style: { marginBottom: 0 } },
         el("strong", { style: { fontSize: "var(--fs-base)" }, text: mate.name }),
         mate.host ? el("span", { class: "fm-badge fm-badge--info", text: mate.host }) : null,
+        live ? liveLinkNode(live) : null,
         mate.unregistered ? el("span", { class: "fm-badge fm-badge--warn", text: "not in registry" }) : null,
         mate.summary?.state ? el("span", { class: "fm-badge fm-badge--neutral", text: mate.summary.state.replaceAll("_", " ") }) : el("span", { class: "fm-badge fm-badge--warn", text: "no cached summary" }),
         mate.summary?.valid === false ? el("span", { class: "fm-badge fm-badge--warn", "data-summary-disagree": true, text: "records disagree" }) : null,
@@ -1887,7 +1930,8 @@ function fleetView() {
     "div",
     {},
     viewHead("Topology", "Fleet", "Hosts and secondmates as recorded in the home. Slot caps and quota runway come from file sources under data/; nothing is hard-coded."),
-    el("div", { class: "fr-section", style: { marginTop: 0 } }, el("div", { class: "fr-section__head" }, el("h2", { text: "Hosts" })), el("div", { class: "fr-grid-2" }, ...fleet.hosts.map(hostCard))),
+    livePanel,
+    el("div", { class: "fr-section", style: { marginTop: livePanel ? undefined : 0 } }, el("div", { class: "fr-section__head" }, el("h2", { text: "Hosts" })), el("div", { class: "fr-grid-2" }, ...fleet.hosts.map(hostCard))),
     el(
       "div",
       { class: "fr-section" },
@@ -2006,9 +2050,21 @@ function healthView() {
       statCard(String(health.sources.length), "sources"),
       statCard(fmtAge(nowSec() - health.startedAt), "server uptime", "", health.startedAt),
     ),
+    snap.live?.sources?.length
+      ? el(
+          "div",
+          { class: "fr-section", style: { marginTop: 0 } },
+          el("div", { class: "fr-section__head" }, el("h2", { text: "Live links" })),
+          el(
+            "div",
+            { class: "fr-panel fr-livelinks" },
+            ...snap.live.sources.map((source) => el("div", { class: "fr-livehome-row" }, el("strong", { text: source.id }), liveLinkNode(source))),
+          ),
+        )
+      : null,
     el(
       "div",
-      { class: "fr-section", style: { marginTop: 0 } },
+      { class: "fr-section", style: { marginTop: snap.live?.sources?.length ? undefined : 0 } },
       el("div", { class: "fr-section__head" }, el("h2", { text: "Sources" })),
       el("div", { class: "fr-panel" }, ...health.sources.map(sourceRow)),
     ),

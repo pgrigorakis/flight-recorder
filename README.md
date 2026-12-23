@@ -18,13 +18,17 @@ Then open http://127.0.0.1:4317. The default bind address is `127.0.0.1`, and th
 ```sh
 node scripts/collect.mjs --home "/path/to/firstmate-home"
 node scripts/snapshot.mjs --home "/path/to/firstmate-home" --slot "Studio A=/path/to/status.json"
-npm test    # unit and E2E tests against a synthetic fixture home
+node scripts/live.mjs --home "/path/to/firstmate-home" --config "/path/to/private-live-config.json"
+node scripts/live-load.mjs --seconds 60
+npm test    # unit and E2E tests against synthetic fixture homes
 npm run lint
 ```
 
 The collector is separate from the dashboard. It updates the collector files in `data/flight-recorder/` in the given home and reads PR changed files with the installed `gh` command. It is not scheduled and does not run in the background. See [Collected data](#collected-data).
 
 The snapshot command is separate too. It updates `data/slots.json` and `data/quota.json` in the given home for the Fleet slot-capacity and quota-runway panels. It is not scheduled and does not run in the background. See [Capacity and quota files](#capacity-and-quota-files).
+
+The live hub is separate too. It is long-running and keeps the live status mirror and `data/flight-recorder/live.json` current while it runs. See [Live connection](#live-connection). The load script measures the agent process processor time with 5 workers and 6 status files, idle and with one change each second, using a counting stub worker state command; it reports that command's call count.
 
 The browser suite uses `chrome-devtools-axi` from PATH.
 
@@ -68,7 +72,7 @@ networks:
 - **Board / List** — tickets by stage or in a table. When a URL has no fragment, the app opens the last view selected with the Board/List toggle, or Inbox if no choice is saved. Filters live in the URL. Board counts and hides Done tickets with a recorded completion time more than 7 days old. It also counts tickets with no known stage and directs users to List to see them. Board cards and the List table show compact PR file marks for tests, baselines, and CI workflows.
 - **Task drawer and full page** — stage timeline, cycle split, status log, meta, attempts, spend records, tokens, cache hit percent. PR files shows the changed-file count, tests, baselines, and CI workflow marks, the read time, and an expandable file list. Spend records show the saved model for each record and run.
 - **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix. Saved model data supplies the model breakdown and the matrix; runs without a recorded model stay not recorded.
-- **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. See [Ticket model](#ticket-model) for summary freshness and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
+- **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. Each live home shows live or the age of its last live data; a down link shows in Health. See [Ticket model](#ticket-model) for summary freshness, [Live connection](#live-connection) for live state, and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
 - **Activity** — newest-first outcome log.
 - **Health** — parse errors, warnings, data freshness, and sources the dashboard cannot read, including the collected files.
 - **Cmd+K** — jump palette.
@@ -79,7 +83,7 @@ The layout has no horizontal overflow at 375px width.
 
 A ticket is one record, merged by home plus task id across every source:
 
-1. `state/*.status` wins for the current stage, except that the saved PR state decides between PR/CI and Done/Merged. See [PR stage](#pr-stage). A record with `kind=secondmate` is not a ticket; it appears in Fleet, and its open decisions appear in Inbox.
+1. `state/*.status` wins for the current stage, except that a fresh active live state can set Working or Verifying, and the saved PR state decides between PR/CI and Done/Merged. See [Live state](#live-state) and [PR stage](#pr-stage). A record with `kind=secondmate` is not a ticket; it appears in Fleet, and its open decisions appear in Inbox.
 2. `data/backlog.md` contributes Queued, In flight, and Done tickets. A `[x]` item is Done whatever its section says. An expired `hold-until` is not an open hold. `data/done-archive.md` uses the same item format and acts as a completion marker for an already known local ticket: it sets a ticket with no known stage to Done/Merged and adds no tickets. A current backlog entry wins over the archive.
 3. `state/secondmate-summary-cache/` contributes active children, queued items, landed items, and `endpoints` entries that no other list in that home covers, with the secondmate as host. An endpoint ticket takes its stage from saved history status lines first, then its endpoint state; an open PR gives PR/CI, and an unexplained state stays Unknown. Endpoint tickets take PR links from saved history only. A cached queued item with a captain hold that is actionable is Needs you; other holds are Blocked. A cache older than 24 hours is flagged stale, and every remote ticket shows its `as of` time. A readable summary whose records disagree still contributes its tickets, and Fleet marks that home as records disagreeing and shows the reason. A malformed summary contributes no tickets and reports its parse problem in Health. An unreadable summary file reports a Health error that names the file, and the other sources still load.
 4. `data/pipeline-spend.jsonl` contributes past tickets with pipeline run timings and tokens. A task that exists only here shows Unknown for its stage and has no measured stage durations.
@@ -88,6 +92,16 @@ A ticket is one record, merged by home plus task id across every source:
 A `resolved` line returns the ticket to the finished stage before the hold, or to Working when no finished stage precedes it.
 
 Saved history fills the timeline bar, cycle split, start, and end of a ticket that already exists. The current sources keep ownership of the ticket stage, title, holds, and decisions, except that a ticket supplied only by a summary `endpoints` entry uses its saved status lines for the stage before its endpoint state; a `merged` line in the history can only settle a ticket whose PR state is not known. A live local `state/<task>.status` wins. A local ticket without a live status file uses the files in `data/<task>/status*.log` and in `data/flight-recorder/history/local/`. A secondmate ticket uses `data/flight-recorder/history/<secondmate id>/`. When a task id is reused, the app uses only the one file with the newest event and never joins two files; when two files end with the same event, the app uses the archive `data/<task>/status*.log`. A ticket that is not active ends its bar at its last saved event and never grows until now. A ticket in PR/CI is active. An active secondmate ticket ends at the save time of its history file or the summary time, whichever is earlier. A saved history with no ticket creates no ticket. A missing or unreadable history file leaves the ticket as it is. A malformed line in a history file adds an error in Health and is skipped, and the other lines in that file still fill the ticket. A status line accepts `until <time>` between its attributes and the colon in every status source. A ticket with no history says in one short sentence that no history was saved for it. The app reads only regular files in regular directories inside the history folder, reports any other history directory in Health, and reads history files again only when they change.
+
+### Live state
+
+The app reads `data/flight-recorder/live.json`, written by `scripts/live.mjs`. A live task state changes a ticket column only when all conditions hold:
+
+- The source link is connected and its last message is less than 3 minutes old.
+- The task read time is less than 3 minutes old.
+- The live word is `working`. A `run-step` source word gives Verifying; another source word gives Working.
+
+All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary rules decide. An open question to the user (Needs you) always wins. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each live home as live or as the age of its last data.
 
 ### PR stage
 
@@ -127,6 +141,7 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `state/secondmate-summary-cache/` | remote summaries, endpoints, holds, and decisions. See [Ticket model](#ticket-model). |
 | `data/flight-recorder/pr-files.json` | collected PR states and changed-file lists written by `scripts/collect.mjs`; the state decides the [PR stage](#pr-stage) |
 | `data/flight-recorder/models.json` | collected task model history written by `scripts/collect.mjs` |
+| `data/flight-recorder/live.json` | live link state and per-task worker state written by `scripts/live.mjs`; drives [Live state](#live-state) |
 | `data/slots*.json` | slot capacity measurements written by `scripts/snapshot.mjs`, plus optional hosts |
 | `data/quota*.json` | quota runway measurements written by `scripts/snapshot.mjs` |
 
@@ -142,7 +157,7 @@ node scripts/collect.mjs --home <path> [--now <epoch>]
 
 It writes atomically only `data/flight-recorder/pr-files.json` and `data/flight-recorder/models.json` under the given home. It never changes another file in the home. `--now` overrides the current time in epoch seconds, for deterministic runs.
 
-The mirror `data/flight-recorder/history/<home>/` is not written by `scripts/collect.mjs`. A job outside this repository saves the status histories and copies them into that mirror from the project homes. A host that copies files to a remote app must also copy `data/done-archive.md`.
+The mirror `data/flight-recorder/history/<home>/` is not written by `scripts/collect.mjs`. `scripts/live.mjs` writes `state/*.status` copies for each configured source into `history/<source id>/state/` while it runs. Another job may still save the full status histories and copy them into that mirror. A host that copies files to a remote app must also copy `data/done-archive.md`.
 
 ### PR files
 
@@ -183,6 +198,43 @@ Without a matching saved launch, a task's single saved profile can supply the mo
 
 The collector uses mode `0700` for `data/flight-recorder/` and `0600` for all files in that directory, including temporary files. Anyone who can open the dashboard can see the file paths of private PRs in the cache. An invalid existing cache stops collection before either cache is replaced. It writes `pr-files.json` and `models.json` through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its only network or external call is the read-only `gh` command for PR metadata and changed files. It changes no other file in the home.
 
+## Live connection
+
+`scripts/live.mjs` is a long-running hub with one direct child per configured source and one child per configured summary or publish command. It uses Node only, with no new dependencies and no AI model. It never uses a shell: each configured argv starts directly. The config file is private and stays outside this repository. The local home given by `--home` is always a source: the config can name it as `local` to set its worker state command, and the hub adds it when the config omits it.
+
+```json
+{
+  "sources": [
+    {
+      "id": "local",
+      "argv": ["node", "--input-type=module", "-"],
+      "home": "/srv/fm/main",
+      "workerState": ["bin/fm-crew-state.sh"]
+    },
+    {
+      "id": "kestrel",
+      "argv": ["ssh", "kestrel.example.test", "node", "--input-type=module", "-"],
+      "home": "/srv/fm/kestrel",
+      "workerState": ["bin/fm-crew-state.sh"]
+    }
+  ],
+  "summary": ["node", "/srv/fm/tools/write-summary.mjs", "--home", "/srv/fm/main"],
+  "publish": ["rsync", "-a", "/srv/fm/main/data/flight-recorder/", "viewer.example.test:/srv/fm/view/data/flight-recorder/"]
+}
+```
+
+Each source entry has a safe `id` (letters, digits, `.`, `_`, `-`; it names the source history folder), an `argv` list that starts the agent, a `home` path at the source, and an optional `workerState` argv list. For `local`, `argv` defaults to `["node", "--input-type=module", "-"]` and `home` must match `--home`. `summary` and `publish`, when present, are argv lists. The hub validates the config at start and exits with a clear error for a bad config, a bad id, a duplicate id, or a missing home. The hub appends `--home <home>` and, when set, `--worker-state <argv...>` to the source argv.
+
+The hub reads `scripts/live-agent.mjs` and sends that one self-contained file on stdin to each source argv. Nothing is installed on the source machine. The agent writes one JSON message per line on stdout, watches `state/*.status` and `data/backlog.md` with `fs.watch` plus a size and modification-time scan each second, and sends a heartbeat every 10 seconds. On connect it sends every status file in full. After that it sends only added complete lines, and it sends the full file again when the file is replaced or gets shorter. It buffers a partly written line until its newline arrives. It is read-only and exits when its output closes. The hub limits each message to 4 MiB and each file to 16 MiB.
+
+For each `state/*.meta` that is not `kind=secondmate`, the agent runs the configured worker state command with the task id appended. On real machines this is `bin/fm-crew-state.sh <id>` with `FM_CREW_STATE_NO_FORGE=1`. It reads the command header `state: <word> · source: <word> · <detail>`. The command runs when the task is new, when its status file changes, and once a minute. It runs one at a time per source, at most once per 10 seconds per task, never with two queued copies of the same task, and with a 40 second limit.
+
+The hub writes status files atomically with a temporary file and a rename, mode `0600`, under `data/flight-recorder/history/<source id>/state/<task>.status`. It validates every source id and task id from a source and never writes outside that source folder. It writes `data/flight-recorder/live.json` with the same atomic mode. The file has `version: 1`, `updatedAt`, and `sources`, where each source has `connected`, `lastMessageAt`, and `tasks` with `state`, `source`, `detail`, and `readAt` for each task.
+
+When a source connection drops, the hub marks it disconnected, stops the child, and reconnects with a growing delay up to 60 seconds with random spread. After 30 seconds without a message it stops the child and reconnects. It resets the delay after a connection stays healthy for 5 seconds. One bad source does not affect the other sources. On reconnect the agent sends every status file in full, so the mirror catches up with no loss or duplication. A second hub for the same home is refused through `live.lock`. On `SIGTERM` or `SIGINT` the hub stops every child it started and only those, and writes each source as disconnected.
+
+On a backlog change the hub runs `summary`, at most once a minute. After any change it runs `publish` with a 1 second debounce, never two at once, and at most every 2 seconds. When `publish` fails, the hub retries with a growing delay and keeps running. It does not publish when nothing changed, apart from one publish a minute so the app can see that the link is alive. The hub writes `live.json` and the history files only under its `--home`; `publish` and `summary` write wherever their own argv directs them.
+
 ## Capacity and quota files
 
 `scripts/snapshot.mjs` is the writer of `data/slots.json` and `data/quota.json`. Run it as a person or from Firstmate about once a minute:
@@ -219,6 +271,8 @@ The server runs no Firstmate scripts, spawns no agents, and makes no outbound ne
 The HTTP server answers GET and HEAD only; every other method gets 405.
 `scripts/collect.mjs` is separate: the server and app never run it and never call `gh`. The collector writes only its own files in `data/flight-recorder/` as described in [Collected data](#collected-data).
 `scripts/snapshot.mjs` is separate too: the server and app never run it, call `quota-axi`, or fetch slot status URLs. The snapshot command writes only `data/slots.json` and `data/quota.json` under the home as described in [Capacity and quota files](#capacity-and-quota-files). Its only external calls are `quota-axi --json` and the slot source URLs that the caller supplies.
+
+`scripts/live.mjs` is separate too: the server and app never run it or contact another machine. The live hub writes only `data/flight-recorder/live.json`, `data/flight-recorder/live.lock`, and `data/flight-recorder/history/<source id>/state/<task>.status` under its `--home`, and starts only the commands in its private config. The agent it sends on stdin is read-only.
 
 ## Design
 
