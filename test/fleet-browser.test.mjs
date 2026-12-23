@@ -215,6 +215,9 @@ test("Fleet shows machines, active workers, phone tests, secondmates, and quota 
           const badge = card.querySelector("[data-quota-left]");
           return {
             provider: card.dataset.quotaProvider,
+            state: card.dataset.quotaState,
+            stateText: card.querySelector("[data-quota-state]")?.textContent ?? "",
+            note: card.querySelector(".fr-panel__note")?.textContent ?? "",
             badgeText: badge?.textContent ?? "",
             badgeClass: badge?.className ?? "",
             bar: bar ? {
@@ -303,15 +306,28 @@ test("Fleet shows machines, active workers, phone tests, secondmates, and quota 
   assert.match(result.delta.text, /No open questions\./);
   assert.match(result.delta.last, /last activity .+ ago/);
 
-  assert.deepEqual(result.quotaProviders, ["Harbor", "Quarry", "Tide", "Meadow", "Crest", "Dune", "Reef"]);
+  assert.deepEqual(result.quotaProviders, ["Harbor", "Quarry", "Tide", "Meadow", "Crest", "Dune", "Reef", "Slate", "Mist"]);
   assert.match(result.quotaText, /67% left/);
   assert.match(result.quotaText, /0% left/);
   assert.match(result.quotaText, /50% left/);
   assert.match(result.quotaText, /100% left/);
   assert.match(result.quotaText, /resets/);
   assert.match(result.quotaText, /measured .+ ago/);
-  assert.doesNotMatch(result.quotaText, /Hidden|signed out/);
+  assert.doesNotMatch(result.quotaText, /Hidden|signed out|Basalt|unavailable/);
   const quotaCards = Object.fromEntries(result.quotaCards.map((card) => [card.provider, card]));
+  assert.equal(quotaCards.Slate.state, "stale");
+  assert.equal(quotaCards.Slate.stateText, "stale");
+  assert.match(quotaCards.Slate.note, /stale/);
+  assert.doesNotMatch(quotaCards.Slate.note, /% left|runway [0-9]/);
+  assert.equal(quotaCards.Mist.state, "not_measured");
+  assert.equal(quotaCards.Mist.stateText, "not measurable");
+  assert.match(quotaCards.Mist.note, /not measurable/);
+  assert.doesNotMatch(quotaCards.Mist.note, /% left|runway [0-9]/);
+  const savedSnapshot = await (await fetch(`${baseUrl}/api/snapshot`)).json();
+  const savedProviders = savedSnapshot.quota.providers.map((provider) => [provider.provider, provider.state]);
+  assert.ok(savedProviders.some(([provider, state]) => provider === "Basalt" && state === "unavailable"), "the snapshot keeps the unavailable provider state");
+  assert.ok(savedProviders.some(([provider, state]) => provider === "Slate" && state === "stale"), "the snapshot keeps the stale provider state");
+  assert.ok(savedProviders.some(([provider, state]) => provider === "Mist" && state === "not_measured"), "the snapshot keeps the not measured provider state");
   const expectedBars = [
     ["Harbor", 67, "67%", "rgb(47, 107, 79)", "fm-badge--online"],
     ["Quarry", 82, "82%", "rgb(47, 107, 79)", "fm-badge--online"],
@@ -531,6 +547,98 @@ test("board cards show phones running, waiting for phones, and phone run finishe
   assert.equal(result.old.mark, "waiting", "an old measurement does not change the mark");
   assert.equal(result.old.column, "pr_ci");
   assert.match(result.old.age, /phone data 33m old/);
+});
+
+test("ticket card badges wrap inside the narrowest board column at 1440px and 375px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["1440x900x1", "375x812x1"]) {
+    axi("emulate", "--viewport", viewport);
+    openPage(`${baseUrl}/#/board`);
+    const result = await waitFor(() => axiEval(`() => {
+      const cardByName = (name) => [...document.querySelectorAll("[data-ticket-card]")].find((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1) === name);
+      const inspect = (name) => {
+        const card = cardByName(name);
+        if (!card) return null;
+        const cardStyle = getComputedStyle(card);
+        const cardRect = card.getBoundingClientRect();
+        const contentLeft = cardRect.left + parseFloat(cardStyle.borderLeftWidth) + parseFloat(cardStyle.paddingLeft);
+        const contentRight = cardRect.right - parseFloat(cardStyle.borderRightWidth) - parseFloat(cardStyle.paddingRight);
+        const shadowOffsets = (value) => {
+          const match = /(-?\\d+(?:\\.\\d+)?)px\\s+(-?\\d+(?:\\.\\d+)?)px/.exec(value);
+          return match ? [parseFloat(match[1]), parseFloat(match[2])] : [0, 0];
+        };
+        const badges = [...card.querySelectorAll(".fm-badge")].map((badge) => {
+          const style = getComputedStyle(badge);
+          const rect = badge.getBoundingClientRect();
+          const [shadowX] = shadowOffsets(style.boxShadow);
+          const lineHeight = parseFloat(style.lineHeight);
+          const fontSize = parseFloat(style.fontSize);
+          const innerHeight = rect.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);
+          return {
+            text: badge.textContent,
+            left: rect.left,
+            rightWithShadow: rect.right + shadowX,
+            width: rect.width,
+            height: rect.height,
+            lineHeight,
+            fontSize,
+            lines: Math.round(innerHeight / lineHeight),
+            padding: style.padding,
+            border: style.border,
+            shadow: style.boxShadow,
+            textOverflow: style.textOverflow,
+          };
+        });
+        return {
+          columnWidth: card.closest(".fr-col")?.getBoundingClientRect().width ?? null,
+          contentLeft,
+          contentRight,
+          contentWidth: contentRight - contentLeft,
+          badges,
+        };
+      };
+      const populated = [...document.querySelectorAll(".fr-col")].filter((col) => col.querySelector("[data-ticket-card]"));
+      if (!populated.length) return null;
+      const narrowest = Math.min(...populated.map((col) => col.getBoundingClientRect().width));
+      const running = inspect("phone-running");
+      const waiting = inspect("phone-waiting");
+      const finished = inspect("phone-finished");
+      if (!running || !waiting || !finished) return null;
+      return { narrowest, running, waiting, finished };
+    }`), 8_000, `the board cards at ${viewport}`);
+    assert.ok(Math.abs(result.running.columnWidth - result.narrowest) <= 0.5, `the running phone card sits in the narrowest populated column at ${viewport}`);
+    if (viewport === "1440x900x1") assert.ok(result.running.columnWidth <= 209, `the narrow board column is 208px wide (got ${result.running.columnWidth})`);
+    for (const [kind, card] of [["running", result.running], ["waiting", result.waiting], ["finished", result.finished]]) {
+      for (const badge of card.badges) {
+        assert.ok(badge.rightWithShadow <= card.contentRight + 0.5, `${kind} badge "${badge.text}" right edge with shadow stays inside the card content area at ${viewport} (${badge.rightWithShadow} > ${card.contentRight})`);
+        assert.ok(badge.left >= card.contentLeft - 0.5, `${kind} badge "${badge.text}" left edge stays inside the card content area at ${viewport}`);
+        assert.ok(badge.width <= card.contentWidth + 0.5, `${kind} badge "${badge.text}" is not wider than the card content at ${viewport}`);
+        assert.notEqual(badge.textOverflow, "ellipsis", `${kind} badge "${badge.text}" is not cut with an ellipsis at ${viewport}`);
+        assert.ok(!badge.text.includes("…"), `${kind} badge "${badge.text}" keeps its full text at ${viewport}`);
+      }
+    }
+    const runningBadge = result.running.badges.find((badge) => badge.text.startsWith("phones running"));
+    assert.ok(runningBadge, "the running card has its phone mark");
+    assert.match(runningBadge.text, /^phones running · since /);
+    assert.ok(runningBadge.lines >= 2, `the running phone badge wraps to a second line at ${viewport} (got ${runningBadge.lines})`);
+    assert.ok(runningBadge.lineHeight >= runningBadge.fontSize * 1.3, `the wrapped badge has a readable line height at ${viewport} (${runningBadge.lineHeight} vs ${runningBadge.fontSize})`);
+    assert.equal(runningBadge.padding, "5px 9px 4px");
+    const shortBadges = result.running.badges.filter((badge) => badge.text === "demo-two" || badge.text === "codex");
+    assert.equal(shortBadges.length, 2, "the running card keeps its short badges");
+    for (const badge of shortBadges) {
+      assert.equal(badge.lines, 1, `the short badge "${badge.text}" stays on one line at ${viewport}`);
+      assert.ok(Math.abs(badge.height - 22) <= 0.5, `the short badge "${badge.text}" keeps its height at ${viewport} (got ${badge.height})`);
+      assert.equal(badge.padding, runningBadge.padding, `the short badge "${badge.text}" keeps its padding at ${viewport}`);
+      assert.equal(badge.border, runningBadge.border, `the short badge "${badge.text}" keeps its border at ${viewport}`);
+      assert.equal(badge.shadow, runningBadge.shadow, `the short badge "${badge.text}" keeps its shadow at ${viewport}`);
+    }
+    const finishedBadge = result.finished.badges.find((badge) => badge.text.startsWith("phone run finished"));
+    assert.ok(finishedBadge, "the finished card has its phone mark");
+    assert.ok(finishedBadge.lines >= 2, `the finished phone badge wraps at ${viewport} (got ${finishedBadge.lines})`);
+    const waitingBadge = result.waiting.badges.find((badge) => badge.text === "waiting for phones");
+    assert.ok(waitingBadge, "the waiting card has its phone mark");
+    assert.ok(waitingBadge.lines >= 1, "the waiting phone badge shows its full text");
+  }
 });
 
 test("a view drawing error shows a plain error on that tab and is not reported as a fetch failure", async (t) => {

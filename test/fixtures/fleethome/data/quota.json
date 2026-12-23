@@ -62,7 +62,10 @@
       "percent_remaining": 10,
       "runway": {"status": "through_reset"}
     },
-    {"provider": "Hidden", "measured": true, "measured_at": 1797889980, "state": "signed_out"}
+    {"provider": "Hidden", "measured": true, "measured_at": 1797889980, "state": "signed_out"},
+    {"provider": "Basalt", "measured": true, "measured_at": 1797889980, "state": "unavailable"},
+    {"provider": "Slate", "measured": true, "measured_at": 1797889980, "state": "stale"},
+    {"provider": "Mist", "measured": true, "measured_at": 1797889980, "state": "not_measured"}
   ],
   "switches": []
 }
