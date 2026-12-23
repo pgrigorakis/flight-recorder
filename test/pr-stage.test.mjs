@@ -333,3 +333,71 @@ test("checks green closes legacy PR ready without a URL", async () => {
     await writeFile(path, original);
   }
 });
+
+test("an open PR reported in an earlier cycle keeps CI through the next work or hold", async () => {
+  const path = join(home, "state", "lantern-two.status");
+  const original = await readFile(path, "utf8");
+  const pr = (id) => `https://github.com/example-org/lantern/pull/${id}`;
+  try {
+    for (const [merged, laterReport, nextStatus, stage] of [
+      [58, `done [at=${at(2)}]: PR ${pr(59)}\n`, "working", "working"],
+      [59, "", "blocked", "blocked"],
+    ]) {
+      await writeFile(path, [
+        `working [at=${at(5)}]: work started\n`,
+        `done [at=${at(4)}]: PR ${pr(merged)}\n`,
+        `done [at=${at(3)}]: merged ${pr(merged)}\n`,
+        laterReport,
+        `${nextStatus} [at=${at(1)}]: review follow-up\n`,
+      ].join(""));
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-two");
+      assert.equal(next.stage, stage);
+      assert.equal(next.stageSince, at(1));
+      assert.deepEqual(next.windows.ci, [[at(4), at(1)]]);
+      assert.equal(next.split.ci, 3 * DAY);
+    }
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("bare and Markdown merge clauses validate the named destination", async () => {
+  const path = join(home, "state", "lantern-unknown.status");
+  const original = await readFile(path, "utf8");
+  const url = "https://github.com/example-org/lantern/pull/55";
+  const mergeAt = at(0.25);
+  try {
+    for (const [report, stage] of [
+      [`merged ${url}.json`, "pr_ci"],
+      [`PR [invalid](${url}.json) was merged`, "pr_ci"],
+      [`merged [PR 55](${url}/files?view=1#diff),`, "done"],
+      [`PR [PR 55](${url}?view=1,2#diff) was merged.`, "done"],
+      [`PR ${url}?view=1,2#diff was merged.`, "done"],
+    ]) {
+      await writeFile(path, `${original}done [at=${mergeAt}]: ${report}\n`);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-unknown");
+      assert.equal(next.stage, stage, report);
+      assert.deepEqual(next.windows.ci, [[at(2), stage === "done" ? mergeAt : NOW]], report);
+    }
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("PR links in parsed key and corr attributes set the board and CI start", async () => {
+  const path = join(home, "state", "lantern-plain.status");
+  const original = await readFile(path, "utf8");
+  const url = "https://github.com/example-org/lantern/pull/51";
+  try {
+    for (const field of ["key", "corr"]) {
+      await writeFile(path, `working [at=${at(3)}]: started\ndone [${field}=pr=${url}] [at=${at(2)}]: checks green\n`);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+      assert.equal(next.stage, "pr_ci", field);
+      assert.equal(next.stageSince, at(2), field);
+      assert.deepEqual(next.prUrls, [url], field);
+      assert.deepEqual(next.windows.ci, [[at(2), NOW]], field);
+    }
+  } finally {
+    await writeFile(path, original);
+  }
+});

@@ -590,9 +590,9 @@ test("collector refreshes only accepted PR links from the selected log for each 
   await put(home, "state/live.status", `done [at=200]: report filed\n! ${pr(71)}\n`);
   await put(home, "data/live/status.log", `done [at=100]: PR ${pr(72)}\n`);
   await put(home, "data/rotated/status.log", `done [at=100]: PR ${pr(73)}\n`);
-  await put(home, "data/rotated/status.1.log", `done [at=200]: PR ${pr(74)}\n! ${pr(75)}\n`);
+  await put(home, "data/rotated/status.1.log", `done [key=pr=${pr(74)}] [at=200]: checks green\n! ${pr(75)}\n`);
   await put(home, "data/flight-recorder/history/local/state/copied.status", `done [at=200]: PR ${pr(76)}\n`);
-  await put(home, "data/flight-recorder/history/moth/data/remote/status.1.log", `done [at=200]: PR ${pr(77)}\n`);
+  await put(home, "data/flight-recorder/history/moth/data/remote/status.1.log", `done [corr=${pr(77)}] [at=200]: checks green\n`);
   await put(home, "data/backlog.md", "# Backlog\n## Done\n- [x] rotated - Rotated\n- [x] copied - Copied\n");
   await put(home, "state/secondmate-summary-cache/moth.json", JSON.stringify({
     schema: "fm-secondmate-home-summary.v1",
