@@ -1693,3 +1693,65 @@ process.on("SIGTERM", () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("closed menu labels keep their descenders and show a clear chevron at 1440px and 375px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["1440x900x1", "375x812x1"]) {
+    axi("emulate", "--viewport", viewport);
+    axi("open", `${baseUrl}/#/board`);
+    const result = await waitFor(() => axiEval(`() => {
+      const triggers = [...document.querySelectorAll("[data-menu-trigger]")];
+      if (triggers.length !== 4) return null;
+      return triggers.map((trigger) => {
+        const value = trigger.querySelector(".fr-menu__value");
+        const caret = trigger.querySelector(".fr-menu__caret");
+        const style = getComputedStyle(value);
+        const caretRect = caret.getBoundingClientRect();
+        return {
+          menu: trigger.dataset.menuTrigger,
+          text: value.textContent,
+          fontSize: parseFloat(style.fontSize),
+          lineHeight: parseFloat(style.lineHeight),
+          clientHeight: value.clientHeight,
+          scrollHeight: value.scrollHeight,
+          rectHeight: value.getBoundingClientRect().height,
+          caretWidth: caretRect.width,
+          caretHeight: caretRect.height,
+          chevronBorder: parseFloat(getComputedStyle(caret, "::before").borderRightWidth),
+        };
+      });
+    }`), 10_000, `the closed menus at ${viewport}`);
+    for (const menu of result) {
+      assert.ok(menu.lineHeight >= menu.fontSize * 1.2, `${menu.menu} line height gives room for descenders at ${viewport}`);
+      assert.ok(menu.clientHeight >= menu.lineHeight - 1, `${menu.menu} text box keeps the full line at ${viewport} (${menu.clientHeight} vs ${menu.lineHeight})`);
+      assert.ok(menu.scrollHeight <= menu.clientHeight + 1, `${menu.menu} label is not clipped at ${viewport}`);
+      assert.ok(menu.rectHeight >= menu.lineHeight - 1, `${menu.menu} label keeps its full height at ${viewport}`);
+      assert.ok(menu.caretWidth >= 10 && menu.caretHeight >= 10, `${menu.menu} chevron has a clear size at ${viewport}`);
+      assert.ok(menu.chevronBorder >= 1.5, `${menu.menu} chevron uses a visible stroke at ${viewport}`);
+    }
+  }
+});
+
+test("the drawer Open full page button keeps its normal height at 1440px and 375px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["1440x900x1", "375x812x1"]) {
+    axi("emulate", "--viewport", viewport);
+    axi("open", `${baseUrl}/#/board?task=plover-hold&taskHome=homes%2Fplover`);
+    const result = await waitFor(() => axiEval(`() => {
+      const drawer = document.querySelector(".fr-drawer");
+      const body = drawer?.querySelector(".fr-drawer__body");
+      if (!body || body.childElementCount === 0) return null;
+      const link = [...body.querySelectorAll("a")].find((node) => node.textContent === "Open full page");
+      const close = drawer.querySelector(".fr-drawer__close");
+      if (!link || !close) return null;
+      return {
+        linkHeight: link.getBoundingClientRect().height,
+        closeHeight: close.getBoundingClientRect().height,
+        display: getComputedStyle(link).display,
+      };
+    }`), 10_000, `the plover-hold drawer at ${viewport}`);
+    assert.ok(result.linkHeight >= 36, `Open full page keeps its normal height at ${viewport} (${result.linkHeight})`);
+    assert.ok(Math.abs(result.linkHeight - result.closeHeight) <= 1, `Open full page matches the drawer button height at ${viewport}`);
+    assert.ok(result.display.includes("flex"), `Open full page stays a flex button at ${viewport}`);
+  }
+});
