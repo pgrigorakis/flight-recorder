@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const HUB_PATH = fileURLToPath(new URL("../scripts/live.mjs", import.meta.url));
 const SERVER_PATH = fileURLToPath(new URL("../server.mjs", import.meta.url));
-const SESSION = "fr-live-e2e";
+const SESSION = `fr-live-e2e-${process.pid}`;
 
 const axiAvailable = spawnSync("chrome-devtools-axi", ["--version"], { encoding: "utf8", timeout: 15_000 }).status === 0;
 

@@ -10,7 +10,7 @@ const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/fmhome/", import.meta.url)
 const SERVER_PATH = fileURLToPath(new URL("../server.mjs", import.meta.url));
 const NOW = 1797890000;
 const K1_SAVED_AT = NOW - 7200;
-const SESSION = "fr-e2e";
+const SESSION = `fr-e2e-${process.pid}`;
 
 const axiAvailable = spawnSync("chrome-devtools-axi", ["--version"], { encoding: "utf8", timeout: 15_000 }).status === 0;
 
@@ -1361,7 +1361,7 @@ test("the board shows finished endpoints, paused endpoints, archived tickets, an
       }`), 15_000, `the fixture board at ${viewport}`);
       assert.deepEqual(board.names, ["kite-archived", "kite-current", "kite-finished", "kite-paused", "kite-readable"]);
       assert.match(board.finished, /PR\/CI/);
-      assert.match(board.paused, /Paused/);
+      assert.match(board.paused, /Verifying/);
       assert.match(board.archived, /Done\/Merged/);
       assert.match(board.current, /Working/);
       assert.match(board.readable, /Working/);

@@ -819,7 +819,7 @@ test("a latest paused wait-job line shows Verifying while its until time has not
     const snap = await createHomeStore({ home, nowRef: NOW }).scan();
     const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
     assert.equal(stage("t-future"), "verifying");
-    assert.equal(stage("t-no-until"), "paused", "a wait=job pause without an until boundary stays Paused");
+    assert.equal(stage("t-no-until"), "verifying", "a wait=job pause without an until boundary shows Verifying");
     assert.equal(stage("t-passed"), "paused");
     assert.equal(stage("t-nowait"), "paused");
     assert.equal(stage("t-bracket"), "verifying");
@@ -855,6 +855,46 @@ test("a latest paused wait-job line shows Verifying while its until time has not
   }
 });
 
+test("a wait-job pause without an until deadline shows Verifying on every ticket path", async () => {
+  const home = await tempDir("fr-waitjob-open-");
+  try {
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "relay", "state"), { recursive: true });
+    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+    await status("current-timed", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    await status("current-untimed", `working [at=${NOW - 300}]: start\npaused [wait=job]: phone test\n`);
+    await status("current-text", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: waiting until 2026-12-22T23:46Z for phone test\n`);
+    await status("current-hold", `needs-decision [key=k1] [at=${NOW - 200}]: decide?\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] saved-no-until - Saved history fixture\n");
+    await writeFileAt(join(home, "data", "saved-no-until", "status.log"), `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 50,
+      valid: true,
+      active_children: [{ id: "remote-no-until", state: "paused" }],
+      landed: [],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-no-until.status"),
+      `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    for (const id of ["current-timed", "current-untimed", "current-text", "saved-no-until", "remote-no-until"]) {
+      const task = snap.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "verifying", id);
+      const last = task.segments.at(-1);
+      assert.equal(last?.stage, "verifying", `${id} bar`);
+      assert.ok(last.end > last.start, `${id} verifying duration`);
+      assert.ok(task.split.verify > 0, `${id} split`);
+      assert.equal(task.verificationMeasured, true, `${id} measured`);
+    }
+    const held = snap.tasks.find((item) => item.name === "current-hold");
+    assert.equal(held.stage, "needs_you");
+    assert.notEqual(held.segments.at(-1)?.stage, "verifying");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("phone-test pauses use one status line for stage, bar, and split on local and remote tickets", async () => {
   const home = await tempDir("fr-phone-paths-");
   try {
@@ -866,7 +906,7 @@ test("phone-test pauses use one status line for stage, bar, and split on local a
     await writeFileAt(join(home, "data", "local-saved", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
     await writeFileAt(join(home, "data", "held-phone", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
     await writeFileAt(join(home, "data", "archived-pause", "status.log"), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: old pause\n`);
-    await writeFileAt(join(home, "data", "archived-phone", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: old phone\n`);
+    await writeFileAt(join(home, "data", "archived-phone", "status.log"), `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: old phone\n`);
     await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
       schema: "fm-secondmate-home-summary.v1",
       home: "homes/relay",

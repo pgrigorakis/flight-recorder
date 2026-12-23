@@ -1471,7 +1471,7 @@ test("summary endpoints add uncovered tickets with saved-history stages and PR l
   assert.equal(finished.prStatus.state, "open");
   assert.equal(finished.historySaved, true);
   const paused = taskBy(snapshot, "kite-paused");
-  assert.equal(paused.stage, "paused", "the saved history stage wins over the summary endpoint state");
+  assert.equal(paused.stage, "verifying", "the saved history stage wins over the summary endpoint state");
   assert.deepEqual(paused.prUrls, [], "a ticket with no history PR link shows no PR");
   assert.equal(taskBy(snapshot, "kite-readable").stage, "working");
 });
