@@ -95,12 +95,13 @@ Saved history fills the timeline bar, cycle split, start, and end of a ticket th
 
 ### Live state
 
-The app reads `data/flight-recorder/live.json`, written by `scripts/live.mjs`. A live task state changes a ticket column only when both conditions hold:
+The app reads `data/flight-recorder/live.json`, written by `scripts/live.mjs`. A live task state changes a ticket column only when all conditions hold:
 
-- The source is connected and its read time is less than 3 minutes old.
+- The source link is connected and its last message is less than 3 minutes old.
+- The task read time is less than 3 minutes old.
 - The live word is `working`. A `run-step` source word gives Verifying; another source word gives Working.
 
-All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary rules decide. An open question to the user (Needs you) always wins. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down. Fleet shows each live home as live or as the age of its last data.
+All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary rules decide. An open question to the user (Needs you) always wins. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each live home as live or as the age of its last data.
 
 ### PR stage
 
@@ -230,7 +231,7 @@ For each `state/*.meta` that is not `kind=secondmate`, the agent runs the config
 
 The hub writes status files atomically with a temporary file and a rename, mode `0600`, under `data/flight-recorder/history/<source id>/state/<task>.status`. It validates every source id and task id from a source and never writes outside that source folder. It writes `data/flight-recorder/live.json` with the same atomic mode. The file has `version: 1`, `updatedAt`, and `sources`, where each source has `connected`, `lastMessageAt`, and `tasks` with `state`, `source`, `detail`, and `readAt` for each task.
 
-When a source connection drops, the hub marks it disconnected, stops the child, and reconnects with a growing delay up to 60 seconds with random spread. After 30 seconds without a message it stops the child and reconnects. It resets the delay after a connection stays healthy for 5 seconds. One bad source does not affect the other sources. On reconnect the agent sends every status file in full, so the mirror catches up with no loss or duplication. A second hub for the same home is refused through `live.lock`. On `SIGTERM` the hub stops every child it started and only those.
+When a source connection drops, the hub marks it disconnected, stops the child, and reconnects with a growing delay up to 60 seconds with random spread. After 30 seconds without a message it stops the child and reconnects. It resets the delay after a connection stays healthy for 5 seconds. One bad source does not affect the other sources. On reconnect the agent sends every status file in full, so the mirror catches up with no loss or duplication. A second hub for the same home is refused through `live.lock`. On `SIGTERM` or `SIGINT` the hub stops every child it started and only those, and writes each source as disconnected.
 
 On a backlog change the hub runs `summary`, at most once a minute. After any change it runs `publish` with a 1 second debounce, never two at once, and at most every 2 seconds. When `publish` fails, the hub retries with a growing delay and keeps running. It does not publish when nothing changed, apart from one publish a minute so the app can see that the link is alive. The hub writes `live.json` and the history files only under its `--home`; `publish` and `summary` write wherever their own argv directs them.
 
