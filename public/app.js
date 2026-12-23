@@ -480,7 +480,7 @@ function waitingReasonNodes(reason, home = "local") {
       ),
     );
   }
-  return nodes;
+  return nodes.flatMap((node, index) => index === 0 ? [node] : [el("span", { class: "fr-wait__sep", text: " · " }), node]);
 }
 
 function pauseReasonNode(task) {

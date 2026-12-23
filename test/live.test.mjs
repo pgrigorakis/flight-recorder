@@ -1025,6 +1025,28 @@ test("an ordinary saved pause moves a summary ticket to Paused when its line is 
   }
 });
 
+test("an open keyed question survives a pause and a fresh working pane until resolved", async (t) => {
+  const home = await tempDir("fr-live-open-question-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = join(home, "state", "trim.status");
+  const entries = `needs-decision [key=trim] [at=${NOW - 30}]: Which trim?\npaused [at=${NOW - 20}]: waiting\n`;
+  await writeFileAt(path, entries);
+  await writeFileAt(join(home, LIVE_REL), liveDoc({
+    local: {
+      connected: true,
+      lastMessageAt: NOW,
+      tasks: { trim: { state: "working", source: "pane", detail: "busy", readAt: NOW } },
+    },
+  }));
+  const store = createHomeStore({ home, nowRef: NOW });
+  const task = (await store.scan()).tasks.find(({ name }) => name === "trim");
+  assert.equal(task.live.fresh, true);
+  assert.equal(task.stage, "needs_you");
+  assert.deepEqual(task.holds.map(({ key }) => key), ["trim"]);
+  await writeFileAt(path, `${entries}resolved [key=trim] [at=${NOW - 10}]: Decision made\n`);
+  assert.equal((await store.scan()).tasks.find(({ name }) => name === "trim").stage, "working");
+});
+
 test("a fresh working pane preserves Paused and Blocked tickets", async (t) => {
   const home = await tempDir("fr-live-dated-hold-");
   t.after(() => rm(home, { recursive: true, force: true }));

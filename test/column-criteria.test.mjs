@@ -122,12 +122,25 @@ test("dated backlog holds are Paused with their date, and expired dates are not 
 test("cached queued holds use dates, captain signals, and unresolved blockers instead of titles", async (t) => {
   const home = await tempHome("fr-criteria-queued-");
   t.after(() => rm(home, { recursive: true, force: true }));
+  await writeAt(join(home, "data", "backlog.md"), [
+    "# Backlog",
+    "## Queued",
+    "- [ ] open-and-dated - Pick the trim (hold-until: 2027-01-15)",
+    "- [ ] bare-block - Fixture repair (hold: YmxvY2tlZA==) (hold-kind: blocked)",
+    "",
+  ].join("\n"));
+  await writeAt(join(home, "state", "secondmate-summary-cache", "local.json"), JSON.stringify(summary({
+    home: "local",
+    queued: [queued("open-and-dated", { captain_actionable: true, question: "Which trim?" })],
+  })));
   await writeAt(join(home, "state", "secondmate-summary-cache", "shell.json"), JSON.stringify(summary({
     holds: [
       { id: "q-dated-blocked", unresolved_blocker_ids: ["blocker-two"] },
       { id: "q-summary-blocked", unresolved_blocker_ids: ["blocker-from-summary"] },
+      { id: "q-broken", reason: "blocked", title: "Broken fixture" },
     ],
     queued: [
+      queued("q-broken", { hold_until: "2027-01-15" }),
       queued("q-date-only", { hold_until: "2027-01-15" }),
       queued("q-dated", { hold_reason: "Captain answered Later on 2026-12-23: decide the trim", hold_kind: "captain", hold_until: "2027-02-01", hold_bucket: "dated", captain_actionable: true }),
       queued("q-undated-captain", { hold_reason: "Captain hold: choose a color", hold_kind: "captain", captain_actionable: false }),
@@ -141,6 +154,15 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   })));
   const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
   const byName = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
+  for (const [name, stage, until] of [
+    ["open-and-dated", "needs_you", "2027-01-15"],
+    ["bare-block", "blocked", null],
+    ["q-broken", "paused", "2027-01-15"],
+  ]) {
+    assert.equal(byName[name].stage, stage, name);
+    assert.equal(byName[name].holds[0].until, until, name);
+  }
+  assert.equal(byName["bare-block"].holds[0].text, "Blocked");
   assert.equal(byName["q-date-only"].stage, "paused");
   assert.equal(byName["q-date-only"].holds[0].until, "2027-01-15");
   assert.equal(byName["q-date-only"].holds[0].text, null);
@@ -168,6 +190,7 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   for (const [name, blockers, text] of [
     ["q-dated-blocked", ["blocker-one", "blocker-two"], "The trim fixture is broken"],
     ["q-summary-blocked", ["blocker-from-summary"], null],
+    ["q-broken", [], "Broken fixture"],
   ]) {
     const task = after.tasks.find((item) => item.name === name);
     assert.equal(task.stage, "blocked", name);

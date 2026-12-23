@@ -525,7 +525,7 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
         blocked_by: "blocker-ticket",
         blocked_by_ids: ["blocker-ticket"],
         unresolved_blocker_ids: ["blocker-ticket"],
-        blocked_reason: null,
+        blocked_reason: "The trim fixture is broken",
         hold_reason: null,
         hold_kind: null,
         hold_until: null,
@@ -595,7 +595,7 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.match(board.statusPauseText, /Until 2027-01-15T12:00:00Z.*Wait for the next tide/);
     assert.doesNotMatch(board.statusPauseBadges, /open hold/);
     assert.equal(board.blockedColumn, "blocked");
-    assert.match(board.blockedText, /Waiting for/);
+    assert.match(board.blockedText, /The trim fixture is broken · Waiting for/);
     assert.match(board.blockedText, /blocker-ticket/);
     assert.ok(!board.blockedText.includes("Hidden title reason"), "the title is not shown as the waiting reason");
     assert.equal(board.blockerTarget, "blocker-ticket");
