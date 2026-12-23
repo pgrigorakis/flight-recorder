@@ -15,6 +15,7 @@ const SESSION = "fr-e2e";
 const axiAvailable = spawnSync("chrome-devtools-axi", ["--version"], { encoding: "utf8", timeout: 15_000 }).status === 0;
 
 const PR_FIXTURE_DIR = fileURLToPath(new URL("./fixtures/prhome/", import.meta.url));
+const FEATURE_FIXTURE_DIR = fileURLToPath(new URL("./fixtures/frhome/", import.meta.url));
 
 let tmpHome = null;
 let serverProc = null;
@@ -1317,6 +1318,63 @@ test("a readable disagreeing summary marks its home and keeps its tickets", asyn
   assert.match(result.text, /Summary records disagree: in-flight backlog item has terminal child state: plover-hold=done/, "the home shows the reason");
   assert.ok(result.children.some((text) => text.includes("plover-hold")), "a queued ticket stays visible");
   assert.ok(result.children.some((text) => text.includes("plover-landed")), "a landed ticket stays visible");
+});
+
+test("the board shows finished endpoints, paused endpoints, archived tickets, and survives an unreadable summary", async (t) => {
+  skipIfNoAxi(t);
+  if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
+  const home = await mkdtemp(join(tmpdir(), "fr-browser-hidden-"));
+  const badSummary = join(home, "state", "secondmate-summary-cache", "three.json");
+  let server = null;
+  try {
+    await cp(FEATURE_FIXTURE_DIR, home, { recursive: true });
+    await chmod(badSummary, 0o000);
+    server = await startServer(home);
+    for (const viewport of ["375x812x1", "1440x900x1"]) {
+      axi("emulate", "--viewport", viewport);
+      axi("open", `${server.url}/#/board`);
+      const board = await waitFor(() => axiEval(`() => {
+        const cards = [...document.querySelectorAll("[data-ticket-card]")];
+        if (cards.length === 0) return null;
+        const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+        const columnOf = (name) => {
+          const card = cards.find((node) => nameOf(node) === name);
+          return card?.closest(".fr-col")?.querySelector(".fr-col__head")?.textContent ?? null;
+        };
+        return {
+          names: cards.map(nameOf).sort(),
+          finished: columnOf("kite-finished"),
+          paused: columnOf("kite-paused"),
+          archived: columnOf("kite-archived"),
+          current: columnOf("kite-current"),
+          readable: columnOf("kite-readable"),
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }`), 15_000, `the fixture board at ${viewport}`);
+      assert.deepEqual(board.names, ["kite-archived", "kite-current", "kite-finished", "kite-paused", "kite-readable"]);
+      assert.match(board.finished, /PR\/CI/);
+      assert.match(board.paused, /Paused/);
+      assert.match(board.archived, /Done\/Merged/);
+      assert.match(board.current, /Working/);
+      assert.match(board.readable, /Working/);
+      assert.equal(board.overflow, false, `the board does not overflow at ${viewport}`);
+    }
+    axi("open", `${server.url}/#/health`);
+    const health = await waitFor(() => axiEval(`() => {
+      const locs = [...document.querySelectorAll(".fr-error__loc")].map((node) => node.textContent);
+      const summary = [...document.querySelectorAll(".fr-healthrow")].find((row) => row.querySelector("strong")?.textContent === "secondmate summaries");
+      if (!locs.some((loc) => loc.includes("three.json")) || !summary) return null;
+      const badge = summary.querySelector(".fm-badge");
+      return { locs, badge: badge?.textContent ?? "", danger: badge?.classList.contains("fm-badge--danger") ?? false };
+    }`), 10_000, "the Health error row");
+    assert.ok(health.locs.includes("state/secondmate-summary-cache/three.json"));
+    assert.equal(health.badge, "error");
+    assert.equal(health.danger, true);
+  } finally {
+    server?.proc.kill("SIGTERM");
+    await chmod(badSummary, 0o600).catch(() => {});
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("the board keeps open PRs in PR/CI and the ticket detail explains closed and unknown PRs", async (t) => {

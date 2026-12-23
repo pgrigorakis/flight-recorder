@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "updated_at": 1797889000,
+  "prs": [
+    {
+      "url": "https://github.com/example-org/paper-kites/pull/71",
+      "measured": true,
+      "state": "open",
+      "head": "0123456789abcdef0123456789abcdef01234567",
+      "read_at": 1797889000,
+      "files": ["src/kite.js", "test/kite.test.js"]
+    }
+  ]
+}

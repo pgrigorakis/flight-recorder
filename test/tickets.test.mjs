@@ -266,6 +266,54 @@ test("buildTicketSet keeps tickets from a readable summary whose records disagre
   assert.equal(byName["broken-queued"].home, "homes/plover");
 });
 
+test("buildTicketSet adds uncovered endpoint tickets once and maps their states", () => {
+  const set = buildTicketSet({
+    statusTickets: [],
+    registry: [{ name: "osprey", host: "heron", home: "homes/osprey" }],
+    summaries: [
+      makeSummary({
+        home: "homes/osprey",
+        activeChildren: [
+          { id: "ep-covered", kind: "ship", state: "blocked", repo: null, name: null, doing: null },
+        ],
+        endpoints: [
+          { id: "ep-done", state: "done", source: "run-step" },
+          { id: "ep-done", state: "done", source: "run-step" },
+          { id: "ep-paused", state: "paused", source: "status-log" },
+          { id: "ep-blocked", state: "blocked", source: "pane" },
+          { id: "ep-waiting", state: "waiting", source: "pane" },
+          { id: "ep-working", state: "working", source: "pane" },
+          { id: "ep-parked", state: "parked", source: "run-step" },
+          { id: "ep-mystery", state: "sideways", source: "pane" },
+          { id: "ep-covered", state: "done", source: "run-step" },
+          { id: null, state: "done", source: "pane" },
+        ],
+      }),
+    ],
+    backlogSections: [],
+    spendRowsByTask: new Map(),
+    recordNames: new Set(),
+    now: NOW,
+  });
+  const byName = Object.fromEntries(set.tickets.map((ticket) => [ticket.name, ticket]));
+  assert.deepEqual(Object.keys(byName).sort(), [
+    "ep-blocked", "ep-covered", "ep-done", "ep-mystery", "ep-parked", "ep-paused", "ep-waiting", "ep-working",
+  ]);
+  assert.equal(set.tickets.filter((ticket) => ticket.name === "ep-done").length, 1, "duplicate endpoint ids create one ticket");
+  assert.equal(byName["ep-covered"].stage, "blocked", "another summary list owns the covered id");
+  assert.equal(byName["ep-done"].stage, "done");
+  assert.equal(byName["ep-paused"].stage, "paused");
+  assert.equal(byName["ep-blocked"].stage, "blocked");
+  assert.equal(byName["ep-waiting"].stage, "paused");
+  assert.equal(byName["ep-working"].stage, "working");
+  assert.equal(byName["ep-parked"].stage, "paused");
+  assert.equal(byName["ep-mystery"].stage, null, "an unexplained state stays Unknown");
+  assert.equal(byName["ep-done"].home, "homes/osprey");
+  assert.equal(byName["ep-done"].host, "heron");
+  assert.equal(byName["ep-done"].secondmate, "osprey");
+  assert.deepEqual(byName["ep-done"].prUrls, [], "endpoints invent no PR links");
+});
+
 test("cycle split assigns every elapsed second once", () => {
   const now = 10000;
   const work = buildTask("work", [{ state: "working", at: 9000, text: "work" }], {}, { now });

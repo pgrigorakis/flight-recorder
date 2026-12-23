@@ -310,6 +310,31 @@ test("summary cache: parses the known schema", () => {
   assert.equal(summary.counts.queued, 1);
 });
 
+test("summary cache: parses endpoints entries and ignores malformed lists", () => {
+  const obj = {
+    schema: "fm-secondmate-home-summary.v1",
+    home: "homes/harrier",
+    endpoints: [
+      { id: "ep-done", state: "done", source: "run-step", endpoint: { target: "fixture-target", exists: true, status: "unknown" } },
+      { id: "ep-paused", state: "paused", source: "status-log" },
+      { state: "done" },
+      "not an object",
+    ],
+  };
+  const { summary, errors } = parseSummaryCache(JSON.stringify(obj), "state/secondmate-summary-cache/x.json");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(summary.endpoints.map((entry) => [entry.id, entry.state, entry.source]), [
+    ["ep-done", "done", "run-step"],
+    ["ep-paused", "paused", "status-log"],
+    [null, "done", null],
+    [null, null, null],
+  ]);
+  const missing = parseSummaryCache(JSON.stringify({ schema: "fm-secondmate-home-summary.v1" }), "f");
+  assert.deepEqual(missing.summary.endpoints, []);
+  const bad = parseSummaryCache(JSON.stringify({ schema: "fm-secondmate-home-summary.v1", endpoints: "bad" }), "f");
+  assert.deepEqual(bad.summary.endpoints, []);
+});
+
 test("summary cache: wrong schema warns, bad JSON errors", () => {
   const wrong = parseSummaryCache(JSON.stringify({ schema: "other", home: "x" }), "f");
   assert.equal(wrong.summary, null);
