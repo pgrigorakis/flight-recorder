@@ -526,6 +526,53 @@ test("a resolved hold keeps another open question's stage", () => {
   ]);
 });
 
+test("untimed status lines drive stage, holds, and terminal state from one fold", () => {
+  const now = 10000;
+  const resolved = buildTask(
+    "untimed-resolved",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "needs-decision", key: "q1", at: 2000, text: "choose" },
+      { state: "resolved", key: "q1", at: null, text: "chosen" },
+    ],
+    {},
+    { now },
+  );
+  assert.equal(resolved.stage, "working");
+  assert.deepEqual(resolved.holds, []);
+  assert.equal(resolved.endedAt, null);
+  assert.deepEqual(resolved.segments.map(({ stage, start, end }) => [stage, start, end]), [["working", 1000, now]]);
+
+  const question = buildTask(
+    "untimed-question",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: "merged fixture change" },
+      { state: "needs-decision", key: "q2", at: null, text: "choose" },
+    ],
+    {},
+    { now },
+  );
+  assert.equal(question.stage, "needs_you");
+  assert.equal(question.endedAt, null);
+  assert.deepEqual(question.holds.map((hold) => hold.key), ["q2"]);
+
+  const finished = buildTask(
+    "untimed-finished",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: "merged fixture change" },
+      { state: "needs-decision", key: "q3", at: null, text: "choose" },
+      { state: "resolved", key: "q3", at: null, text: "chosen" },
+    ],
+    {},
+    { now },
+  );
+  assert.equal(finished.stage, "done");
+  assert.deepEqual(finished.holds, []);
+  assert.equal(finished.endedAt, 2000);
+});
+
 test("verification percentiles skip tickets without verification coverage", () => {
   const now = 10000;
   const quiet = buildTask("quiet", [{ state: "working", at: 9000, text: "work" }], {}, { now });

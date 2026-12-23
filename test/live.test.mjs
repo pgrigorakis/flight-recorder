@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile, appendFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, utimes, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -782,6 +782,315 @@ test("agent streams complete lines only when run directly", async () => {
       proc.kill("SIGTERM");
       await new Promise((resolve) => proc.once("exit", resolve));
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a latest paused wait-job line shows Verifying while its until time has not passed", async () => {
+  const home = await tempDir("fr-waitjob-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data"), { recursive: true });
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+    await status("t-future", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 5)}: waiting for the phone test\n`);
+    await status("t-no-until", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: waiting for the job\n`);
+    await status("t-passed", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 300}] until ${iso(NOW - 60)}: waiting\n`);
+    await status("t-nowait", `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: idle\n`);
+    await status("t-bracket", `working [at=${NOW - 300}]: start\npaused [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 100}]: waiting\n`);
+    await status("t-superseded", `paused [wait=job] [at=${NOW - 300}]: waiting\nworking [at=${NOW - 50}]: back\n`);
+    await status("t-question", `paused [wait=job] [at=${NOW - 300}]: waiting\nneeds-decision [key=k1] [at=${NOW - 50}]: decide?\n`);
+    await status("t-hold", `needs-decision [key=k2] [at=${NOW - 300}]: decide?\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 5)}: waiting\n`);
+    const pause = `paused [wait=job] [until=${iso(NOW + 5)}]`;
+    await status("t-untimed", `working [at=${NOW - 300}]: start\n${pause}: waiting\n`);
+    await status("t-untimed-work", `${pause} [at=${NOW - 300}]: waiting\nworking: back\n`);
+    await status("t-waiting", `waiting [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 300}]: idle\n`);
+    await status("t-parked", `parked [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 300}]: idle\n`);
+    await status("t-untimed-hold", `needs-decision [key=k3]: decide?\n${pause} [at=${NOW - 300}]: waiting\n`);
+    await status("t-fraction", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 0.5)}: waiting\n`);
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: NOW,
+        tasks: { "t-future": { state: "working", source: "pane", detail: "busy", readAt: NOW } },
+      },
+    }));
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
+    assert.equal(stage("t-future"), "verifying");
+    assert.equal(stage("t-no-until"), "verifying", "a wait=job pause without an until boundary shows Verifying");
+    assert.equal(stage("t-passed"), "paused");
+    assert.equal(stage("t-nowait"), "paused");
+    assert.equal(stage("t-bracket"), "verifying");
+    assert.equal(stage("t-superseded"), "working");
+    assert.equal(stage("t-question"), "needs_you");
+    assert.equal(stage("t-hold"), "needs_you");
+    assert.equal(stage("t-untimed"), "verifying");
+    assert.equal(stage("t-untimed-work"), "working");
+    assert.equal(stage("t-waiting"), "paused");
+    assert.equal(stage("t-parked"), "paused");
+    assert.equal(stage("t-untimed-hold"), "needs_you");
+    assert.equal(stage("t-fraction"), "verifying", "the deadline keeps fractional precision");
+    const future = snap.tasks.find((task) => task.name === "t-future");
+    assert.deepEqual(future.segments.at(-1), { stage: "verifying", start: NOW - 100, end: NOW });
+    assert.equal(future.split.verify, 100);
+    assert.equal(future.verificationMeasured, true);
+    const untimed = snap.tasks.find((task) => task.name === "t-untimed");
+    assert.equal(untimed.segments.at(-1)?.stage, "verifying");
+    assert.ok(untimed.split.verify > 0);
+    const held = snap.tasks.find((task) => task.name === "t-hold");
+    assert.equal(held.holds.length, 1, "the open hold stays visible on the ticket");
+    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
+    assert.equal(expired.tasks.find((item) => item.name === "t-future").stage, "working", "the fresh worker state takes over after the deadline");
+    for (const id of ["t-passed", "t-untimed"]) {
+      const task = expired.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "paused");
+      assert.equal(task.segments.at(-1)?.stage, "paused");
+    }
+    const justAfter = await createHomeStore({ home, nowRef: NOW + 1 }).scan();
+    assert.equal(justAfter.tasks.find((task) => task.name === "t-fraction").stage, "paused", "the fractional deadline expires after its exact instant");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a wait-job pause without an until deadline shows Verifying on every ticket path", async () => {
+  const home = await tempDir("fr-waitjob-open-");
+  try {
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "relay", "state"), { recursive: true });
+    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+    await status("current-timed", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    await status("current-untimed", `working [at=${NOW - 300}]: start\npaused [wait=job]: phone test\n`);
+    await status("current-text", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: waiting until 2026-12-22T23:46Z for phone test\n`);
+    await status("current-hold", `needs-decision [key=k1] [at=${NOW - 200}]: decide?\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] saved-no-until - Saved history fixture\n");
+    await writeFileAt(join(home, "data", "saved-no-until", "status.log"), `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 50,
+      valid: true,
+      active_children: [{ id: "remote-no-until", state: "paused" }],
+      landed: [],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-no-until.status"),
+      `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: phone test\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    for (const id of ["current-timed", "current-untimed", "current-text", "saved-no-until", "remote-no-until"]) {
+      const task = snap.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "verifying", id);
+      const last = task.segments.at(-1);
+      assert.equal(last?.stage, "verifying", `${id} bar`);
+      assert.ok(last.end > last.start, `${id} verifying duration`);
+      assert.ok(task.split.verify > 0, `${id} split`);
+      assert.equal(task.verificationMeasured, true, `${id} measured`);
+    }
+    const held = snap.tasks.find((item) => item.name === "current-hold");
+    assert.equal(held.stage, "needs_you");
+    assert.notEqual(held.segments.at(-1)?.stage, "verifying");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("phone-test pauses use one status line for stage, bar, and split on local and remote tickets", async () => {
+  const home = await tempDir("fr-phone-paths-");
+  try {
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "relay", "state"), { recursive: true });
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const pause = `paused [wait=job] [until=${iso(NOW + 5)}]`;
+    await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] local-saved - Saved history ticket\n- [ ] held-phone - Held phone fixture (hold: Zml4dHVyZQ==) (hold-kind: captain) (hold-until: 2027-01-15)\n\n## Done\n- [x] archived-pause - Finished fixture\n- [x] archived-phone - Finished phone fixture\n");
+    await writeFileAt(join(home, "data", "local-saved", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
+    await writeFileAt(join(home, "data", "held-phone", "status.log"), `working [at=${NOW - 300}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
+    await writeFileAt(join(home, "data", "archived-pause", "status.log"), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: old pause\n`);
+    await writeFileAt(join(home, "data", "archived-phone", "status.log"), `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: old phone\n`);
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 150,
+      valid: true,
+      active_children: [{ id: "remote-phone", state: "working" }],
+      landed: [{ id: "remote-done" }],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-phone.status"),
+      `working [at=${NOW - 200}]: start\n${pause} [at=${NOW - 100}]: phone\n`);
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-done.status"),
+      `working [at=${NOW - 200}]: start\n${pause} [at=${NOW - 100}]: old\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    for (const id of ["local-saved", "remote-phone"]) {
+      const task = snap.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "verifying", id);
+      assert.equal(task.segments.at(-1)?.stage, "verifying", `${id} bar`);
+      assert.ok(task.segments.at(-1).end > task.segments.at(-1).start, `${id} verifying duration`);
+      assert.ok(task.split.verify > 0, `${id} split counts verifying`);
+      assert.equal(task.verificationMeasured, true, `${id} verification is measured`);
+    }
+    const remoteDone = snap.tasks.find((item) => item.name === "remote-done");
+    assert.equal(remoteDone.stage, "done");
+    assert.notEqual(remoteDone.segments.at(-1)?.stage, "verifying");
+    assert.equal(snap.tasks.find((item) => item.name === "held-phone").stage, "needs_you", "an open decision wins over Verifying");
+    for (const id of ["archived-pause", "archived-phone"]) {
+      const task = snap.tasks.find((item) => item.name === id);
+      assert.equal(task.stage, "done", "an old archived pause never moves a finished ticket");
+      assert.notEqual(task.segments.at(-1)?.stage, "verifying");
+    }
+    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
+    for (const id of ["local-saved", "remote-phone"]) {
+      assert.equal(expired.tasks.find((item) => item.name === id).stage, "paused", `${id} after deadline never falls back to an older working source`);
+    }
+    assert.equal(expired.tasks.find((item) => item.name === "archived-pause").stage, "done");
+    assert.equal(expired.tasks.find((item) => item.name === "archived-phone").stage, "done");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a summary written after a wait-job pause keeps stage, bar, and split aligned", async () => {
+  const home = await tempDir("fr-phone-summary-order-");
+  try {
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "relay", "state"), { recursive: true });
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const pause = `paused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 5)}: phone`;
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 50,
+      valid: true,
+      active_children: [
+        { id: "summary-paused", state: "paused" },
+        { id: "summary-working", state: "working" },
+      ],
+      landed: [],
+    }));
+    for (const id of ["summary-paused", "summary-working"]) {
+      const path = join(home, "data", "flight-recorder", "history", "relay", "state", `${id}.status`);
+      await writeFileAt(path, `working [at=${NOW - 300}]: start\n${pause}\n`);
+      await utimes(path, NOW - 80, NOW - 80);
+    }
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    const paused = snap.tasks.find((item) => item.name === "summary-paused");
+    assert.equal(paused.stage, "verifying");
+    assert.equal(paused.segments.at(-1)?.stage, "verifying");
+    assert.ok(paused.segments.at(-1).end > paused.segments.at(-1).start);
+    assert.ok(paused.split.verify > 0);
+    assert.equal(paused.verificationMeasured, true);
+    const working = snap.tasks.find((item) => item.name === "summary-working");
+    assert.equal(working.stage, "working");
+    assert.ok(working.segments.every((segment) => segment.stage !== "verifying"));
+    assert.equal(working.split.verify, 0);
+    assert.equal(working.verificationMeasured, false);
+    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
+    assert.equal(expired.tasks.find((item) => item.name === "summary-paused").stage, "paused");
+    assert.equal(expired.tasks.find((item) => item.name === "summary-working").stage, "working");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("an ordinary saved pause leaves a local in-flight ticket stage unchanged", async () => {
+  const home = await tempDir("fr-local-pause-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] local-paused - Ordinary pause fixture\n");
+    await writeFileAt(join(home, "data", "local-paused", "status.log"), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: idle\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    assert.equal(snap.tasks.find((item) => item.name === "local-paused").stage, "working");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("an ordinary saved pause leaves a summary ticket stage unchanged", async () => {
+  const home = await tempDir("fr-summary-pause-");
+  try {
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 150,
+      valid: true,
+      active_children: [{ id: "remote-paused", state: "working" }],
+      landed: [],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-paused.status"),
+      `working [at=${NOW - 200}]: start\npaused [at=${NOW - 100}]: idle\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    assert.equal(snap.tasks.find((item) => item.name === "remote-paused").stage, "working");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a paused phone-test line follows ordinary pause worker precedence after it expires", async () => {
+  const home = await tempDir("fr-phone-worker-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data"), { recursive: true });
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+    await status("expired-worker", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW - 50)}: waiting\n`);
+    await status("missing-worker", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: waiting\n`);
+    await status("invalid-worker", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until 2026-12-22T23:46: waiting\n`);
+    await status("expired-pane", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW - 50)}: waiting\n`);
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: NOW,
+        tasks: {
+          "expired-worker": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 5 },
+          "missing-worker": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 5 },
+          "invalid-worker": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 5 },
+          "expired-pane": { state: "working", source: "pane", detail: "busy", readAt: NOW - 5 },
+        },
+      },
+    }));
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
+    assert.equal(stage("expired-worker"), "verifying");
+    assert.equal(stage("missing-worker"), "verifying");
+    assert.equal(stage("invalid-worker"), "verifying");
+    assert.equal(stage("expired-pane"), "working");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("an invalid until reports one Health error and keeps the full status line", async () => {
+  const home = await tempDir("fr-invalid-until-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "local", "state"), { recursive: true });
+    const line = "paused [wait=job] until 2026-12-22T23:46: waiting for the phone test\n";
+    await writeFileAt(join(home, "state", "bad-until.status"), line);
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "local", "state", "bad-until.status"), line);
+    const store = createHomeStore({ home, nowRef: NOW });
+    const snap = await store.scan();
+    const task = snap.tasks.find((item) => item.name === "bad-until");
+    assert.equal(task.stage, "paused");
+    assert.equal(task.lastEvent.text, "waiting for the phone test");
+    const errors = snap.health.errors.filter((error) => /until value is not a time/.test(error.message));
+    assert.equal(errors.length, 1, "the mirrored copy does not duplicate the same Health error");
+    assert.match(errors[0].message, /2026-12-22T23:46/);
+    const detail = store.taskDetail(task.key);
+    assert.equal(detail.entries.at(-1).text, "waiting for the phone test");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the hub starts when invoked through a symlinked path", async () => {
+  const root = await tempDir("fr-hub-symlink-");
+  try {
+    await mkdir(join(root, "home", "state"), { recursive: true });
+    const linkPath = join(root, "live-link.mjs");
+    await symlink(HUB_PATH, linkPath);
+    const result = runNode([linkPath, "--home", join(root, "home"), "--config", join(root, "missing.json")]);
+    assert.notEqual(result.status, 0, "the symlinked hub must run, not exit silently");
+    assert.match(result.stderr, /config/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

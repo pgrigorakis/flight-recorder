@@ -63,22 +63,67 @@ test("status line: colon inside text does not cut the header", () => {
 });
 
 test("status line: until time between attributes and colon is valid", () => {
-  const { entries, errors } = parseStatusFile("paused [wait=job] [at=1797982711] until 2026-12-22T23:46Z: waiting for the run\n", "f");
+  for (const separator of [":", ": "]) {
+    const { entries, errors } = parseStatusFile(`paused [wait=job] [at=1797982711] until 2026-12-22T23:46Z${separator}waiting: for the run\n`, "f");
+    assert.deepEqual(errors, []);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].state, "paused");
+    assert.equal(entries[0].at, 1797982711);
+    assert.equal(entries[0].until, "2026-12-22T23:46Z");
+    assert.equal(entries[0].text, "waiting: for the run");
+  }
+});
+
+test("status line: invalid bare and bracketed deadlines preserve the status", () => {
+  for (const value of ["tomorrow", "2026-13-22T23:46Z", "2026-02-30T23:46Z"]) {
+    for (const deadline of [`until ${value}`, `[until=${value}]`]) {
+      const { entries, errors } = parseStatusFile(`paused [at=1] ${deadline}:waiting\nworking [at=2]: ok\n`, "f");
+      assert.deepEqual(entries.map(({ state, at, until }) => [state, at, until]), [["paused", 1, null], ["working", 2, null]]);
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0].line, 1);
+      assert.match(errors[0].message, /until value is not a time/);
+    }
+  }
+});
+
+test("status line: a bracketed until attribute carries the wait boundary", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] [until=2026-12-22T23:46Z] [at=1797982711]: waiting for the run\n", "f");
   assert.deepEqual(errors, []);
   assert.equal(entries.length, 1);
   assert.equal(entries[0].state, "paused");
-  assert.equal(entries[0].at, 1797982711);
   assert.equal(entries[0].until, "2026-12-22T23:46Z");
+  assert.deepEqual(entries[0].extras, ["wait=job"]);
   assert.equal(entries[0].text, "waiting for the run");
 });
 
-test("status line: an invalid until value is reported and other lines survive", () => {
-  const { entries, errors } = parseStatusFile("paused [at=1] until tomorrow: waiting\nworking [at=2]: ok\n", "f");
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].state, "working");
+test("status line: an invalid bracketed until value is reported and the line survives", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] [until=tomorrow] [at=1]: waiting\nworking [at=2]: ok\n", "f");
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].until, null);
   assert.equal(errors.length, 1);
   assert.equal(errors[0].line, 1);
-  assert.match(errors[0].message, /until/);
+  assert.match(errors[0].message, /until value is not a time/);
+});
+
+test("status line: an invalid bare deadline keeps its full value and text", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] until 2026-12-22T23:46: waiting\nworking [at=2]: ok\n", "f");
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].until, null);
+  assert.equal(entries[0].text, "waiting");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].line, 1);
+  assert.match(errors[0].message, /until value is not a time: 2026-12-22T23:46/);
+});
+
+test("status line: an invalid bare deadline without a space after the colon keeps its text", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] until tomorrow:waiting\n", "f");
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].text, "waiting");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /until value is not a time: tomorrow/);
 });
 
 test("status line: unknown state is flagged", () => {

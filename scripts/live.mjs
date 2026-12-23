@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -838,7 +839,19 @@ async function acquireLock(lockPath) {
   return null;
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  let entryPath;
+  try {
+    entryPath = realpathSync(entry);
+  } catch {
+    entryPath = resolve(entry);
+  }
+  return entryPath === realpathSync(fileURLToPath(import.meta.url));
+}
+
+const isMain = isMainModule();
 if (isMain) {
   main().catch((err) => {
     if (err.usage) process.stderr.write(USAGE);

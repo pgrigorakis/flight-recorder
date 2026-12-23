@@ -8,6 +8,7 @@ import { createHomeStore } from "./lib/store.mjs";
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(ROOT, "public");
 const TASK_NAME_RE = /^[A-Za-z0-9._-]{1,120}$/;
+const TASK_HOME_RE = /^[^\u0000-\u001f\u007f]{1,200}$/;
 const LOOPBACK_HOSTS = ["127.0.0.1", "::1", "localhost"];
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -171,20 +172,32 @@ async function main() {
         req.on("close", () => sseClients.delete(res));
         return;
       }
-      if (url.pathname.startsWith("/api/task/")) {
-        let key;
-        try {
-          key = decodeURIComponent(url.pathname.slice("/api/task/".length));
-        } catch {
-          sendError(res, 400, "invalid task key", method);
-          return;
+      if (url.pathname === "/api/task" || url.pathname.startsWith("/api/task/")) {
+        let name;
+        if (url.pathname === "/api/task") {
+          name = url.searchParams.get("id");
+        } else {
+          try {
+            name = decodeURIComponent(url.pathname.slice("/api/task/".length));
+          } catch {
+            sendError(res, 400, "invalid task name", method);
+            return;
+          }
         }
-        const parts = key.split("\u0000");
-        const name = parts.at(-1);
-        if (!TASK_NAME_RE.test(name) || parts.length > 2 || !parts[0]) {
+        if (typeof name !== "string" || !TASK_NAME_RE.test(name)) {
           sendError(res, 400, "invalid task name", method);
           return;
         }
+        let home = null;
+        if (url.searchParams.has("home")) {
+          const value = url.searchParams.get("home");
+          if (typeof value !== "string" || value === "" || !TASK_HOME_RE.test(value)) {
+            sendError(res, 400, "invalid task home", method);
+            return;
+          }
+          home = value === "local" ? null : value;
+        }
+        const key = home ? `${home}\u0000${name}` : name;
         const detail = store.taskDetail(key);
         if (!detail) {
           sendError(res, 404, `no task named ${name}`, method);

@@ -80,6 +80,7 @@ button { font-family: inherit; }
 .fm-btn--gold:hover { background: var(--gold-600); color: var(--white); }
 .fm-btn--ghost { background: var(--paper-000); color: var(--ink-900); border-color: var(--ink-900); box-shadow: var(--shadow-hard-sm); }
 .fm-btn--ghost:hover { background: var(--paper-200); }
+.fm-btn[data-done-toggle][aria-pressed="true"] { background: var(--rust-500); color: var(--white); border-color: var(--ink-900); box-shadow: var(--shadow-hard-sm); }
 .fm-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
 
 .fm-card {

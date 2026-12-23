@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, cp, mkdtemp, rm, writeFile, unlink, utimes } from "node:fs/promises";
+import { chmod, cp, mkdtemp, readFile, rm, writeFile, unlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/fmhome/", import.meta.url)
 const SERVER_PATH = fileURLToPath(new URL("../server.mjs", import.meta.url));
 const NOW = 1797890000;
 const K1_SAVED_AT = NOW - 7200;
-const SESSION = "fr-e2e";
+const SESSION = `fr-e2e-${process.pid}`;
 
 const axiAvailable = spawnSync("chrome-devtools-axi", ["--version"], { encoding: "utf8", timeout: 15_000 }).status === 0;
 
@@ -1162,7 +1162,12 @@ test("clock refresh keeps the focused cycle link and the board scroll position",
     const card = cards[0];
     card.focus();
     board.scrollLeft = 200;
-    return { scroll: board.scrollLeft, card: card.dataset.ticketCard, hidden: holder.dataset.hiddenDone };
+    return {
+      scroll: board.scrollLeft,
+      card: card.dataset.ticketCard,
+      hidden: Number(holder.dataset.hiddenDone),
+      done: Number(doc.querySelector("[data-done-toggle]")?.textContent.split(" ")[1]),
+    };
   }`), 10000, "the board before the tick");
   assert.ok(before.scroll > 0, "the board is scrolled sideways");
   axiEval(`() => {
@@ -1174,14 +1179,17 @@ test("clock refresh keeps the focused cycle link and the board scroll position",
   const after = await waitFor(() => axiEval(`() => {
     const doc = document.querySelector("#clock-nav-fixture").contentDocument;
     const holder = doc.querySelector("[data-hidden-done]");
-    if (!holder || holder.dataset.hiddenDone === ${JSON.stringify(before.hidden)}) return null;
+    if (!holder || Number(holder.dataset.hiddenDone) === ${JSON.stringify(before.hidden)}) return null;
     return {
       scroll: doc.querySelector(".fr-board")?.scrollLeft ?? null,
       focused: doc.activeElement?.dataset?.ticketCard ?? null,
+      hidden: Number(holder.dataset.hiddenDone),
+      done: Number(doc.querySelector("[data-done-toggle]")?.textContent.split(" ")[1]),
     };
   }`), 10000, "the refreshed board");
   assert.equal(after.scroll, before.scroll);
   assert.equal(after.focused, before.card);
+  assert.equal(after.done, before.done - (after.hidden - before.hidden));
 });
 
 test("saved history fills the lifetime timeline and cycle split for each fixture case", async (t) => {
@@ -1353,7 +1361,7 @@ test("the board shows finished endpoints, paused endpoints, archived tickets, an
       }`), 15_000, `the fixture board at ${viewport}`);
       assert.deepEqual(board.names, ["kite-archived", "kite-current", "kite-finished", "kite-paused", "kite-readable"]);
       assert.match(board.finished, /PR\/CI/);
-      assert.match(board.paused, /Paused/);
+      assert.match(board.paused, /Verifying/);
       assert.match(board.archived, /Done\/Merged/);
       assert.match(board.current, /Working/);
       assert.match(board.readable, /Working/);
@@ -1435,5 +1443,246 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
   } finally {
     server?.proc.kill("SIGTERM");
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+const DONE_TOGGLE_PROBE = `() => {
+  const toggle = document.querySelector("[data-done-toggle]");
+  if (!toggle) return null;
+  const columns = [...document.querySelectorAll(".fr-col")];
+  const doneColumn = columns.find((col) => col.querySelector(".fr-col__head")?.textContent.includes("Done/Merged"));
+  const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+  return {
+    pressed: toggle.getAttribute("aria-pressed"),
+    text: toggle.textContent,
+    label: toggle.getAttribute("aria-label"),
+    columnCount: columns.length,
+    doneColumn: Boolean(doneColumn),
+    doneCards: doneColumn ? [...doneColumn.querySelectorAll("[data-ticket-card]")].map(nameOf).sort() : [],
+    cardCount: document.querySelectorAll("[data-ticket-card]").length,
+    count: document.querySelector(".fr-toolbar > .fr-meta-mono")?.textContent ?? "",
+    unknown: Number(/(\\d+) tickets? without a stage/.exec(document.querySelector(".fr-board__note")?.textContent ?? "")?.[1] ?? 0),
+    stored: localStorage.getItem("fr-hide-done"),
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  };
+}`;
+
+test("the done toggle hides and shows done tickets on the board", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board`);
+  const shown = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.columnCount > 0 ? result : null;
+  }, 10_000, "the board with the done toggle");
+  assert.equal(shown.pressed, "false");
+  assert.equal(shown.stored, null, "no preference is stored before the first toggle");
+  assert.equal(shown.doneColumn, true);
+  assert.ok(shown.doneCards.length > 0, "the fixture carries done tickets");
+  assert.match(shown.text, new RegExp(`Done ${shown.doneCards.length}`));
+  assert.match(shown.label, /Hide done tickets/);
+  assert.equal(Number(shown.count.split(" ")[0]), shown.cardCount + shown.unknown, "the count covers the cards plus the stage-less tickets the note lists");
+  assert.equal(shown.overflow, false);
+
+  axiEval(`() => { document.querySelector("[data-done-toggle]").click(); return true; }`);
+  const hidden = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the board with done hidden");
+  assert.equal(hidden.doneColumn, false, "the Done column drops out");
+  assert.equal(hidden.columnCount, shown.columnCount - 1);
+  assert.equal(hidden.doneCards.length, 0);
+  assert.equal(hidden.cardCount, shown.cardCount - shown.doneCards.length);
+  assert.equal(Number(/^(\d+) of/.exec(hidden.count)[1]), Number(/^(\d+) of/.exec(shown.count)[1]) - shown.doneCards.length, "the ticket count follows");
+  assert.equal(hidden.stored, "1");
+  assert.equal(hidden.overflow, false);
+
+  axi("emulate", "--viewport", "375x812x1");
+  const narrow = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the hidden board at 375px");
+  assert.equal(narrow.overflow, false, "the board does not overflow at 375px");
+  axi("emulate", "--viewport", "1440x900x1");
+
+  axi("reload");
+  const reloaded = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the board after a reload");
+  assert.equal(reloaded.doneColumn, false, "the choice survives a reload");
+
+  axiEval(`() => { document.querySelector("[data-done-toggle]").focus(); return document.activeElement?.dataset.doneToggle !== undefined; }`);
+  axi("press", "Enter");
+  const shownAgain = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "false" ? result : null;
+  }, 10_000, "the board after the keyboard toggle");
+  assert.equal(shownAgain.doneColumn, true, "the keyboard toggle shows done tickets again");
+  axiEval(`() => { localStorage.removeItem("fr-hide-done"); return true; }`);
+});
+
+const LIST_PROBE = `() => {
+  const toggle = document.querySelector("[data-done-toggle]");
+  if (!toggle) return null;
+  const rows = [...document.querySelectorAll(".fr-table tbody tr")];
+  const nameOf = (row) => row.querySelector("td strong")?.textContent ?? "";
+  const stageOf = (row) => row.querySelectorAll("td")[1]?.textContent ?? "";
+  return {
+    pressed: toggle.getAttribute("aria-pressed"),
+    all: rows.map(nameOf).sort(),
+    done: rows.filter((row) => stageOf(row) === "Done/Merged").map(nameOf).sort(),
+    count: document.querySelector(".fr-toolbar > .fr-meta-mono")?.textContent ?? "",
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  };
+}`;
+
+test("the done toggle hides done rows in the list at 375px", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "375x812x1");
+  axi("open", `${baseUrl}/#/list`);
+  const before = await waitFor(() => {
+    const result = axiEval(LIST_PROBE);
+    return result && result.all.length > 0 ? result : null;
+  }, 10_000, "the list before hiding done");
+  assert.ok(before.done.length > 0, "the fixture carries done rows");
+  axiEval(`() => { localStorage.setItem("fr-hide-done", "1"); return true; }`);
+  axi("reload");
+  const after = await waitFor(() => {
+    const result = axiEval(LIST_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the list after hiding done");
+  assert.deepEqual(after.done, []);
+  assert.deepEqual(after.all, before.all.filter((name) => !before.done.includes(name)));
+  assert.equal(Number(/^(\d+) of/.exec(after.count)[1]), before.all.length - before.done.length, "the list count follows");
+  assert.equal(after.overflow, false, "the list does not overflow at 375px");
+  axiEval(`() => { localStorage.removeItem("fr-hide-done"); return true; }`);
+});
+
+test("a local card clears a stale remote home while a drawer is open", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board?task=l1&taskHome=homes%2Fharrier`);
+  const remote = await waitFor(() => axiEval(`() => {
+    const title = document.querySelector(".fr-drawer__title")?.textContent ?? "";
+    return title === "l1" ? { hash: location.hash } : null;
+  }`), 15_000, "the remote ticket drawer");
+  assert.match(remote.hash, /taskHome=homes%2Fharrier/);
+  axiEval(`() => {
+    const card = document.querySelector('[data-ticket-card="kite-alpha"]');
+    if (!card) return false;
+    card.click();
+    return true;
+  }`);
+  const local = await waitFor(() => axiEval(`() => {
+    const drawer = document.querySelector(".fr-drawer");
+    const title = drawer?.querySelector(".fr-drawer__title")?.textContent ?? "";
+    if (title !== "kite-alpha") return null;
+    return { hash: location.hash, body: drawer.querySelector(".fr-drawer__body")?.textContent ?? "" };
+  }`), 15_000, "the local ticket drawer after clicking a local card");
+  assert.ok(!/taskHome=/.test(local.hash), "the local ticket clears the remote home from the address");
+  assert.ok(local.body.length > 0, "the local ticket detail loads");
+});
+
+test("a ticket from another machine opens through a proxy that rejects control characters", async (t) => {
+  skipIfNoAxi(t);
+  const root = await mkdtemp(join(tmpdir(), "fr-proxy-"));
+  const proxyScript = join(root, "proxy.mjs");
+  const logPath = join(root, "requests.log");
+  await writeFile(proxyScript, `import { appendFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+const [targetUrl, logPath] = process.argv.slice(2);
+const target = new URL(targetUrl);
+const server = createServer((req, res) => {
+  const url = req.url ?? "";
+  appendFileSync(logPath, JSON.stringify(url) + "\\n");
+  if (/%00|[\\u0000-\\u001f\\u007f]/i.test(url)) {
+    res.writeHead(400, { "content-type": "text/plain" });
+    res.end("bad request");
+    return;
+  }
+  const upstream = request({ hostname: target.hostname, port: target.port, path: url, method: req.method, headers: req.headers }, (pres) => {
+    res.writeHead(pres.statusCode ?? 502, pres.headers);
+    pres.pipe(res);
+  });
+  upstream.on("error", () => {
+    res.writeHead(502, { "content-type": "text/plain" });
+    res.end("bad gateway");
+  });
+  req.pipe(upstream);
+});
+server.listen(0, "127.0.0.1", () => {
+  const address = server.address();
+  process.stdout.write("listening on http://127.0.0.1:" + address.port + "\\n");
+});
+process.on("SIGTERM", () => {
+  server.closeAllConnections?.();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref();
+});
+`);
+  const proxy = spawn(process.execPath, [proxyScript, baseUrl, logPath], { stdio: ["ignore", "pipe", "pipe"] });
+  let proxyOut = "";
+  proxy.stdout.on("data", (chunk) => { proxyOut += chunk; });
+  const proxyUrl = await waitFor(() => {
+    const match = /listening on (http:\/\/\S+)/.exec(proxyOut);
+    return match ? match[1] : null;
+  }, 10_000, "the control-character proxy");
+  try {
+    for (const [width, height] of [[1440, 900], [375, 812]]) {
+      axi("emulate", "--viewport", `${width}x${height}x1`);
+      axi("open", `${proxyUrl}/#/board`);
+      await waitFor(() => axiEval(`() => {
+        const card = [...document.querySelectorAll("[data-ticket-card]")].find((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1) === "l1");
+        if (!card) return false;
+        card.click();
+        return true;
+      }`), 15_000, `the remote card at ${width}px`);
+      const drawer = await waitFor(() => axiEval(`() => {
+        const drawer = document.querySelector(".fr-drawer");
+        const body = drawer?.querySelector(".fr-drawer__body");
+        if (!body || body.childElementCount === 0) return null;
+        if (!body.textContent.includes("Kite frame study")) return null;
+        return {
+          rows: body.querySelectorAll(".fr-log__row").length,
+          links: [...document.querySelectorAll("a[href]")].map((node) => node.getAttribute("href")),
+          hash: location.hash,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }`), 15_000, `the remote drawer at ${width}px`);
+      assert.ok(drawer.rows > 0, "the remote drawer loads its status log");
+      assert.ok(!/%00|[\u0000-\u001f\u007f]/i.test(drawer.hash), "the drawer address has no control character");
+      assert.ok(drawer.links.every((href) => !/%00|[\u0000-\u001f\u007f]/i.test(href)), "no page link has a control character");
+      assert.equal(drawer.overflow, false, `the remote drawer does not overflow at ${width}px`);
+      const fullHref = axiEval(`() => {
+        const link = [...document.querySelectorAll(".fr-drawer a")].find((node) => node.textContent === "Open full page");
+        return link?.getAttribute("href") ?? null;
+      }`);
+      assert.ok(fullHref, "the remote drawer shows the full page link");
+      assert.ok(!/%00|[\u0000-\u001f\u007f]/i.test(fullHref), "the full page link has no control character");
+      axi("open", `${proxyUrl}/${fullHref}`);
+      const page = await waitFor(() => axiEval(`() => {
+        if (document.querySelector("#view h1")?.textContent !== "l1") return null;
+        const view = document.querySelector("#view");
+        if (!view.textContent.includes("Kite frame study")) return null;
+        return {
+          rows: view.querySelectorAll(".fr-log__row").length,
+          links: [...document.querySelectorAll("a[href]")].map((node) => node.getAttribute("href")),
+          hash: location.hash,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }`), 15_000, `the remote full page at ${width}px`);
+      assert.ok(page.rows > 0, "the remote full page loads its status log");
+      assert.ok(!/%00|[\u0000-\u001f\u007f]/i.test(page.hash), "the ticket page address has no control character");
+      assert.ok(page.links.every((href) => !/%00|[\u0000-\u001f\u007f]/i.test(href)), "no page link has a control character");
+      assert.equal(page.overflow, false, `the remote full page does not overflow at ${width}px`);
+    }
+    const requests = (await readFile(logPath, "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    assert.deepEqual(requests.filter((url) => /%00|[\u0000-\u001f\u007f]/i.test(url)), [], "the app never sent a request address with a control character");
+    assert.ok(requests.some((url) => url.startsWith("/api/task")), "the app fetched the remote ticket detail");
+  } finally {
+    proxy.kill("SIGTERM");
+    await new Promise((resolve) => proxy.once("exit", resolve));
+    await rm(root, { recursive: true, force: true });
   }
 });
