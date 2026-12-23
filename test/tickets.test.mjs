@@ -711,6 +711,24 @@ test("buildFleet uses a status hold until date on the line as the decision's own
   assert.deepEqual(onDate.deferredQuestions, { count: 0, nextAt: null });
 });
 
+test("buildFleet defers a summary decision by its own hold date until that date", () => {
+  const home = "homes/own-date-mate";
+  const summary = makeSummary({
+    home,
+    state: "captain_decision",
+    queued: [],
+    decisionsOpen: [
+      { id: "d1", question: "Approve?", holdKind: "captain", holdUntil: "2027-01-15", since: "2026-12-20" },
+    ],
+  });
+  const before = buildMate({ home, summary, decisions: summary.decisionsOpen, now: NOW });
+  assert.deepEqual(before.openQuestions, []);
+  assert.deepEqual(before.deferredQuestions, { count: 1, nextAt: epochFromDateOnly("2027-01-15") });
+  const onDate = buildMate({ home, summary, decisions: summary.decisionsOpen, now: epochFromDateOnly("2027-01-15") });
+  assert.deepEqual(onDate.openQuestions.map((question) => question.text), ["Approve?"]);
+  assert.deepEqual(onDate.deferredQuestions, { count: 0, nextAt: null });
+});
+
 test("buildFleet counts a decision once when summary and status hold both carry it", () => {
   const home = "homes/dup-mate";
   const summary = makeSummary({
