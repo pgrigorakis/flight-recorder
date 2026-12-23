@@ -56,6 +56,7 @@ const state = {
   detailCache: new Map(),
   palette: { open: false, query: "", cursor: 0 },
   activityFilter: { task: "", verdict: "all" },
+  hideDone: false,
 };
 
 function nowSec() {
@@ -446,7 +447,7 @@ function ticketCard(task, query) {
   );
 }
 
-function filterToolbar(countLabel) {
+function filterToolbar(countLabel, doneCount) {
   const snap = state.snap;
   const query = state.route.query;
   const unique = (values) => [...new Set(values.filter(Boolean))].sort();
@@ -482,9 +483,42 @@ function filterToolbar(countLabel) {
       ],
     ),
     active ? el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost", type: "button", text: "Clear filters", onclick: () => setQuery({ project: null, host: null, harness: null, state: null }) }) : null,
+    el(
+      "button",
+      {
+        type: "button",
+        class: "fm-btn fm-btn--sm fm-btn--ghost",
+        "data-done-toggle": "",
+        "aria-pressed": state.hideDone ? "true" : "false",
+        "aria-label": state.hideDone ? "Show done tickets" : "Hide done tickets",
+        text: `Done ${doneCount}`,
+        onclick: toggleHideDone,
+      },
+    ),
     el("div", { class: "fr-toolbar__spacer" }),
     el("span", { class: "fr-meta-mono", text: countLabel }),
   );
+}
+
+function hideDonePref() {
+  try {
+    return localStorage.getItem("fr-hide-done") === "1";
+  } catch (err) {
+    console.error(`flight recorder: done preference unavailable: ${err.message}`);
+    return false;
+  }
+}
+
+function toggleHideDone() {
+  state.hideDone = !state.hideDone;
+  try {
+    if (state.hideDone) localStorage.setItem("fr-hide-done", "1");
+    else localStorage.removeItem("fr-hide-done");
+  } catch (err) {
+    console.error(`flight recorder: done preference unavailable: ${err.message}`);
+  }
+  render();
+  document.querySelector("[data-done-toggle]")?.focus({ preventScroll: true });
 }
 
 function switchMode(mode) {
@@ -502,8 +536,11 @@ function boardView() {
   const isOldDone = (task) => task.stage === "done" && task.endedAt !== null && task.endedAt < snap.generatedAt - 7 * 86400;
   const hiddenDone = tasks.filter(isOldDone).length;
   const boardTasks = tasks.filter((task) => !isOldDone(task));
-  const unknownCount = boardTasks.filter((task) => task.stage === null).length;
-  const byStage = STAGE_ORDER.map((stage) => [stage, boardTasks.filter((task) => task.stage === stage)]);
+  const doneCount = boardTasks.filter((task) => task.stage === "done").length;
+  const visibleTasks = state.hideDone ? boardTasks.filter((task) => task.stage !== "done") : boardTasks;
+  const unknownCount = visibleTasks.filter((task) => task.stage === null).length;
+  const stages = state.hideDone ? STAGE_ORDER.filter((stage) => stage !== "done") : STAGE_ORDER;
+  const byStage = stages.map((stage) => [stage, visibleTasks.filter((task) => task.stage === stage)]);
   const template = byStage
     .map(([, stageTasks]) => (stageTasks.length > 0 ? "minmax(208px, 1fr)" : "minmax(180px, 0.5fr)"))
     .join(" ");
@@ -527,7 +564,7 @@ function boardView() {
     "div",
     { "data-hidden-done": hiddenDone },
     viewHead("Fleet board", "Board", "Every ticket by stage. Click a ticket for its lifetime drawer."),
-    filterToolbar(`${boardTasks.length} of ${snap.tasks.length} tickets`),
+    filterToolbar(`${visibleTasks.length} of ${snap.tasks.length} tickets`, doneCount),
     notes.length > 0 ? el("p", { class: "fr-board__note", text: notes.join(" · ") }) : null,
     el(
       "div",
@@ -540,7 +577,9 @@ function boardView() {
 
 function listView() {
   const query = state.route.query;
-  const tasks = filterTasks(state.snap.tasks, query);
+  const allTasks = filterTasks(state.snap.tasks, query);
+  const doneCount = allTasks.filter((task) => task.stage === "done").length;
+  const tasks = state.hideDone ? allTasks.filter((task) => task.stage !== "done") : allTasks;
   const row = (task) =>
     el(
       "tr",
@@ -561,7 +600,7 @@ function listView() {
     "div",
     {},
     viewHead("Fleet board", "List", "The same tickets as a table. Click a row for its lifetime drawer."),
-    filterToolbar(`${tasks.length} of ${state.snap.tasks.length} tickets`),
+    filterToolbar(`${tasks.length} of ${state.snap.tasks.length} tickets`, doneCount),
     tasks.length === 0
       ? emptyState("No tickets match", "Clear the filters or check the Health view.")
       : el(
@@ -2418,6 +2457,7 @@ function defaultView() {
 }
 
 if (!location.hash) history.replaceState(null, "", `#/${defaultView()}`);
+state.hideDone = hideDonePref();
 refresh();
 connectLive();
 setInterval(refreshClock, 30_000);

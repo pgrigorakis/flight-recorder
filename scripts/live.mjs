@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -201,6 +202,7 @@ async function main() {
       lastMessageAt: null,
       tasks: {},
       statuses: new Map(),
+      inbox: new Map(),
       lastBacklog: undefined,
       child: null,
       lastAnyAt: null,
@@ -221,6 +223,7 @@ async function main() {
         connected: source.connected,
         lastMessageAt: source.lastMessageAt,
         tasks: { ...source.tasks },
+        inbox: Object.fromEntries(source.inbox),
       };
     }
     return { version: 1, updatedAt: liveUpdatedAt, sources: sourceDocs };
@@ -592,6 +595,28 @@ async function main() {
         applyWorker(source, message);
         return;
       }
+      case "inbox": {
+        if (typeof message.id !== "string" || !SOURCE_ID_RE.test(message.id)) {
+          log(`source ${source.id}: ignored invalid inbox task id`);
+          return;
+        }
+        const at = message.at;
+        if (at === null) {
+          if (source.inbox.has(message.id)) {
+            source.inbox.delete(message.id);
+            recordChange();
+          }
+          return;
+        }
+        if (typeof at !== "number" || !Number.isFinite(at) || at < 0) {
+          log(`source ${source.id}: ignored malformed inbox time`);
+          return;
+        }
+        if (source.inbox.get(message.id) === at) return;
+        source.inbox.set(message.id, at);
+        recordChange();
+        return;
+      }
       default:
         log(`source ${source.id}: ignored unknown message type`);
     }
@@ -838,7 +863,19 @@ async function acquireLock(lockPath) {
   return null;
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  let entryPath;
+  try {
+    entryPath = realpathSync(entry);
+  } catch {
+    entryPath = resolve(entry);
+  }
+  return entryPath === realpathSync(fileURLToPath(import.meta.url));
+}
+
+const isMain = isMainModule();
 if (isMain) {
   main().catch((err) => {
     if (err.usage) process.stderr.write(USAGE);

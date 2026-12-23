@@ -1437,3 +1437,116 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
     await rm(home, { recursive: true, force: true });
   }
 });
+
+const DONE_TOGGLE_PROBE = `() => {
+  const toggle = document.querySelector("[data-done-toggle]");
+  if (!toggle) return null;
+  const columns = [...document.querySelectorAll(".fr-col")];
+  const doneColumn = columns.find((col) => col.querySelector(".fr-col__head")?.textContent.includes("Done/Merged"));
+  const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+  return {
+    pressed: toggle.getAttribute("aria-pressed"),
+    text: toggle.textContent,
+    label: toggle.getAttribute("aria-label"),
+    columnCount: columns.length,
+    doneColumn: Boolean(doneColumn),
+    doneCards: doneColumn ? [...doneColumn.querySelectorAll("[data-ticket-card]")].map(nameOf).sort() : [],
+    cardCount: document.querySelectorAll("[data-ticket-card]").length,
+    count: document.querySelector(".fr-toolbar > .fr-meta-mono")?.textContent ?? "",
+    unknown: Number(/(\\d+) tickets? without a stage/.exec(document.querySelector(".fr-board__note")?.textContent ?? "")?.[1] ?? 0),
+    stored: localStorage.getItem("fr-hide-done"),
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  };
+}`;
+
+test("the done toggle hides and shows done tickets on the board", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board`);
+  const shown = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.columnCount > 0 ? result : null;
+  }, 10_000, "the board with the done toggle");
+  assert.equal(shown.pressed, "false");
+  assert.equal(shown.stored, null, "no preference is stored before the first toggle");
+  assert.equal(shown.doneColumn, true);
+  assert.ok(shown.doneCards.length > 0, "the fixture carries done tickets");
+  assert.match(shown.text, new RegExp(`Done ${shown.doneCards.length}`));
+  assert.match(shown.label, /Hide done tickets/);
+  assert.equal(Number(shown.count.split(" ")[0]), shown.cardCount + shown.unknown, "the count covers the cards plus the stage-less tickets the note lists");
+  assert.equal(shown.overflow, false);
+
+  axiEval(`() => { document.querySelector("[data-done-toggle]").click(); return true; }`);
+  const hidden = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the board with done hidden");
+  assert.equal(hidden.doneColumn, false, "the Done column drops out");
+  assert.equal(hidden.columnCount, shown.columnCount - 1);
+  assert.equal(hidden.doneCards.length, 0);
+  assert.equal(hidden.cardCount, shown.cardCount - shown.doneCards.length);
+  assert.equal(Number(/^(\d+) of/.exec(hidden.count)[1]), Number(/^(\d+) of/.exec(shown.count)[1]) - shown.doneCards.length, "the ticket count follows");
+  assert.equal(hidden.stored, "1");
+  assert.equal(hidden.overflow, false);
+
+  axi("emulate", "--viewport", "375x812x1");
+  const narrow = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the hidden board at 375px");
+  assert.equal(narrow.overflow, false, "the board does not overflow at 375px");
+  axi("emulate", "--viewport", "1440x900x1");
+
+  axi("reload");
+  const reloaded = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the board after a reload");
+  assert.equal(reloaded.doneColumn, false, "the choice survives a reload");
+
+  axiEval(`() => { document.querySelector("[data-done-toggle]").focus(); return document.activeElement?.dataset.doneToggle !== undefined; }`);
+  axi("press", "Enter");
+  const shownAgain = await waitFor(() => {
+    const result = axiEval(DONE_TOGGLE_PROBE);
+    return result && result.pressed === "false" ? result : null;
+  }, 10_000, "the board after the keyboard toggle");
+  assert.equal(shownAgain.doneColumn, true, "the keyboard toggle shows done tickets again");
+  axiEval(`() => { localStorage.removeItem("fr-hide-done"); return true; }`);
+});
+
+const LIST_PROBE = `() => {
+  const toggle = document.querySelector("[data-done-toggle]");
+  if (!toggle) return null;
+  const rows = [...document.querySelectorAll(".fr-table tbody tr")];
+  const nameOf = (row) => row.querySelector("td strong")?.textContent ?? "";
+  const stageOf = (row) => row.querySelectorAll("td")[1]?.textContent ?? "";
+  return {
+    pressed: toggle.getAttribute("aria-pressed"),
+    all: rows.map(nameOf).sort(),
+    done: rows.filter((row) => stageOf(row) === "Done/Merged").map(nameOf).sort(),
+    count: document.querySelector(".fr-toolbar > .fr-meta-mono")?.textContent ?? "",
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  };
+}`;
+
+test("the done toggle hides done rows in the list at 375px", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "375x812x1");
+  axi("open", `${baseUrl}/#/list`);
+  const before = await waitFor(() => {
+    const result = axiEval(LIST_PROBE);
+    return result && result.all.length > 0 ? result : null;
+  }, 10_000, "the list before hiding done");
+  assert.ok(before.done.length > 0, "the fixture carries done rows");
+  axiEval(`() => { localStorage.setItem("fr-hide-done", "1"); return true; }`);
+  axi("reload");
+  const after = await waitFor(() => {
+    const result = axiEval(LIST_PROBE);
+    return result && result.pressed === "true" ? result : null;
+  }, 10_000, "the list after hiding done");
+  assert.deepEqual(after.done, []);
+  assert.deepEqual(after.all, before.all.filter((name) => !before.done.includes(name)));
+  assert.equal(Number(/^(\d+) of/.exec(after.count)[1]), before.all.length - before.done.length, "the list count follows");
+  assert.equal(after.overflow, false, "the list does not overflow at 375px");
+  axiEval(`() => { localStorage.removeItem("fr-hide-done"); return true; }`);
+});

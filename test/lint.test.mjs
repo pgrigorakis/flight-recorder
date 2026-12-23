@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { scanComments } from "../scripts/lint.mjs";
+
+const LINT_PATH = fileURLToPath(new URL("../scripts/lint.mjs", import.meta.url));
 
 test("scanComments: flags real line and block comments", () => {
   const hits = scanComments("const a = 1; // note\n/* block\nspanning */\nconst b = 2;\n");
@@ -33,4 +40,15 @@ test("scanComments: flags a comment on a later line with correct number", () => 
 test("scanComments: shebang line is not flagged", () => {
   const hits = scanComments("#!/usr/bin/env node\nconst a = 1;\n");
   assert.deepEqual(hits, []);
+});
+test("lint runs when invoked through a symlinked path", () => {
+  const root = mkdtempSync(join(tmpdir(), "fr-lint-symlink-"));
+  try {
+    const linkPath = join(root, "lint-link.mjs");
+    symlinkSync(LINT_PATH, linkPath);
+    const result = spawnSync(process.execPath, [linkPath], { encoding: "utf8", timeout: 120_000 });
+    assert.match(result.stdout, /lint:/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

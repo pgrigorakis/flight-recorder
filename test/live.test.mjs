@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile, appendFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -782,6 +782,206 @@ test("agent streams complete lines only when run directly", async () => {
       proc.kill("SIGTERM");
       await new Promise((resolve) => proc.once("exit", resolve));
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a latest paused wait-job line shows Verifying while its until time has not passed", async () => {
+  const home = await tempDir("fr-waitjob-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data"), { recursive: true });
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+    await status("t-future", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 600)}: waiting for the phone test\n`);
+    await status("t-no-until", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: waiting for the job\n`);
+    await status("t-passed", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 300}] until ${iso(NOW - 60)}: waiting\n`);
+    await status("t-nowait", `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: idle\n`);
+    await status("t-bracket", `working [at=${NOW - 300}]: start\npaused [wait=job] [until=${iso(NOW + 600)}] [at=${NOW - 100}]: waiting\n`);
+    await status("t-superseded", `paused [wait=job] [at=${NOW - 300}]: waiting\nworking [at=${NOW - 50}]: back\n`);
+    await status("t-question", `paused [wait=job] [at=${NOW - 300}]: waiting\nneeds-decision [key=k1] [at=${NOW - 50}]: decide?\n`);
+    await status("t-hold", `needs-decision [key=k2] [at=${NOW - 300}]: decide?\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 600)}: waiting\n`);
+    const store = createHomeStore({ home, nowRef: NOW });
+    const snap = await store.scan();
+    const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
+    assert.equal(stage("t-future"), "verifying");
+    assert.equal(stage("t-no-until"), "paused", "a wait=job pause without an until boundary stays Paused");
+    assert.equal(stage("t-passed"), "paused");
+    assert.equal(stage("t-nowait"), "paused");
+    assert.equal(stage("t-bracket"), "verifying");
+    assert.equal(stage("t-superseded"), "working");
+    assert.equal(stage("t-question"), "needs_you");
+    assert.equal(stage("t-hold"), "verifying");
+    const held = snap.tasks.find((task) => task.name === "t-hold");
+    assert.equal(held.holds.length, 1, "the open hold stays visible under the verifying stage");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a fresh steering inbox message reopens a finished ticket as Working", async () => {
+  const home = await tempDir("fr-reopen-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
+    const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+    await status("t-reopen", `done [at=${NOW - 600}]: shipped\n`);
+    await status("t-older", `done [at=${NOW - 100}]: shipped\n`);
+    await status("t-newer-line", `done [at=${NOW - 600}]: shipped\npaused [at=${NOW - 300}]: idle\n`);
+    await status("t-merged", `done [at=${NOW - 600}]: merged demo https://github.com/example-org/demo/pull/9\n`);
+    await status("t-closed", `done [at=${NOW - 600}]: shipped\n`);
+    await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
+      version: 1,
+      updated_at: NOW - 20,
+      prs: [
+        { url: "https://github.com/example-org/demo/pull/9", measured: true, state: "merged", head: "a1b2c3", read_at: NOW - 20, files: ["src/app.js"] },
+        { url: "https://github.com/example-org/demo/pull/10", measured: true, state: "closed", head: "d4e5f6", read_at: NOW - 20, files: ["src/other.js"] },
+      ],
+    }));
+    await writeFileAt(join(home, "state", "t-closed.meta"), "pr=https://github.com/example-org/demo/pull/10\n");
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: NOW - 5,
+        tasks: {},
+        inbox: {
+          "t-reopen": NOW - 300,
+          "t-older": NOW - 500,
+          "t-newer-line": NOW - 200,
+          "t-merged": NOW - 300,
+          "t-closed": NOW - 300,
+        },
+      },
+    }));
+    const store = createHomeStore({ home, nowRef: NOW });
+    const snap = await store.scan();
+    const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
+    assert.equal(stage("t-reopen"), "working");
+    assert.equal(stage("t-older"), "done");
+    assert.equal(stage("t-newer-line"), "paused");
+    assert.equal(stage("t-merged"), "done");
+    assert.equal(stage("t-closed"), "done");
+    const reopened = snap.tasks.find((task) => task.name === "t-reopen");
+    assert.equal(reopened.stageSince, NOW - 300);
+    assert.equal(reopened.endedAt, null);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a stale live link never reopens a finished ticket", async () => {
+  const home = await tempDir("fr-reopen-stale-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data"), { recursive: true });
+    await writeFileAt(join(home, "state", "t-reopen.status"), `done [at=${NOW - 600}]: shipped\n`);
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: NOW - 400,
+        tasks: {},
+        inbox: { "t-reopen": NOW - 300 },
+      },
+    }));
+    const store = createHomeStore({ home, nowRef: NOW });
+    const snap = await store.scan();
+    assert.equal(snap.tasks.find((task) => task.name === "t-reopen").stage, "done");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the agent reports steering inbox times and never reads message text", async () => {
+  const root = await tempDir("fr-agent-inbox-");
+  const home = join(root, "home");
+  try {
+    await mkdir(join(home, "state", "alpha.inbox", "handled"), { recursive: true });
+    await writeFile(join(home, "state", "alpha.inbox", "001.msg"), "secret captain words only the worker reads\n");
+    const proc = spawn(process.execPath, [AGENT_PATH, "--home", home], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    proc.stdout.on("data", (chunk) => { out += chunk; });
+    const inboxLines = () => out.split("\n").filter((line) => line.includes("\"type\":\"inbox\""));
+    try {
+      await waitFor(() => (inboxLines().length > 0 ? inboxLines()[0] : null), "initial inbox report");
+      const first = JSON.parse(inboxLines()[0]);
+      assert.equal(first.id, "alpha");
+      assert.ok(Number.isFinite(first.at) && first.at > 0);
+      assert.ok(!out.includes("secret captain words"), "the agent never sends message text");
+      await rename(join(home, "state", "alpha.inbox", "001.msg"), join(home, "state", "alpha.inbox", "handled", "001.msg"));
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      assert.equal(inboxLines().length, 1, "moving a message to handled does not resend the same time");
+      await writeFile(join(home, "state", "alpha.inbox", "handled", "002.msg"), "second message\n");
+      await waitFor(() => (inboxLines().length > 1 ? inboxLines()[1] : null), "handled inbox report");
+      const second = JSON.parse(inboxLines()[1]);
+      assert.ok(second.at > first.at, "a newer handled message reports a newer time");
+      await rm(join(home, "state", "alpha.inbox", "handled", "001.msg"));
+      await rm(join(home, "state", "alpha.inbox", "handled", "002.msg"));
+      await waitFor(() => (inboxLines().length > 2 && JSON.parse(inboxLines()[2]).at === null ? inboxLines()[2] : null), "cleared inbox report");
+    } finally {
+      proc.kill("SIGTERM");
+      await new Promise((resolve) => proc.once("exit", resolve));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the hub mirrors steering inbox times into live.json", async () => {
+  const root = await tempDir("fr-hub-inbox-");
+  const hubHome = join(root, "hub");
+  const sourceHome = join(root, "source");
+  const configPath = join(root, "config.json");
+  try {
+    await mkdir(join(hubHome, "state"), { recursive: true });
+    await mkdir(join(sourceHome, "state", "ticket.inbox"), { recursive: true });
+    await writeFile(join(sourceHome, "state", "ticket.status"), "done [at=100]: shipped\n");
+    await writeFile(join(sourceHome, "state", "ticket.inbox", "001.msg"), "look again\n");
+    await writeFile(configPath, JSON.stringify({ sources: [{ id: "relay", argv: [process.execPath, "--input-type=module", "-"], home: sourceHome }] }));
+    const hub = spawnHub(hubHome, configPath);
+    try {
+      const readInbox = async () => {
+        try {
+          const live = JSON.parse(await readFile(join(hubHome, "data", "flight-recorder", "live.json"), "utf8"));
+          return live.sources.relay?.inbox ?? null;
+        } catch {
+          return null;
+        }
+      };
+      await waitFor(async () => {
+        const inbox = await readInbox();
+        return inbox && Number.isFinite(inbox.ticket) ? inbox : null;
+      }, "inbox time in live.json", 8000);
+      const before = (await readInbox()).ticket;
+      assert.ok(before > 0);
+      await mkdir(join(sourceHome, "state", "ticket.inbox", "handled"), { recursive: true });
+      await rename(join(sourceHome, "state", "ticket.inbox", "001.msg"), join(sourceHome, "state", "ticket.inbox", "handled", "001.msg"));
+      await waitFor(async () => {
+        const inbox = await readInbox();
+        return inbox && inbox.ticket === before ? inbox : null;
+      }, "handled move keeps the time", 6000);
+      await rm(join(sourceHome, "state", "ticket.inbox", "handled", "001.msg"));
+      await waitFor(async () => {
+        const inbox = await readInbox();
+        return inbox !== null && !("ticket" in inbox) ? inbox : null;
+      }, "removed messages clear the time", 6000);
+    } finally {
+      await hub.stop();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the hub starts when invoked through a symlinked path", async () => {
+  const root = await tempDir("fr-hub-symlink-");
+  try {
+    await mkdir(join(root, "home", "state"), { recursive: true });
+    const linkPath = join(root, "live-link.mjs");
+    await symlink(HUB_PATH, linkPath);
+    const result = runNode([linkPath, "--home", join(root, "home"), "--config", join(root, "missing.json")]);
+    assert.notEqual(result.status, 0, "the symlinked hub must run, not exit silently");
+    assert.match(result.stderr, /config/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

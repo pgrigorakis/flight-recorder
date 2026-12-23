@@ -81,6 +81,26 @@ test("status line: an invalid until value is reported and other lines survive", 
   assert.match(errors[0].message, /until/);
 });
 
+test("status line: a bracketed until attribute carries the wait boundary", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] [until=2026-12-22T23:46Z] [at=1797982711]: waiting for the run\n", "f");
+  assert.deepEqual(errors, []);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].until, "2026-12-22T23:46Z");
+  assert.deepEqual(entries[0].extras, ["wait=job"]);
+  assert.equal(entries[0].text, "waiting for the run");
+});
+
+test("status line: an invalid bracketed until value is reported and the line survives", () => {
+  const { entries, errors } = parseStatusFile("paused [wait=job] [until=tomorrow] [at=1]: waiting\nworking [at=2]: ok\n", "f");
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].state, "paused");
+  assert.equal(entries[0].until, null);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].line, 1);
+  assert.match(errors[0].message, /until value is not a time/);
+});
+
 test("status line: unknown state is flagged", () => {
   const { entries } = parseStatusFile("weird-state [at=1]: x\n", "f");
   assert.equal(entries[0].unknown, true);

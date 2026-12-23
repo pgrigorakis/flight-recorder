@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, extname, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -225,6 +225,18 @@ function run() {
   console.log("lint: clean");
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  let entryPath;
+  try {
+    entryPath = realpathSync(entry);
+  } catch {
+    entryPath = resolve(entry);
+  }
+  return entryPath === realpathSync(fileURLToPath(import.meta.url));
+}
+
+if (isMainModule()) {
   run();
 }
