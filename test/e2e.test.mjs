@@ -1488,6 +1488,33 @@ test("done archive marks known local tickets done without adding archive-only ti
   assert.equal(snapshot.health.errors.some((error) => error.file === "data/done-archive.md"), false);
 });
 
+test("done archive keeps a finished local ticket without a known PR state in Done/Merged", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-archive-unknown-pr-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const url = "https://github.com/example-org/paper-kites/pull/91";
+  await mkdir(join(home, "state"), { recursive: true });
+  await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
+  await writeFile(join(home, "state", "fixture-archived.status"), [
+    `working [at=${NOW - 400}]: fixture work started`,
+    `done [at=${NOW - 300}]: PR ${url} checks green`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "data", "done-archive.md"), [
+    "# Done archive",
+    "## Archived 2026-12-01",
+    "- [x] fixture-archived - Archived fixture ticket (repo: paper-kites) (kind: ship) (since 2026-12-01)",
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({ version: 1, updated_at: NOW - 50, prs: [] }));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const archived = taskBy(snapshot, "fixture-archived");
+  assert.equal(archived.prStatus.state, "unknown");
+  assert.equal(archived.stage, "done");
+  assert.equal(archived.stageLabel, "Done/Merged");
+  assert.equal(archived.backlogDone, true);
+  assert.ok(archived.sources.includes("archive"));
+});
+
 test("a missing done archive is normal and gives no error", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "fr-no-archive-"));
   t.after(() => rm(home, { recursive: true, force: true }));

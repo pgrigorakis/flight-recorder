@@ -414,6 +414,56 @@ test("a resolved hold returns to a finished stage from the resolved line", () =>
   ]);
 });
 
+test("a resolved hold returns to the finished stage before an overlapping hold chain", () => {
+  const now = 10000;
+  const url = "https://github.com/example-org/paper-kites/pull/82";
+  const keyed = buildTask(
+    "overlapping-keyed",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: `PR ${url} checks green` },
+      { state: "needs-decision", key: "a", at: 3000, text: "choose a color" },
+      { state: "blocked", key: "b", at: 4000, text: "waiting on parts" },
+      { state: "resolved", key: "a", at: 5000, text: "color chosen" },
+      { state: "resolved", key: "b", at: 6000, text: "parts arrived" },
+    ],
+    {},
+    { now, prUrls: [url], prStage: "pr_ci", openPrUrls: new Set([url]) },
+  );
+  assert.equal(keyed.stage, "pr_ci");
+  assert.equal(keyed.stageSince, 6000);
+  assert.deepEqual(keyed.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["pr_ci", 2000, 3000],
+    ["needs_you", 3000, 4000],
+    ["blocked", 4000, 6000],
+    ["pr_ci", 6000, 10000],
+  ]);
+
+  const unkeyed = buildTask(
+    "overlapping-unkeyed",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: "merged fixture change" },
+      { state: "needs-decision", key: "a", at: 3000, text: "choose a color" },
+      { state: "blocked", at: 4000, text: "waiting on parts" },
+      { state: "resolved", key: "a", at: 5000, text: "color chosen" },
+      { state: "resolved", at: 6000, text: "parts arrived" },
+    ],
+    {},
+    { now },
+  );
+  assert.equal(unkeyed.stage, "done");
+  assert.equal(unkeyed.stageSince, 5000);
+  assert.deepEqual(unkeyed.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["done", 2000, 3000],
+    ["needs_you", 3000, 4000],
+    ["blocked", 4000, 5000],
+    ["done", 5000, 6000],
+  ]);
+});
+
 test("a resolved hold with no finished stage starts Working until the next status line", () => {
   const open = buildTask(
     "open-resolved",
