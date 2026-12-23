@@ -444,31 +444,52 @@ test("the board states what it hides", async (t) => {
   assert.equal(result.hasOldFlight, false, "done tickets older than 7 days stay out of the board");
 });
 
-test("the fleet view shows secondmates with as-of, stale flags, decisions and tickets", async (t) => {
+test("the fleet view shows machines, phone tests, secondmates, quota, and the filtered board link", async (t) => {
   skipIfNoAxi(t);
   axi("emulate", "--viewport", "1440x900x1");
   axi("open", `${baseUrl}/#/fleet`);
   const result = await waitFor(
     () => {
       const r = axiEval(`() => {
-        const panels = [...document.querySelectorAll(".fr-panel")];
-        const harrier = panels.find((p) => p.querySelector(".fr-taskhead strong")?.textContent === "harrier");
-        const kestrel = panels.find((p) => p.querySelector(".fr-taskhead strong")?.textContent === "kestrel");
-        const robin = panels.find((p) => p.querySelector(".fr-taskhead strong")?.textContent === "robin");
-        if (!harrier || !kestrel || !robin) return null;
-        const badges = (panel) => [...panel.querySelectorAll(".fm-badge")].map((b) => b.textContent.trim());
+        const sections = [...document.querySelectorAll("[data-fleet-section]")].map((section) => [section.dataset.fleetSection, section.querySelector("h2")?.textContent ?? ""]);
+        const machines = [...document.querySelectorAll("[data-machine]")].map((panel) => ({
+          name: panel.dataset.machine,
+          online: panel.dataset.machineOnline,
+          status: panel.querySelector("[data-machine-status]")?.textContent ?? "",
+          text: panel.textContent,
+        }));
+        const phonePanel = document.querySelector(".fr-phones");
+        const panelOf = (name) => [...document.querySelectorAll("[data-secondmate]")].find((node) => node.dataset.secondmate === name);
+        const mate = (name) => {
+          const panel = panelOf(name);
+          if (!panel) return null;
+          const link = panel.querySelector("[data-mate-board-link]");
+          return {
+            host: panel.querySelector("[data-mate-host]")?.textContent ?? "",
+            state: panel.querySelector("[data-mate-state]")?.textContent ?? "",
+            active: panel.querySelector("[data-mate-active]")?.textContent ?? "",
+            waiting: panel.querySelector("[data-mate-waiting]")?.textContent ?? "",
+            last: panel.querySelector("[data-mate-last]")?.textContent ?? "",
+            questions: [...panel.querySelectorAll("[data-mate-question]")].map((node) => node.textContent),
+            link: link?.getAttribute("href") ?? "",
+            text: panel.textContent,
+            childLinks: panel.querySelectorAll(".fr-mate__child").length,
+          };
+        };
         const sectionText = (title) => {
           const section = [...document.querySelectorAll(".fr-section")].find((node) => node.querySelector("h2")?.textContent === title);
           return section?.textContent ?? "";
         };
         return {
-          harrierBadges: badges(harrier),
-          harrierText: harrier.textContent,
-          kestrelBadges: badges(kestrel),
-          kestrelText: kestrel.textContent,
-          robinBadges: badges(robin),
+          sections,
+          machines,
+          phoneText: phonePanel?.textContent ?? "",
+          harrier: mate("harrier"),
+          kestrel: mate("kestrel"),
+          robin: mate("robin"),
+          plover: mate("plover"),
           slotText: sectionText("Slot capacity"),
-          quotaText: sectionText("Quota runway"),
+          quotaText: sectionText("Quota"),
           slotCards: [...document.querySelectorAll(".fr-slotcap")].map((card) => ({
             provider: card.dataset.slotProvider,
             measured: card.dataset.slotMeasured,
@@ -485,19 +506,42 @@ test("the fleet view shows secondmates with as-of, stale flags, decisions and ti
           quotaMarkers: document.querySelectorAll(".fr-quota__marker").length,
         };
       }`);
-      return r;
+      return r.sections.length > 0 ? r : null;
     },
     10_000,
-    "the fleet secondmate panels",
+    "the fleet page sections",
   );
-  assert.ok(result.harrierBadges.some((b) => b.startsWith("as of")), "harrier shows the cache as-of date");
-  assert.ok(result.harrierBadges.some((b) => b.includes("stale")), "a cache older than 24h is flagged stale");
-  assert.match(result.harrierText, /kite color palette/, "harrier status decisions appear on the card");
-  assert.match(result.harrierText, /references a child this cache omitted/, "orphan summary holds appear on the card");
-  assert.match(result.harrierText, /#12 Frame study/, "summary cache children are listed as tickets");
-  assert.ok(!result.kestrelBadges.some((b) => b.includes("stale")), "a fresh cache is not flagged");
-  assert.match(result.kestrelText, /Approve the spring survey budget\?/, "open summary decisions appear on the card");
-  assert.ok(result.robinBadges.some((b) => b === "no cached summary"), "a registry-only secondmate says so");
+  assert.deepEqual(result.sections, [
+    ["machines", "Machines"],
+    ["phones", "Phone tests"],
+    ["secondmates", "Second mates"],
+    ["quota", "Quota"],
+    ["slots", "Slot capacity"],
+  ]);
+  assert.deepEqual(result.machines.map((machine) => machine.name), ["local", "heron", "osprey", "otter"]);
+  assert.ok(result.machines.every((machine) => machine.online === "false" && machine.status === "offline"));
+  assert.ok(result.machines.every((machine) => /No active workers/.test(machine.text)));
+  assert.match(result.phoneText, /no phone test file under data\/flight-recorder\/phones\.json/);
+  assert.match(result.phoneText, /No phone run recorded\./);
+  assert.match(result.phoneText, /No tickets wait for phones\./);
+
+  assert.equal(result.harrier.host, "heron");
+  assert.match(result.harrier.state, /active child work/);
+  assert.match(result.harrier.active, /2 active/);
+  assert.match(result.harrier.waiting, /3 waiting/);
+  assert.doesNotMatch(result.harrier.last, /not known/);
+  assert.match(result.harrier.text, /approve the kite color palette/);
+  assert.doesNotMatch(result.harrier.text, /Own all paper-kites work/, "the charter text is not shown");
+  assert.equal(result.harrier.childLinks, 0, "the full child ticket list is not shown");
+  assert.equal(result.harrier.link, "#/board?secondmate=harrier");
+
+  assert.equal(result.kestrel.host, "otter");
+  assert.ok(result.kestrel.questions.some((text) => /Approve the spring survey budget\?/.test(text)));
+  assert.equal(result.robin.host, "host not known");
+  assert.equal(result.robin.state, "state not known");
+  assert.match(result.robin.last, /not known/);
+  assert.equal(result.plover.text.includes("Summary records disagree: in-flight backlog item has terminal child state: plover-hold=done"), true);
+
   assert.match(result.slotText, /Qwen/, "slot capacity names the Qwen cap");
   assert.match(result.slotText, /1 \/ 2 in use/, "slot capacity shows in-use slots against the limit");
   assert.match(result.slotText, /2-slot Qwen cap/, "slot capacity keeps the cap note");
@@ -584,7 +628,7 @@ test("Fleet shows one sentence when every quota provider is signed out", async (
   const result = await waitFor(() => axiEval(`() => {
     const doc = document.querySelector("#quota-signed-out-fixture")?.contentDocument;
     if (!doc) return null;
-    const section = [...doc.querySelectorAll(".fr-section")].find((node) => node.querySelector("h2")?.textContent === "Quota runway");
+    const section = [...doc.querySelectorAll(".fr-section")].find((node) => node.querySelector("h2")?.textContent === "Quota");
     if (!section || !section.textContent.includes("All providers are signed out.")) return null;
     return {
       cards: [...doc.querySelectorAll(".fr-quota")].map((card) => card.dataset.quotaProvider),
@@ -889,10 +933,10 @@ test("the task drawer and full page show PR file marks, file lists, and saved mo
   );
   assert.ok(oldTask.headings.includes("Spend records"));
   assert.equal(oldTask.modelCells.length, 1);
-  assert.match(oldTask.modelCells[0], /^nimbus-x1/);
+  assert.match(oldTask.modelCells[0], /^no validation record/);
   assert.match(oldTask.modelTime, /dispatch-resolution\.json/);
   assert.match(oldTask.modelTime, /observed /);
-  assert.ok(oldTask.badges.includes("nimbus-x1"));
+  assert.ok(oldTask.badges.includes("nimbus-x1"), "the worker's own model stays on the ticket");
 
   axi("open", `${baseUrl}/#/task/windsock-main`);
   const windsock = await waitFor(
@@ -935,7 +979,7 @@ test("the task drawer and full page show PR file marks, file lists, and saved mo
     "the orphan-survey spend records",
   );
   assert.ok(orphan.modelCells.some((cell) => cell.includes("mixed models") && cell.includes("FIXTURE-ORPHAN-1: ember-mini") && cell.includes("FIXTURE-ORPHAN-2: cirrus-pro")));
-  assert.ok(orphan.modelCells.includes("model not recorded"));
+  assert.ok(orphan.modelCells.includes("no validation record"));
   assert.match(orphan.modelTime, /observed /);
 
   axi("open", `${baseUrl}/#/board?task=orphan-survey`);
@@ -1035,11 +1079,13 @@ test("the board and list show compact PR file marks and the insights table uses 
       const r = axiEval(`() => {
         const matrix = document.querySelector(".fr-matrix");
         if (!matrix) return null;
+        const headers = [...matrix.querySelectorAll("thead th")].map((th) => th.textContent);
         const rows = [...matrix.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((td) => td.textContent));
-        const lint = rows.find((row) => row[0] === "nimbus-x1" && row[1] === "lint");
+        const lint = rows.find((row) => row[1] === "no validation record" && row[2] === "lint");
         return {
+          headers,
           lint: lint ?? null,
-          modelTime: [...document.querySelectorAll("[data-model-time]")].map((n) => n.textContent),
+          modelTime: [...document.querySelectorAll("[data-validation-time]")].map((n) => n.textContent),
         };
       }`);
       return r;
@@ -1047,8 +1093,9 @@ test("the board and list show compact PR file marks and the insights table uses 
     10_000,
     "the insights model matrix",
   );
-  assert.deepEqual(insights.lint?.slice(0, 5), ["nimbus-x1", "lint", "2", "1m", "80.0k"]);
-  assert.ok(insights.modelTime.some((text) => /Model data saved /.test(text)));
+  assert.ok(insights.headers.includes("Tool"));
+  assert.deepEqual(insights.lint?.slice(0, 6), ["—", "no validation record", "lint", "2", "1m", "80.0k"]);
+  assert.ok(insights.modelTime.some((text) => /Validation records saved /.test(text)));
 });
 
 test("Health shows unreadable caches as source errors", async (t) => {
@@ -1324,14 +1371,22 @@ test("a readable disagreeing summary marks its home and keeps its tickets", asyn
       return {
         badges: [...panel.querySelectorAll(".fm-badge")].map((badge) => badge.textContent.trim()),
         text: panel.textContent,
-        children: [...panel.querySelectorAll(".fr-mate__child")].map((link) => link.textContent),
+        childLinks: panel.querySelectorAll(".fr-mate__child").length,
+        boardHref: panel.querySelector("[data-mate-board-link]")?.getAttribute("href") ?? "",
       };
     }`), 10_000, "the plover home panel");
   assert.ok(result.badges.some((badge) => badge.endsWith("externally held")), "the home keeps its summary state");
   assert.ok(result.badges.includes("records disagree"), "the home clearly marks the disagreeing summary");
   assert.match(result.text, /Summary records disagree: in-flight backlog item has terminal child state: plover-hold=done/, "the home shows the reason");
-  assert.ok(result.children.some((text) => text.includes("plover-hold")), "a queued ticket stays visible");
-  assert.ok(result.children.some((text) => text.includes("plover-landed")), "a landed ticket stays visible");
+  assert.equal(result.childLinks, 0, "the full child list is replaced by a board link");
+  assert.equal(result.boardHref, "#/board?secondmate=plover");
+  axi("open", `${baseUrl}/#/board?secondmate=plover`);
+  const filtered = await waitFor(() => axiEval(`() => {
+    const cards = [...document.querySelectorAll("[data-ticket-card]")].map((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1));
+    if (cards.length === 0) return null;
+    return cards.sort();
+  }`), 10_000, "the filtered board for plover");
+  assert.deepEqual(filtered, ["plover-hold", "plover-landed"]);
 });
 
 test("the board shows finished endpoints, paused endpoints, archived tickets, and survives an unreadable summary", async (t) => {

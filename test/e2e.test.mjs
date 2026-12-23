@@ -363,7 +363,8 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   assert.equal(w7.totals.tokensOut, 45_000);
   assert.equal(w7.totals.cacheRead, 900_000);
   assert.equal(w7.totals.pipelineMs, 540_000);
-  assert.deepEqual(w7.byHarness.map((h) => [h.key, h.runs]), [["pi", 3]]);
+  assert.deepEqual(w7.byHarness.map((h) => [h.key, h.runs, h.invocations]), [["pi", 1, 9]]);
+  assert.deepEqual(w7.byModel.map((m) => [m.key, m.tokensIn, m.tokensOut]), [["atlas-7b", 1_200_000, 45_000]]);
   assert.deepEqual(
     w7.matrix.map((m) => m.purpose).sort(),
     ["housekeeping", "lint", "rebase", "review", "test"],
@@ -378,24 +379,32 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
   const w30 = body.insights.windows[30];
   assert.equal(w30.totals.runs, 4);
   assert.equal(w30.totals.tokensIn, 2_001_000);
-  assert.deepEqual(w30.byHarness.map((h) => h.key).sort(), ["claude", "pi", "unknown"]);
-  const windsockHarness = w30.byHarness.find((h) => h.key === "claude");
-  assert.equal(windsockHarness.runs, 1);
-  assert.equal(windsockHarness.tokensIn, 1_000);
+  assert.deepEqual(w30.byHarness.map((h) => [h.key, h.reason ?? null]).sort(), [["pi", null], ["unknown", "no validation record"]]);
+  const unknown30 = w30.byHarness.find((h) => h.key === "unknown");
+  assert.equal(unknown30.tokensIn, 801_000);
+  assert.equal(w30.byHarness.some((h) => h.key === "claude"), false, "saved task profiles no longer attribute spend by task name");
 
   const w90 = body.insights.windows[90];
   assert.equal(w90.totals.runs, 6);
   assert.equal(w90.totals.tokensIn, 2_181_000);
-  const unknown30 = w30.byHarness.find((h) => h.key === "unknown");
   const unknown90 = w90.byHarness.find((h) => h.key === "unknown");
-  assert.equal(unknown90.runs - unknown30.runs, 2);
-  assert.equal(unknown90.tokensIn - unknown30.tokensIn, 100_000);
-  assert.equal(unknown90.pipelineMs - unknown30.pipelineMs, 120_000);
-  assert.deepEqual(w90.matrix.filter((m) => m.purpose === "review").map((m) => [m.model, m.mixed ?? false, m.tokensIn, m.cacheHitPct]), [
-    ["atlas-7b", false, 600_000, 80],
-    [null, false, 401_000, 50],
-    [null, true, 30_000, 50],
-  ]);
+  assert.equal(unknown90.runs - unknown30.runs, 0);
+  assert.equal(unknown90.tokensIn - unknown30.tokensIn, 80_000);
+  assert.equal(unknown90.pipelineMs - unknown30.pipelineMs, 60_000);
+  assert.deepEqual(
+    w90.matrix.filter((m) => m.purpose === "review").map((m) => [m.model, m.reason, m.tokensIn, m.cacheHitPct]),
+    [
+      ["atlas-7b", null, 600_000, 80],
+      [null, "no validation record", 401_000, 50],
+      ["cirrus-pro", null, 30_000, 50],
+    ],
+  );
+  const byModelSum = w90.byModel.reduce((total, row) => total + (row.tokensIn ?? 0), 0);
+  assert.equal(byModelSum, w90.totals.tokensIn, "model tokens sum to the ledger total");
+  const byHarnessSum = w90.byHarness.reduce((total, row) => total + (row.tokensIn ?? 0), 0);
+  assert.equal(byHarnessSum, w90.totals.tokensIn, "harness tokens sum to the ledger total");
+  const matrixSum = w90.matrix.reduce((total, row) => total + (row.tokensIn ?? 0), 0);
+  assert.equal(matrixSum, w90.totals.tokensIn, "purpose tokens sum to the ledger total");
 
   assert.equal(w90.cycle.tasks, 11);
   assert.equal(w90.cycle.p50.total, 150_000);
@@ -1097,23 +1106,27 @@ test("saved PR files and models drive tasks, spend records, and insights", async
 
   const oldDetail = (await getJson("/api/task/old-task")).body;
   assert.deepEqual(oldDetail.meta, {});
-  assert.equal(oldDetail.task.model, "nimbus-x1");
+  assert.equal(oldDetail.task.model, "nimbus-x1", "the worker model stays on the ticket");
   assert.equal(oldDetail.spendRows.length, 1);
-  assert.equal(oldDetail.spendRows[0].modelResolved, true);
-  assert.equal(oldDetail.spendRows[0].model, "nimbus-x1");
-  assert.deepEqual(oldDetail.spendRows[0].models, ["nimbus-x1"]);
+  assert.equal(oldDetail.spendRows[0].modelResolved, false);
+  assert.equal(oldDetail.spendRows[0].model, null);
+  assert.equal(oldDetail.spendRows[0].modelReason, "no validation record");
+  assert.deepEqual(oldDetail.spendRows[0].models, []);
 
   const w90 = body.insights.windows[90];
-  const oldGroup = w90.byModel.find((row) => row.key === "nimbus-x1");
-  assert.ok(oldGroup, "saved model appears in the Insights model breakdown");
-  assert.equal(oldGroup.tokensIn, 80_000);
-  const lintRow = w90.matrix.find((row) => row.model === "nimbus-x1" && row.purpose === "lint");
+  assert.equal(w90.byModel.some((row) => row.key === "nimbus-x1"), false, "saved task profiles no longer name spend models");
+  const legacy = w90.byModel.find((row) => row.reason === "no validation record");
+  assert.ok(legacy, "spend rows without validation records keep a plain reason");
+  assert.equal(legacy.label, "no validation record");
+  const lintRow = w90.matrix.find((row) => row.reason === "no validation record" && row.purpose === "lint");
   assert.equal(lintRow.tokensIn, 80_000);
   assert.equal(body.saved.prFilesUpdatedAt, 1797889300);
   assert.equal(body.saved.modelsUpdatedAt, 1797889500);
+  assert.equal(body.saved.validationUpdatedAt, 1797889500);
   const sources = body.health.sources;
   assert.equal(sources.find((source) => source.name === "PR files").rows, 5);
   assert.equal(sources.find((source) => source.name === "task models").rows, 4);
+  assert.equal(sources.find((source) => source.name === "validation records").rows, 3);
 });
 
 test("saved model history assigns each run by recorded time instead of one model for all runs", async () => {
@@ -1128,10 +1141,15 @@ test("saved model history assigns each run by recorded time instead of one model
   assert.deepEqual(measured.models, ["ember-mini", "cirrus-pro"]);
   assert.equal(measured.modelUnrecorded, false);
   const groups = body.insights.windows[90].byModel;
-  assert.equal(groups.find((row) => row.key === "ember-mini").runs, 1);
-  assert.equal(groups.find((row) => row.key === "cirrus-pro").runs, 1);
-  assert.equal(groups.find((row) => row.mixed).runs, 0);
-  assert.equal(groups.find((row) => row.mixed).tokensIn, measured.total.input_tokens.total);
+  const ember = groups.find((row) => row.key === "ember-mini");
+  const cirrus = groups.find((row) => row.key === "cirrus-pro");
+  assert.equal(ember.runs, 1);
+  assert.equal(cirrus.runs, 1);
+  assert.equal(ember.tokensIn, 70_000);
+  assert.equal(cirrus.tokensIn, 30_000);
+  assert.equal(ember.tokensIn + cirrus.tokensIn, measured.total.input_tokens.total, "the model split sums to the ledger total");
+  assert.equal(groups.some((row) => row.mixed), false, "one run split across models no longer needs a mixed group");
+  assert.equal(measured.modelUnrecorded, false);
   assert.deepEqual(measured.runs.map((run) => [run.id, run.model]), [
     ["FIXTURE-ORPHAN-1", "ember-mini"],
     ["FIXTURE-ORPHAN-2", "cirrus-pro"],

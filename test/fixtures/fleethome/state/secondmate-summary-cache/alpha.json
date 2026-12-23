@@ -1,0 +1,27 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "home": "homes/alpha-mate",
+  "state": "active_child_work",
+  "generated": "2026-12-21T21:52:50Z",
+  "generated_epoch": 1797889970,
+  "valid": true,
+  "reason": null,
+  "active_children": [
+    {"id": "remote-worker", "kind": "ship", "state": "working", "repo": "demo-two", "name": "Remote worker task", "doing": "harness busy"}
+  ],
+  "holds": [
+    {"id": "orphan-hold", "title": "Omitted blocker", "reason": "blocked", "source": "child", "blocked_by_ids": ["missing-ticket"], "unresolved_blocker_ids": ["missing-ticket"]}
+  ],
+  "decisions_open": [
+    {"id": "d1", "summary": "Approve the invented budget?", "hold_kind": "captain", "since": "2026-12-20"}
+  ],
+  "queued": [
+    {"id": "alpha-queued", "title": "Invented queued alpha ticket", "question": null, "blocked_by": null, "blocked_by_ids": [], "unresolved_blocker_ids": [], "blocked_reason": null, "hold_reason": null, "hold_kind": null, "hold_until": null, "hold_bucket": null, "hold_age_days": 1, "captain_actionable": false, "repo": "demo-two", "kind": "ship", "since": "2026-12-20"}
+  ],
+  "landed": [],
+  "endpoints": [
+    {"id": "remote-worker", "state": "working", "source": "pane"}
+  ],
+  "counts": {"active_children": 1, "decisions_open": 1, "holds": 1, "queued": 1, "landed": 0, "endpoints": 1},
+  "omitted": {}
+}

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "measured": true,
+  "measured_at": 1797889980,
+  "updated_at": 1797889980,
+  "providers": [
+    {
+      "provider": "Harbor",
+      "measured": true,
+      "measured_at": 1797889980,
+      "state": "fresh",
+      "percent_remaining": 67,
+      "runway": {"status": "projected_exhaustion", "usable_runway_seconds": 3600, "projected_exhausted_at": "2026-12-22T00:00:00Z"},
+      "windows": [{"id": "weekly", "label": "week", "kind": "weekly", "resets_at": "2026-12-28T00:00:00Z", "percent_remaining": 67}]
+    },
+    {
+      "provider": "Quarry",
+      "measured": true,
+      "measured_at": 1797889000,
+      "state": "fresh",
+      "percent_remaining": 82,
+      "runway": {"status": "through_reset"},
+      "windows": [{"id": "weekly", "label": "week", "kind": "weekly", "resets_at": "2026-12-28T00:00:00Z", "percent_remaining": 82}]
+    },
+    {"provider": "Hidden", "measured": true, "measured_at": 1797889980, "state": "signed_out"}
+  ],
+  "switches": []
+}

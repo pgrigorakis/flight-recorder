@@ -214,6 +214,10 @@ function updateAges() {
     const resetAt = Number(node.dataset.resetAt);
     node.textContent = `reset clock: resets in ${fmtAge(resetAt - now)} · ${fmtEpoch(resetAt)}`;
   }
+  for (const node of document.querySelectorAll("[data-running-since]")) {
+    const startedAt = Number(node.dataset.runningSince);
+    if (Number.isFinite(startedAt)) node.textContent = fmtAge(now - startedAt);
+  }
 }
 
 function parseHash() {
@@ -281,6 +285,7 @@ function filterTasks(tasks, query) {
   return tasks.filter((task) => {
     if (query.project && task.projectName !== query.project) return false;
     if (query.host && task.host !== query.host) return false;
+    if (query.secondmate && task.secondmate !== query.secondmate) return false;
     if (query.harness && (task.harness ?? "unknown") !== query.harness) return false;
     if (query.state === "unknown") {
       if (task.stage !== "other" && task.stage !== null) return false;
@@ -423,15 +428,64 @@ function prFilesDetail(prFiles) {
   return el("div", { class: "fr-prfiles", "data-pr-files": "detail" }, ...blocks);
 }
 
-function modelLabel(model, mixed = false) {
-  return mixed ? "mixed models" : model ?? "model not recorded";
+function modelLabel(model, mixed = false, reason = null, resolved = null) {
+  if (mixed) return "mixed models";
+  if (model) return model;
+  if (reason) return reason;
+  if (resolved === false) return "no validation record";
+  return "no model name";
+}
+
+function spendEntryLabel(entry) {
+  if (entry.mixed) return "mixed models";
+  if (entry.model) return entry.model;
+  if (entry.modelReason) return entry.modelReason;
+  if (entry.modelResolved) return "no model name";
+  return "no validation record";
 }
 
 function spendModelLabel(row) {
-  const label = modelLabel(row.model, row.models?.length > 1);
-  const runs = (row.runs ?? []).map((run) => `${run.id}: ${modelLabel(run.model)}`);
+  const label = spendEntryLabel(row);
+  const runs = (row.runs ?? []).map((run) => `${run.id}: ${spendEntryLabel(run)}`);
   if (!runs.length) return label;
   return [label, ...runs].join(" · ");
+}
+
+function phoneMarkNodes(task) {
+  const phone = task.phone;
+  const nodes = [];
+  if (phone?.mark === "running") {
+    const startedAt = Number.isFinite(phone.startedAt) ? phone.startedAt : null;
+    nodes.push(el("span", {
+      class: "fm-badge fm-badge--info",
+      "data-phone-mark": "running",
+      "data-phone-start": startedAt,
+      title: startedAt !== null ? `Phone run started ${fmtEpoch(startedAt)}` : "Phone run started",
+      text: `phones running${startedAt !== null ? ` · since ${fmtEpoch(startedAt)}` : ""}`,
+    }));
+  } else if (phone?.mark === "finished") {
+    const endedAt = Number.isFinite(phone.endedAt) ? phone.endedAt : null;
+    nodes.push(el("span", {
+      class: "fm-badge fm-badge--online",
+      "data-phone-mark": "finished",
+      "data-phone-end": endedAt,
+      "data-phone-result": phone.result ?? "",
+      title: endedAt !== null ? `Phone run ended ${fmtEpoch(endedAt)}` : "Phone run finished",
+      text: `phone run finished · ${phone.result ?? "result not recorded"}${endedAt !== null ? ` · ended ${fmtEpoch(endedAt)}` : ""}`,
+    }));
+  } else if (phone?.mark === "waiting") {
+    nodes.push(el("span", { class: "fm-badge fm-badge--info", "data-waiting-for-phones": "true", "data-phone-mark": "waiting", text: "waiting for phones" }));
+  }
+  if (phone?.old && Number.isFinite(phone.measuredAt)) {
+    nodes.push(el(
+      "span",
+      { class: "fr-phoneage", "data-phone-old": "true", title: `Phone measurement ${fmtEpoch(phone.measuredAt)}` },
+      "phone data ",
+      el("span", { "data-age": phone.measuredAt, text: fmtAge(phone.ageSeconds ?? nowSec() - phone.measuredAt) }),
+      " old",
+    ));
+  }
+  return nodes;
 }
 
 function modelDataNote(task) {
@@ -506,10 +560,7 @@ function ticketWaitingNode(task) {
 
 function ticketCard(task, query) {
   const selected = queryTaskKey(query) === task.key;
-  const badges = [];
-  if (task.waitingForPhones) {
-    badges.push(el("span", { class: "fm-badge fm-badge--info", "data-waiting-for-phones": "true", text: "waiting for phones" }));
-  }
+  const badges = [...phoneMarkNodes(task)];
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
   if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
   else if (task.host !== "local") badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.host }));
@@ -1340,8 +1391,7 @@ function sourceInfoRows(info) {
 function taskPage(detail) {
   const { task, entries, meta, spendRows, outcomes } = detail;
   const openUrls = openPrUrlSet(detail.prFiles);
-  const badges = [];
-  if (task.waitingForPhones) badges.push(el("span", { class: "fm-badge fm-badge--info", "data-waiting-for-phones": "true", text: "waiting for phones" }));
+  const badges = [...phoneMarkNodes(task)];
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
   if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
   else badges.push(el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host }));
@@ -1556,6 +1606,22 @@ function outcomeRow(row) {
   );
 }
 
+function viewErrorView(error) {
+  const label = state.route.view === "task" ? "Task" : VIEWS.find((view) => view.id === state.route.view)?.label ?? "View";
+  const message = error instanceof Error && error.message ? error.message : String(error ?? "Unknown error");
+  return el(
+    "div",
+    { "data-view-error": state.route.view },
+    viewHead("Flight recorder", label),
+    el(
+      "div",
+      { class: "fr-callout", role: "alert" },
+      el("strong", { text: "This view could not be drawn. " }),
+      message,
+    ),
+  );
+}
+
 async function renderTaskView(key) {
   const view = document.getElementById("view");
   view.replaceChildren(loadingPanel());
@@ -1565,7 +1631,12 @@ async function renderTaskView(key) {
     view.replaceChildren(emptyState("Task not found", `No task named ${splitKey(key).name} in this home, or the detail fetch failed.`));
     return;
   }
-  view.replaceChildren(taskPage(detail));
+  try {
+    view.replaceChildren(taskPage(detail));
+  } catch (err) {
+    console.error("flight recorder: view draw failed", err);
+    view.replaceChildren(viewErrorView(err));
+  }
   updateAges();
   fitTimelineLabels();
 }
@@ -1630,7 +1701,7 @@ function drawerBody(detail) {
       { class: "fr-ticket__badges" },
       stageBadge(task.stage),
       task.stageSince ? ageSpan(task.stageSince) : null,
-      ...(task.waitingForPhones ? [el("span", { class: "fm-badge fm-badge--info", "data-waiting-for-phones": "true", text: "waiting for phones" })] : []),
+      ...phoneMarkNodes(task),
       ...(task.projectName ? [el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName })] : []),
       ...(task.secondmate
         ? [el("span", { class: "fm-badge fm-badge--info", text: task.secondmate })]
@@ -1769,7 +1840,7 @@ function breakdownPanel(title, rows, emptyText) {
             el(
               "div",
               { class: "fr-brow" },
-              el("span", { class: "fr-brow__name", title: modelLabel(row.key, row.mixed), text: modelLabel(row.key, row.mixed) }),
+              el("span", { class: "fr-brow__name", title: row.label ?? modelLabel(row.key, row.mixed, row.reason), text: row.label ?? modelLabel(row.key, row.mixed, row.reason) }),
               el("span", { class: "fr-brow__bar" }, el("span", { class: "fr-brow__fill", style: { width: `${((sumRecorded([row.tokensIn, row.tokensOut])) / maxTokens) * 100}%` } })),
               el("span", { class: "fr-brow__val", text: `${fmtTokens(sumRecorded([row.tokensIn, row.tokensOut]))} tok${row.mixed ? "" : ` · ${row.runs} runs`}` }),
             ),
@@ -1902,8 +1973,8 @@ function insightsView() {
         breakdownPanel("By model", win.byModel, "No measured pipeline runs in this window."),
         breakdownPanel("By repo", win.byProject, "No measured pipeline runs in this window."),
       ),
-      state.snap.saved?.modelsUpdatedAt
-        ? el("p", { class: "fr-panel__note", "data-model-time": state.snap.saved.modelsUpdatedAt, text: `Model data saved ${fmtEpoch(state.snap.saved.modelsUpdatedAt)}.` })
+      state.snap.saved?.validationUpdatedAt
+        ? el("p", { class: "fr-panel__note", "data-validation-time": state.snap.saved.validationUpdatedAt, text: `Validation records saved ${fmtEpoch(state.snap.saved.validationUpdatedAt)}.` })
         : null,
     ),
     cyclePanel(win.cycle),
@@ -1930,23 +2001,24 @@ function insightsView() {
         ? el(
             "div",
             { class: "fr-panel" },
-            el("p", { class: "fr-panel__note", text: `Models come from saved task profiles matched by generation or run start time.${state.snap.saved?.modelsUpdatedAt ? ` Model data saved ${fmtEpoch(state.snap.saved.modelsUpdatedAt)}.` : ""}` }),
-            el("ul", {}, ...win.byModel.filter((row) => !row.mixed).map((row) => el("li", { text: `${modelLabel(row.key, row.mixed)} · ${row.runs} rounds` }))),
+            el("p", { class: "fr-panel__note", text: `Tools, models, and purposes come from validation records matched by run id. Rows without a validation record show a plain reason.${state.snap.saved?.validationUpdatedAt ? ` Validation records saved ${fmtEpoch(state.snap.saved.validationUpdatedAt)}.` : ""}` }),
+            el("ul", {}, ...win.byModel.map((row) => el("li", { text: `${row.label ?? modelLabel(row.key, row.mixed, row.reason)} · ${row.invocations ?? 0} invocations · ${row.runs} runs` }))),
             win.matrix.length ? el(
               "div",
               { class: "fr-matrixwrap" },
               el(
                 "table",
                 { class: "fr-matrix" },
-                el("thead", {}, el("tr", {}, ...["Model", "Purpose", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit"].map((label) => el("th", { text: label })))),
+                el("thead", {}, el("tr", {}, ...["Tool", "Model", "Purpose", "Invocations", "Duration", "Tokens in", "Tokens out", "Cache hit"].map((label) => el("th", { text: label })))),
                 el(
                   "tbody",
                   {},
                   ...win.matrix.map((row) =>
                     el(
                       "tr",
-                      {},
-                      el("td", { text: modelLabel(row.model, row.mixed) }),
+                      { "data-matrix-model": row.model ?? row.reason ?? "", "data-matrix-tool": row.tool ?? "", "data-matrix-purpose": row.purpose },
+                      el("td", { text: row.tool ?? "—" }),
+                      el("td", { text: row.model ?? row.reason ?? "no model name" }),
                       el("td", { text: row.purpose }),
                       el("td", { text: String(row.invocations ?? "—") }),
                       el("td", { text: fmtDuration(row.durationMs) }),
@@ -1967,134 +2039,246 @@ function insightsView() {
 function fleetView() {
   const snap = state.snap;
   const fleet = snap.fleet;
-  const liveSources = snap.live?.sources ?? [];
-  const liveById = new Map(liveSources.map((source) => [source.id, source]));
-  const livePanel = liveSources.length
-    ? el(
-        "div",
-        { class: "fr-section", style: { marginTop: 0 } },
-        el(
-          "div",
-          { class: "fr-section__head" },
-          el("h2", { text: "Live links" }),
-          el("span", { class: "fr-meta-mono", text: `${liveSources.filter((source) => source.connected).length} of ${liveSources.length} live` }),
-        ),
-        el(
-          "div",
-          { class: "fr-panel fr-livelinks" },
-          ...liveSources.map((source) => el("div", { class: "fr-livehome-row" }, el("strong", { text: source.id }), liveLinkNode(source))),
-        ),
-      )
-    : null;
-  const hostCard = (host) => {
+  const machines = fleet.machines ?? [];
+  const phones = fleet.phones ?? {
+    available: false,
+    updatedAt: null,
+    measuredAt: null,
+    ageSeconds: null,
+    old: false,
+    reason: "no phone test data",
+    active: [],
+    waiting: [],
+    lastFinished: null,
+    unmeasuredReasons: [],
+  };
+  const mates = fleet.secondmates ?? [];
+  const ticketLink = (item, attrs = {}) =>
+    item.key
+      ? el("a", { href: taskHref(item.key), ...attrs, text: item.displayName ?? item.name })
+      : el("strong", { ...attrs, text: item.displayName ?? item.name });
+  const machineCard = (machine) => {
+    const lastContact = Number.isFinite(machine.lastContact)
+      ? el(
+          "span",
+          { class: "fr-meta-mono", "data-machine-last": machine.lastContact, title: fmtEpoch(machine.lastContact) },
+          "last contact ",
+          el("span", { "data-age": machine.lastContact, "data-ago": true, text: `${fmtAge(Math.max(0, nowSec() - machine.lastContact))} ago` }),
+        )
+      : el("span", { class: "fr-meta-mono", "data-machine-last": "none", text: "last contact not known" });
+    const workers = machine.workers ?? [];
     return el(
       "div",
-      { class: "fr-panel fr-panel--poster" },
+      {
+        class: "fr-panel fr-panel--poster fr-machine",
+        "data-machine": machine.name,
+        "data-machine-online": machine.online ? "true" : "false",
+      },
       el(
         "div",
         { class: "fr-taskhead", style: { marginBottom: 0 } },
-        el("h2", { style: { fontFamily: "var(--font-display)", margin: 0, fontSize: "var(--fs-h4)" }, text: host.local ? "this machine" : host.name }),
-        host.local ? el("span", { class: "fm-badge fm-badge--online", text: "local" }) : el("span", { class: "fm-badge fm-badge--info", text: "remote" }),
+        el("strong", { class: "fr-machine__name", text: machine.local ? "this machine" : machine.name }),
+        el("span", {
+          class: `fm-badge fm-badge--${machine.online ? "online" : "danger"}`,
+          "data-machine-status": machine.online ? "online" : "offline",
+          text: machine.online ? "online" : "offline",
+        }),
+        lastContact,
       ),
-      el("div", { class: "fr-ticket__sub", text: `${host.taskCount} tickets · last activity ` }, host.lastActivity !== null ? el("span", { "data-age": host.lastActivity, "data-ago": true }) : "none"),
-      el(
-        "div",
-        { class: "fr-hostcard__stages" },
-        ...Object.entries(host.stages).map(([stage, count]) => el("span", { class: "fm-badge fm-badge--neutral", text: `${stageLabelOf(stage)} ${count}` })),
-      ),
-      host.secondmates.length
-        ? el("div", { class: "fr-ticket__sub", style: { marginTop: "10px" }, text: `secondmates: ${host.secondmates.join(", ")}` })
+      machine.secondmates?.length
+        ? el("div", { class: "fr-ticket__sub", text: `secondmates: ${machine.secondmates.join(", ")}` })
         : null,
+      el("h3", { class: "fr-machine__subhead", text: "Active workers" }),
+      workers.length
+        ? el(
+            "ul",
+            { class: "fr-workers" },
+            ...workers.map((worker) =>
+              el(
+                "li",
+                { class: "fr-worker", "data-worker": worker.id, "data-worker-ticket": worker.key ?? null },
+                el(
+                  "div",
+                  { class: "fr-worker__main" },
+                  ticketLink(worker, { "data-worker-link": worker.key ? "true" : null }),
+                  el(
+                    "span",
+                    { class: "fr-worker__meta" },
+                    "tool ",
+                    el("span", { class: "fr-worker__tool", "data-worker-tool": worker.tool ?? "", text: worker.tool ?? "not recorded" }),
+                    " · model ",
+                    el("span", { class: "fr-worker__model", "data-worker-model": worker.model ?? "", text: worker.model ?? "not recorded" }),
+                  ),
+                ),
+                el("span", { class: "fm-badge fm-badge--info", "data-worker-phase": worker.phase, text: worker.phase }),
+              ),
+            ),
+          )
+        : el("p", { class: "fr-panel__note", "data-no-workers": "true", text: "No active workers" }),
     );
   };
+  const platformNodes = (run) =>
+    el(
+      "div",
+      { class: "fr-phone-platforms" },
+      ...(run.platforms ?? []).map((platform) =>
+        el("span", {
+          class: "fm-badge fm-badge--neutral",
+          "data-phone-platform": platform.name,
+          text: `${platform.name}: ${platform.result ?? platform.state}`,
+        }),
+      ),
+    );
+  const phoneActive = (phones.active ?? []).map((run) =>
+    el(
+      "div",
+      {
+        class: "fr-phonerun",
+        "data-phone-active": "true",
+        "data-phone-run": String(run.runId ?? ""),
+        "data-phone-ticket": run.key ?? "",
+      },
+      el(
+        "div",
+        { class: "fr-phonerun__head" },
+        ticketLink(run, { class: "fr-phonerun__ticket" }),
+        el("span", { class: "fm-badge fm-badge--online", text: "running" }),
+        run.runUrl ? el("a", { class: "fr-prfile__url", href: run.runUrl, target: "_blank", rel: "noreferrer", text: "workflow run" }) : null,
+      ),
+      el(
+        "div",
+        { class: "fr-meta-mono" },
+        "started ",
+        el("span", { "data-phone-started": run.startedAt, "data-age": run.startedAt, "data-ago": true, text: `${fmtAge(Math.max(0, nowSec() - run.startedAt))} ago` }),
+        " (",
+        Number.isFinite(run.startedAt) ? fmtEpoch(run.startedAt) : "start time not recorded",
+        ") · running ",
+        Number.isFinite(run.startedAt) ? el("span", { "data-running-since": run.startedAt, text: fmtAge(Math.max(0, nowSec() - run.startedAt)) }) : "duration not known",
+      ),
+      platformNodes(run),
+    ),
+  );
+  const lastFinished = phones.lastFinished
+    ? el(
+        "div",
+        { class: "fr-phonerun fr-phonerun--finished", "data-phone-last-finished": "true", "data-phone-run": String(phones.lastFinished.runId ?? "") },
+        el(
+          "div",
+          { class: "fr-phonerun__head" },
+          ticketLink(phones.lastFinished, { class: "fr-phonerun__ticket" }),
+          el("span", { class: "fm-badge fm-badge--neutral", "data-phone-result": phones.lastFinished.result ?? "", text: `last finished · ${phones.lastFinished.result ?? "result not recorded"}` }),
+          phones.lastFinished.runUrl ? el("a", { class: "fr-prfile__url", href: phones.lastFinished.runUrl, target: "_blank", rel: "noreferrer", text: "workflow run" }) : null,
+        ),
+        el(
+          "div",
+          { class: "fr-meta-mono" },
+          "ended ",
+          el("span", { "data-phone-ended": phones.lastFinished.endedAt, "data-age": phones.lastFinished.endedAt, "data-ago": true, text: `${fmtAge(Math.max(0, nowSec() - phones.lastFinished.endedAt))} ago` }),
+          " (",
+          Number.isFinite(phones.lastFinished.endedAt) ? fmtEpoch(phones.lastFinished.endedAt) : "end time not recorded",
+          ")",
+        ),
+        platformNodes(phones.lastFinished),
+      )
+    : null;
+  const phoneMeasurement = !phones.available
+    ? el("span", { class: "fr-meta-mono", "data-phones-reason": true, text: phones.reason ?? "phone tests not measured" })
+    : Number.isFinite(phones.measuredAt)
+      ? el(
+          "span",
+          { class: "fr-meta-mono", title: fmtEpoch(phones.measuredAt) },
+          "measured ",
+          el("span", { "data-age": phones.measuredAt, "data-ago": true, text: `${fmtAge(phones.ageSeconds ?? Math.max(0, nowSec() - phones.measuredAt))} ago` }),
+          phones.old ? " · old" : "",
+        )
+      : el("span", { class: "fr-meta-mono", "data-phones-reason": true, text: "measurement time not recorded" });
+  const waitingNodes = (phones.waiting ?? []).map((item) =>
+    el(
+      "div",
+      { class: "fr-phone-wait", "data-phone-waiting": item.key ?? item.name },
+      ticketLink(item),
+      el("span", { class: "fr-phone-wait__reason", text: item.reason ?? "reason not recorded" }),
+      item.old && Number.isFinite(item.ageSeconds) ? el("span", { class: "fr-meta-mono", "data-phone-old": "true", text: `phone data ${fmtAge(item.ageSeconds)} old` }) : null,
+    ),
+  );
+  const phonesPanel = el(
+    "div",
+    {
+      class: "fr-panel fr-phones",
+      "data-phones-available": phones.available ? "true" : "false",
+      "data-phones-old": phones.old ? "true" : "false",
+    },
+    el(
+      "div",
+      { class: "fr-phones__top" },
+      el("span", { class: "fm-sign fm-sign--muted", text: "Phone tests" }),
+      phoneMeasurement,
+      phones.old ? el("span", { class: "fm-badge fm-badge--warn", "data-phones-old-badge": "true", text: "old" }) : null,
+    ),
+    (phones.unmeasuredReasons ?? []).length
+      ? el("p", { class: "fr-panel__note fr-panel__note--warn", text: `Not measured: ${phones.unmeasuredReasons.join(" · ")}` })
+      : null,
+    phoneActive.length > 0
+      ? el("div", { class: "fr-phoneruns" }, ...phoneActive)
+      : lastFinished ?? el("p", { class: "fr-panel__note", "data-no-phone-run": "true", text: "No phone run recorded." }),
+    el("h3", { class: "fr-phones__subhead", text: "Tickets waiting for phones" }),
+    waitingNodes.length > 0
+      ? el("div", { class: "fr-phone-waits", "data-phone-waiting-list": "true" }, ...waitingNodes)
+      : el("p", { class: "fr-panel__note", "data-no-phone-waiting": "true", text: "No tickets wait for phones." }),
+  );
   const mateCard = (mate) => {
-    const live = liveById.get(mate.name);
-    const decisions = [
-      ...(mate.record?.holds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "status log" })),
-      ...(mate.extraHolds ?? []).map((hold) => ({ text: hold.text, at: hold.at, source: "summary cache" })),
-      ...(mate.extraDecisions ?? []).map((decision) => ({ text: decision.question ?? decision.title ?? "open decision", at: decision.at, source: "summary cache" })),
-    ];
+    const state = mate.summary?.state ?? mate.record?.state ?? null;
+    const stateText = state ? String(state).replaceAll("_", " ") : "state not known";
+    const last = Number.isFinite(mate.lastActivity)
+      ? el(
+          "span",
+          { class: "fr-meta-mono", "data-mate-last": mate.lastActivity, title: fmtEpoch(mate.lastActivity) },
+          "last activity ",
+          el("span", { "data-age": mate.lastActivity, "data-ago": true, text: `${fmtAge(Math.max(0, nowSec() - mate.lastActivity))} ago` }),
+        )
+      : el("span", { class: "fr-meta-mono", "data-mate-last": "none", text: "last activity not known" });
+    const questions = mate.openQuestions ?? [];
     return el(
       "div",
-      { class: "fr-panel" },
+      { class: "fr-panel fr-mate", "data-secondmate": mate.name },
       el(
         "div",
         { class: "fr-taskhead", style: { marginBottom: 0 } },
         el("strong", { style: { fontSize: "var(--fs-base)" }, text: mate.name }),
-        mate.host ? el("span", { class: "fm-badge fm-badge--info", text: mate.host }) : null,
-        live ? liveLinkNode(live) : null,
-        mate.unregistered ? el("span", { class: "fm-badge fm-badge--warn", text: "not in registry" }) : null,
-        mate.summary?.state ? el("span", { class: "fm-badge fm-badge--neutral", text: mate.summary.state.replaceAll("_", " ") }) : el("span", { class: "fm-badge fm-badge--warn", text: "no cached summary" }),
+        el("span", { class: "fm-badge fm-badge--info", "data-mate-host": mate.host ?? "", text: mate.host ?? "host not known" }),
+        el("span", { class: "fm-badge fm-badge--neutral", "data-mate-state": state ?? "", text: stateText }),
         mate.summary?.valid === false ? el("span", { class: "fm-badge fm-badge--warn", "data-summary-disagree": true, text: "records disagree" }) : null,
+        mate.summary?.stale === true ? el("span", { class: "fm-badge fm-badge--warn", text: "stale summary" }) : null,
+        mate.unregistered ? el("span", { class: "fm-badge fm-badge--warn", text: "not in registry" }) : null,
       ),
-      el("div", { class: "fr-ticket__sub", text: mate.scope ?? mate.description ?? "" }),
-      mate.summary
-        ? el(
-            "div",
-            { class: "fr-ticket__badges" },
-            el("span", { class: "fm-badge fm-badge--neutral", text: mate.summary.generatedEpoch ? `as of ${fmtDay(mate.summary.generatedEpoch)}` : "as of unknown" }),
-            mate.summary.stale === true ? el("span", { class: "fm-badge fm-badge--warn", text: "stale (older than 24h)" }) : null,
-            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.holdsCount} holds` }),
-            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.queuedCount} queued` }),
-            el("span", { class: "fm-badge fm-badge--neutral", text: `${mate.summary.landedCount} landed` }),
-          )
-        : null,
+      el(
+        "div",
+        { class: "fr-mate__facts" },
+        el("span", { class: "fr-meta-mono", "data-mate-active": mate.activeCount ?? 0, text: `${mate.activeCount ?? 0} active` }),
+        el("span", { class: "fr-meta-mono", "data-mate-waiting": mate.waitingCount ?? 0, text: `${mate.waitingCount ?? 0} waiting` }),
+        last,
+      ),
       mate.summary?.valid === false
         ? el("p", { class: "fr-panel__note fr-panel__note--warn", "data-summary-reason": true, text: `Summary records disagree: ${mate.summary.reason ?? "no reason recorded"}` })
         : null,
-      decisions.length
-        ? el(
-            "div",
-            { class: "fr-section", style: { marginTop: "10px" } },
-            el("div", { class: "fr-section__head" }, el("h3", { text: "Open decisions" }), el("span", { class: "fr-meta-mono", text: `${decisions.length} open` })),
-            el(
-              "div",
-              { class: "fr-holdlist" },
-              ...decisions.map((decision) =>
-                el(
-                  "div",
-                  { class: "fr-hold" },
-                  el(
-                    "div",
-                    { class: "fr-hold__main" },
-                    el("div", { class: "fr-hold__text", text: decision.text.length > 280 ? `${decision.text.slice(0, 280)}…` : decision.text }),
-                    el("div", { class: "fr-hold__key", text: decision.source }),
-                  ),
-                  el(
-                    "div",
-                    { class: "fr-hold__side" },
-                    decision.at !== null
-                      ? el("span", { "data-hold-age": true, class: ageClass(nowSec() - decision.at), "data-age": decision.at, text: fmtAge(nowSec() - decision.at) })
-                      : el("span", { class: "fr-age", text: "age unknown" }),
-                  ),
-                ),
+      el(
+        "div",
+        { class: "fr-mate__questions", "data-mate-question-count": questions.length },
+        el("h3", { class: "fr-mate__subhead", text: `Open questions for the user (${questions.length})` }),
+        questions.length
+          ? el(
+              "ul",
+              { class: "fr-mate__questionlist" },
+              ...questions.map((question) =>
+                el("li", { "data-mate-question": true, text: question.text.length > 280 ? `${question.text.slice(0, 280)}…` : question.text }),
               ),
-            ),
-          )
-        : null,
-      mate.children.length
-        ? el(
-            "div",
-            { class: "fr-section", style: { marginTop: "10px" } },
-            el("div", { class: "fr-section__head" }, el("h3", { text: "Tickets" }), el("span", { class: "fr-meta-mono", text: `${mate.children.length} from the summary cache` })),
-            el(
-              "div",
-              { class: "fr-mate__children" },
-              ...mate.children.map((child) =>
-                el(
-                  "a",
-                  { class: "fr-mate__child", href: taskHref(child.key) },
-                  el("span", { class: `fm-badge fm-badge--${STAGE_BADGE[child.stage] ?? "neutral"}`, text: child.stageLabel }),
-                  el("span", { text: child.displayName ?? child.name }),
-                ),
-              ),
-            ),
-          )
-        : null,
-      mate.projects.length ? el("div", { class: "fr-ticket__badges" }, ...mate.projects.map((project) => el("span", { class: "fm-badge fm-badge--neutral", text: project }))) : null,
+            )
+          : el("p", { class: "fr-panel__note", "data-no-mate-questions": "true", text: "No open questions." }),
+      ),
+      el("a", { class: "fm-btn fm-btn--sm fm-btn--ghost", href: `#/board?secondmate=${encodeURIComponent(mate.name)}`, "data-mate-board-link": true, text: "Open filtered board" }),
     );
   };
-  const slots = fleet.slots;
+const slots = fleet.slots;
   const measurementNote = (entry, prefix = "measured") => {
     if (entry.measuredAt === null || entry.measuredAt === undefined) {
       return el("span", { class: "fr-meta-mono", text: "measurement time not recorded" });
@@ -2377,32 +2561,47 @@ function fleetView() {
         ),
       )
     : el("div", { class: "fr-callout" }, el("strong", { text: "No data. " }), `${quota.reason}.`);
+    const slotHasMeasured = Boolean(slots?.available && (slots.caps ?? []).some((cap) => cap.measured === true));
   return el(
     "div",
-    {},
-    viewHead("Topology", "Fleet", "Hosts and secondmates as recorded in the home. Slot caps and quota runway come from file sources under data/; nothing is hard-coded."),
-    livePanel,
-    el("div", { class: "fr-section", style: { marginTop: livePanel ? undefined : 0 } }, el("div", { class: "fr-section__head" }, el("h2", { text: "Hosts" })), el("div", { class: "fr-grid-2" }, ...fleet.hosts.map(hostCard))),
+    { "data-fleet-view": "true" },
+    viewHead("Topology", "Fleet", "Machines, phone tests, secondmates, and quota as recorded in the home. Missing values say so instead of guessing."),
     el(
       "div",
-      { class: "fr-section" },
-      el("div", { class: "fr-section__head" }, el("h2", { text: "Slot capacity" })),
-      slotView,
+      { class: "fr-section", style: { marginTop: 0 }, "data-fleet-section": "machines" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Machines" }), el("span", { class: "fr-meta-mono", text: `${machines.filter((machine) => machine.online).length} of ${machines.length} online` })),
+      machines.length
+        ? el("div", { class: "fr-grid-2" }, ...machines.map(machineCard))
+        : emptyState("No machines registered", "No live source or secondmate registry names a machine."),
     ),
     el(
       "div",
-      { class: "fr-section" },
-      el("div", { class: "fr-section__head" }, el("h2", { text: "Quota runway" })),
-      quotaView,
+      { class: "fr-section", "data-fleet-section": "phones" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Phone tests" })),
+      phonesPanel,
     ),
     el(
       "div",
-      { class: "fr-section" },
-      el("div", { class: "fr-section__head" }, el("h2", { text: "Secondmates" })),
-      fleet.secondmates.length
-        ? el("div", { class: "fr-grid-2" }, ...fleet.secondmates.map(mateCard))
+      { class: "fr-section", "data-fleet-section": "secondmates" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Second mates" })),
+      mates.length
+        ? el("div", { class: "fr-grid-2" }, ...mates.map(mateCard))
         : emptyState("No secondmates registered", "data/secondmates.md has no records or is missing."),
     ),
+    el(
+      "div",
+      { class: "fr-section", "data-fleet-section": "quota" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Quota" })),
+      quotaView,
+    ),
+    slotHasMeasured
+      ? el(
+          "div",
+          { class: "fr-section", "data-fleet-section": "slots" },
+          el("div", { class: "fr-section__head" }, el("h2", { text: "Slot capacity" })),
+          slotView,
+        )
+      : null,
   );
 }
 
@@ -2561,6 +2760,31 @@ function updateBoardScrollAffordance() {
   wrap.classList.toggle("is-scrollable", board.scrollWidth > board.clientWidth + 1);
 }
 
+function drawRouteView() {
+  switch (state.route.view) {
+    case "inbox":
+      return inboxView();
+    case "board":
+      return boardView();
+    case "list":
+      return listView();
+    case "insights":
+      return insightsView();
+    case "fleet":
+      return fleetView();
+    case "activity":
+      return activityView();
+    case "health":
+      return healthView();
+    case "task":
+      if (!state.route.params.name) return notFoundView();
+      renderTaskView(routeTaskKey());
+      return null;
+    default:
+      return notFoundView();
+  }
+}
+
 function render() {
   if (!state.snap) return;
   if (state.openRule && state.openRuleHash !== location.hash) {
@@ -2575,37 +2799,12 @@ function render() {
   document.getElementById("home-label").textContent = state.snap.home.label;
   const view = document.getElementById("view");
   view.classList.toggle("fr-main--board", state.route.view === "board");
-  switch (state.route.view) {
-    case "inbox":
-      view.replaceChildren(inboxView());
-      break;
-    case "board":
-      view.replaceChildren(boardView());
-      break;
-    case "list":
-      view.replaceChildren(listView());
-      break;
-    case "insights":
-      view.replaceChildren(insightsView());
-      break;
-    case "fleet":
-      view.replaceChildren(fleetView());
-      break;
-    case "activity":
-      view.replaceChildren(activityView());
-      break;
-    case "health":
-      view.replaceChildren(healthView());
-      break;
-    case "task":
-      if (!state.route.params.name) {
-        view.replaceChildren(notFoundView());
-        break;
-      }
-      renderTaskView(routeTaskKey());
-      break;
-    default:
-      view.replaceChildren(notFoundView());
+  try {
+    const node = drawRouteView();
+    if (node) view.replaceChildren(node);
+  } catch (err) {
+    console.error("flight recorder: view draw failed", err);
+    view.replaceChildren(viewErrorView(err));
   }
   renderDrawer();
   updateAges();

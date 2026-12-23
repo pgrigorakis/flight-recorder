@@ -1,0 +1,4 @@
+- alpha-mate - Own all demo-two work routed by the main firstmate: a long invented charter that must not appear in Fleet. (host: box-a; root: homes/box-a/root; home: homes/alpha-mate; scope: demo-two product work: invented scope description; projects: demo-two; added 2026-12-01)
+- beta-mate - Own all demo-one work routed by the main firstmate: another long invented charter. (host: box-b; root: homes/box-b/root; home: homes/beta-mate; scope: demo-one product work: invented scope description; projects: demo-one; added 2026-12-02)
+- gamma-mate - A registry record with no trailing field group on purpose.
+- delta-mate - Own demo work routed by the main firstmate. (host: box-d; root: homes/box-d/root; home: homes/delta-mate; scope: demo work; projects: demo; added 2026-12-03)

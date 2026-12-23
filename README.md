@@ -24,7 +24,7 @@ npm test    # unit and E2E tests against synthetic fixture homes
 npm run lint
 ```
 
-The collector is separate from the dashboard. It updates the collector files in `data/flight-recorder/` in the given home and reads PR changed files with the installed `gh` command. It is not scheduled and does not run in the background. See [Collected data](#collected-data).
+The collector is separate from the dashboard. It updates the collector files in `data/flight-recorder/` in the given home, reads PR and workflow run data with the installed `gh` command, and can read validation totals from a read-only no-mistakes state database. It is not scheduled and does not run in the background. See [Collected data](#collected-data).
 
 The snapshot command is separate too. It updates `data/slots.json` and `data/quota.json` in the given home for the Fleet slot-capacity and quota-runway panels. It is not scheduled and does not run in the background. See [Capacity and quota files](#capacity-and-quota-files).
 
@@ -71,8 +71,8 @@ networks:
 - **Inbox** — open needs-decision and blocked items with age, plus open secondmate decisions.
 - **Board / List** — tickets by stage or in a table. When a URL has no fragment, the app opens the last view selected with the Board/List toggle, or Inbox if no choice is saved. Filters live in the URL and use the paper/ink listbox menus; they show column labels, never raw ids, and support arrows, Home, End, Enter, Space, Escape, Tab, type-ahead, outside click, and edge clamping. Board counts and hides Done tickets with a recorded completion time more than 7 days old. The Done button reads `Hide Done (n)` when Done shows and `Show Done (n)` when hidden, names itself with that text, and has the same height as the other toolbar controls at 1440 px and 375 px. With done hidden, the Board drops the Done/Merged column and the ticket count follows. The empty Verifying, Failed and Other columns hide while empty and return when a ticket arrives; a stage filter for an empty column still shows it. Every column has a rule control that opens its [stage rule](#stage-rules) text by touch or keyboard without changing header height. Board cards show waiting reasons: a Paused date, Blocked blocker names linked when the ticket exists, the `waiting for phones` mark, and the reason for Other. Board cards and the List table show compact PR file marks for tests, baselines, and CI workflows.
 - **Task drawer and full page** — stage timeline, cycle split, status log, meta, attempts, spend records, tokens, cache hit percent. A ticket with no history says `Not started yet`; a Done ticket without history says that no history was saved. In the status log, a `done` line whose pull request is still open shows a `PR/CI` badge, not `Done/Merged`. Open holds show the decoded plain waiting reason, the date when one exists, and blocker links when the blocking ticket exists. PR files shows the changed-file count, tests, baselines, and CI workflow marks, the read time, and an expandable file list. Spend records show the saved model for each record and run. Ticket links and detail requests carry the task id and home as separate values, so links and request addresses contain no control characters and tickets from other machines open through proxies that reject them.
-- **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix. Saved model data supplies the model breakdown and the matrix; runs without a recorded model stay not recorded.
-- **Fleet** — hosts, secondmates, open decisions, and the tickets each secondmate carries. Each live home shows live or the age of its last live data; a down link shows in Health. See [Ticket model](#ticket-model) for summary freshness, [Live connection](#live-connection) for live state, and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota runway, and provider switches.
+- **Insights** — 7d/30d/90d tokens and pipeline time by harness, model, and repo; cycle-time p50/p90; loop counts; a purpose-by-model matrix. Validation records matched by run id supply the harness, model, and purpose splits; invocations without a model name appear as “no model name”, and rows without validation records keep a plain reason. The breakdown token totals sum to the ledger totals.
+- **Fleet** — in order: machines, phone tests, second mates, and quota. Each machine shows online state, last contact, and its active workers with ticket link, tool, model, and phase. Phone tests show the active run with start time, running duration and per-platform state, or the last finished run when nothing runs, then the tickets waiting for phones with their own reason text. Each second mate shows state now, active and waiting ticket counts, last activity, open questions for the user, and a link to the filtered board. Quota shows what is left per provider and when it resets, with the measurement age. A card phone mark follows the newest phone run of the current head: `phones running`, `waiting for phones`, or `phone run finished` with end time and result; an old phone measurement shows its age and does not change a mark. A slot capacity section appears only when a slot file has a measured cap. See [Ticket model](#ticket-model) for summary freshness, [Live connection](#live-connection) for live state, and [Capacity and quota files](#capacity-and-quota-files) for slot capacity, quota, and provider switches.
 - **Activity** — newest-first outcome log.
 - **Health** — parse errors, warnings, data freshness, and sources the dashboard cannot read, including the collected files.
 - **Cmd+K** — jump palette.
@@ -133,7 +133,7 @@ The app reads `data/flight-recorder/live.json`, written by `scripts/live.mjs`. A
 - The task read time is less than 3 minutes old.
 - The live word is `working`. A `run-step` source word gives Verifying; another source word gives Working.
 
-All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary facts decide. An open question to the user (Needs you) always wins. A ticket that already shows Verifying keeps Verifying. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each live home as live or as the age of its last data.
+All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary facts decide. An open question to the user (Needs you) always wins. A ticket that already shows Verifying keeps Verifying. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each machine online or offline with its last contact, and each second mate's last activity from the newest known status or live time, or `not known` when there is none.
 
 ### PR stage
 
@@ -165,7 +165,9 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `data/done-archive.md` | archived backlog items; marks known local tickets complete without adding tickets |
 | `state/secondmate-summary-cache/` | remote summaries, endpoints, holds, and decisions. See [Ticket model](#ticket-model). |
 | `data/flight-recorder/pr-files.json` | collected PR states and changed-file lists written by `scripts/collect.mjs`; the state decides the [PR stage](#pr-stage) |
-| `data/flight-recorder/models.json` | collected task model history written by `scripts/collect.mjs` |
+| `data/flight-recorder/models.json` | collected task model history written by `scripts/collect.mjs`; supplies the worker's own tool and model on the ticket |
+| `data/flight-recorder/validation-runs.json` | private validation totals per run id, tool, model, and purpose written by `scripts/collect.mjs`; supplies Insights spend attribution |
+| `data/flight-recorder/phones.json` | phone run and phone job status per open pull request head written by `scripts/collect.mjs`; drives the phone marks and Fleet phone tests |
 | `data/flight-recorder/live.json` | live link state and per-task worker state written by `scripts/live.mjs`; drives [Live state](#live-state) |
 | `data/slots*.json` | slot capacity measurements written by `scripts/snapshot.mjs`, plus optional hosts |
 | `data/quota*.json` | quota runway measurements written by `scripts/snapshot.mjs` |
@@ -174,13 +176,18 @@ Health lists parse errors with the file and line. It includes a snippet when the
 
 ## Collected data
 
-`scripts/collect.mjs` writes only `data/flight-recorder/pr-files.json` and `data/flight-recorder/models.json`. Run it as a person or from Firstmate:
+`scripts/collect.mjs` writes `data/flight-recorder/pr-files.json` and `data/flight-recorder/models.json`, plus `validation-runs.json` when given a validation database and `phones.json` when given phone targets. Run it as a person or from Firstmate:
 
 ```sh
-node scripts/collect.mjs --home <path> [--now <epoch>]
+node scripts/collect.mjs --home <path> [--now <epoch>] [--validation-db <path>] [--phone <repo>=<workflow>=<prefix>]...
+node scripts/collect.mjs --home <path> --phones-only --phone <repo>=<workflow>=<prefix> [--now <epoch>]
 ```
 
-It writes atomically only `data/flight-recorder/pr-files.json` and `data/flight-recorder/models.json` under the given home. It never changes another file in the home. `--now` overrides the current time in epoch seconds, for deterministic runs.
+It writes atomically only those files under `data/flight-recorder/` in the given home. It never changes another file in the home. `--now` overrides the current time in epoch seconds, for deterministic runs.
+
+- `--validation-db <path>` opens the no-mistakes SQLite state database read-only with `node:sqlite` and writes `validation-runs.json`. It uses only `run_id`, `agent`, `model`, `purpose`, `duration_ms`, `exit_status`, and the token columns, and copies no prompts, code, findings, or paths. It keeps saved run totals when the database later loses a run. An absent, locked, or changed database leaves the saved file as it is and writes a plain reason to stderr.
+- `--phone <repo>=<workflow>=<prefix>` is repeatable. For open pull requests that tickets name, it reads workflow runs and phone jobs through the installed `gh` command, read-only, and writes `phones.json` with the run id, URL, state, result, start and end time, and the same fields for each phone job. Phone jobs whose name starts with the prefix are phone jobs; a skipped phone job is not a phone run. It filters workflow runs by the workflow file path and reuses one workflow runs call per repository and head, then reads jobs only for runs inspected until the newest active and newest finished phone runs are known.
+- `--phones-only` refreshes only `phones.json` (for a one-minute fast job) and exits. Validation, PR files, and task models are not touched. The full collection stays on its slower ten-minute cadence.
 
 The mirror `data/flight-recorder/history/<home>/` is not written by `scripts/collect.mjs`. `scripts/live.mjs` writes `state/*.status` copies for each configured source into `history/<source id>/state/` while it runs. Another job may still save the full status histories and copy them into that mirror. A host that copies files to a remote app must also copy `data/done-archive.md`.
 
@@ -215,13 +222,15 @@ For each task, the collector saves harness, model, effort, source, observed time
 
 The collector keeps entries already saved when their source files are gone. A relaunch that changes the profile adds a history segment instead of overwriting the old one. `models.json` has `version: 1`, `updated_at`, and `tasks`, keyed by task id. Each task has `harness`, `model`, `effort`, `source`, `observed_at`, and `segments[]`, where each segment has the same profile fields, `source`, `since` (recorded launch time or `null`), `observed_at`, and `spawn_gen` when the source records it. A segment with a launch time must include `spawn_gen`. `observed_at` is only the shown data time and never assigns a model.
 
-When a run records its own `spawn_gen`, Flight Recorder matches it to a saved profile with the same generation. A spend row without runs uses its own generation. If a run has no generation, Flight Recorder finds the latest known launch at or before the run start. It uses launch times from saved profiles and from the spend row's generation. If the run starts before every known launch or the latest launch has no saved profile, the model is not recorded. A restart that was not recorded can give a run the wrong model.
+### Validation records
 
-Without a matching saved launch, a task's single saved profile can supply the model when that profile records no launch and the task's spend rows record no competing generations. A run without a generation uses this profile only when no launch is known. Conflicting profiles for the same launch leave the model unrecorded. The drawer and full page show the model for each run. Insights counts each run under its model and reports unsplit token and purpose totals under “mixed models.”
+The optional `--validation-db` writes `validation-runs.json` with `version: 1`, `updated_at`, and `runs` keyed by run id. Each run has totals and records with tool, model, purpose, invocations, duration time, and token totals. Token totals use the same per-invocation accounting as the spend ledger, so the validation split sums to the ledger totals. A run present in the saved file is kept when the database later loses it, and the saved file never stores prompts, code, findings, or paths. The server never opens the database.
+
+Insights attributes a spend row by the run ids in `runs[].id` and the validation records for those ids, splitting one run across tool, model, and purpose. Invocations without a model name appear as `no model name`. Rows or invocations without a validation record keep the plain reason `no validation record`. The worker's own tool and model stay on the ticket from `models.json`, and are no longer joined by task name to spend numbers.
 
 ### Collector guarantees
 
-The collector uses mode `0700` for `data/flight-recorder/` and `0600` for all files in that directory, including temporary files. Anyone who can open the dashboard can see the file paths of private PRs in the cache. An invalid existing cache stops collection before either cache is replaced. It writes `pr-files.json` and `models.json` through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its only network or external call is the read-only `gh` command for PR metadata and changed files. It changes no other file in the home.
+The collector uses mode `0700` for `data/flight-recorder/` and `0600` for all files in that directory, including temporary files. Anyone who can open the dashboard can see the file paths of private PRs in the cache. An invalid existing cache stops collection before any cache is replaced. It writes its files through a temporary file in `data/flight-recorder/` and an atomic rename, so the dashboard never reads a half-written file. Its network or external calls are the read-only `gh` command for PR metadata, changed files, workflow runs, and jobs, plus the read-only local SQLite validation database when `--validation-db` is given. It changes no other file in the home.
 
 ## Live connection
 
@@ -254,7 +263,7 @@ The hub reads `scripts/live-agent.mjs` and sends that one self-contained file on
 
 For each `state/*.meta` that is not `kind=secondmate`, the agent runs the configured worker state command with the task id appended. On real machines this is `bin/fm-crew-state.sh <id>` with `FM_CREW_STATE_NO_FORGE=1`. It reads the command header `state: <word> · source: <word> · <detail>`. The command runs when the task is new, when its status file changes, and once a minute. It runs one at a time per source, at most once per 10 seconds per task, never with two queued copies of the same task, and with a 40 second limit.
 
-The hub writes status files atomically with a temporary file and a rename, mode `0600`, under `data/flight-recorder/history/<source id>/state/<task>.status`. It validates every source id and task id from a source and never writes outside that source folder. It writes `data/flight-recorder/live.json` with the same atomic mode. The file has `version: 1`, `updatedAt`, and `sources`, where each source has `connected`, `lastMessageAt`, and `tasks` with `state`, `source`, `detail`, and `readAt` for each task.
+The hub writes status files atomically with a temporary file and a rename, mode `0600`, under `data/flight-recorder/history/<source id>/state/<task>.status`. It validates every source id and task id from a source and never writes outside that source folder. It writes `data/flight-recorder/live.json` with the same atomic mode. The file has `version: 1`, `updatedAt`, and `sources`, where each source has `connected`, `lastMessageAt`, and `tasks` with `state`, `source`, `detail`, `readAt`, `tool`, and `model` for each task. The agent reads only `harness` and `model` from the task's own `state/<task>.meta` and sends them as `tool` and `model`; it sends no other metadata field.
 
 When a source connection drops, the hub marks it disconnected, stops the child, and reconnects with a growing delay up to 60 seconds with random spread. After 30 seconds without a message it stops the child and reconnects. It resets the delay after a connection stays healthy for 5 seconds. One bad source does not affect the other sources. On reconnect the agent sends every status file in full, so the mirror catches up with no loss or duplication. A second hub for the same home is refused through `live.lock`. On `SIGTERM` or `SIGINT` the hub stops every child it started and only those, and writes each source as disconnected.
 
@@ -270,7 +279,7 @@ node scripts/snapshot.mjs --home <path> [--now <epoch>] [--slot <name>=<source>]
 
 `--slot` is repeatable. Each value gives a display name and a source for a Splash model server status JSON, either an `http` or `https` URL or a file path. The command supplies no default host or address. For each slot source, in use is the length of `active_requests` and the maximum is `memory_plan.budget.concurrent_requests`. It runs the installed `quota-axi --json` once per call for quota. It writes only `data/slots.json` and `data/quota.json` under the home, through a temporary file and an atomic rename, with mode `0600`. It changes no other file in the home. `--now` overrides the current time in epoch seconds, for deterministic runs.
 
-Fleet matches these JSON file names in `data/` without regard to case.
+Fleet matches these JSON file names in `data/` without regard to case. The slot capacity section shows only when at least one slot cap is measured.
 
 | File name | Arrays and fields |
 | --- | --- |
@@ -287,14 +296,14 @@ When a quota provider entry carries `runway`, Fleet shows that quota-axi result 
 
 A provider that is stale, unavailable, or not measurable is saved with that `state` and shows that state instead of a number. A signed-out provider is saved with the `signed_out` state, but Fleet shows no quota card for it; when every provider is signed out, Fleet shows a short sentence instead of the quota cards. When `quota-axi --json` fails, `data/quota.json` has `measured: false`, `measured_at`, and a short `reason`; Fleet shows that quota is not measured with its attempt time. Invalid JSON or malformed entries in slot or quota files appear in Health as parse errors and mark the source failed.
 
-Provider-switch markers have no confirmed source. The snapshot writes `switches: []`, and Fleet shows an honest empty state for provider switches unless another quota file supplies markers. Slot files can also list `hosts`, which Fleet shows as host badges.
+Provider-switch markers have no confirmed source. The snapshot writes `switches: []`, and Fleet shows an honest empty state for provider switches unless another quota file supplies markers. Slot files can also list `hosts`, which Fleet shows as host badges when the slot section is shown.
 
 ## Read-only guarantee
 
 The app never writes, locks, moves, or deletes anything under the home directory. It opens files for reading only.
 The server runs no Firstmate scripts, spawns no agents, and makes no outbound network calls. See the [font notice](THIRD-PARTY-NOTICES.md#fonts) for browser font requests.
 The HTTP server answers GET and HEAD only; every other method gets 405.
-`scripts/collect.mjs` is separate: the server and app never run it and never call `gh`. The collector writes only its own files in `data/flight-recorder/` as described in [Collected data](#collected-data).
+`scripts/collect.mjs` is separate: the server and app never run it, never call `gh`, and never open the validation database. The collector writes only its own files in `data/flight-recorder/` as described in [Collected data](#collected-data).
 `scripts/snapshot.mjs` is separate too: the server and app never run it, call `quota-axi`, or fetch slot status URLs. The snapshot command writes only `data/slots.json` and `data/quota.json` under the home as described in [Capacity and quota files](#capacity-and-quota-files). Its only external calls are `quota-axi --json` and the slot source URLs that the caller supplies.
 
 `scripts/live.mjs` is separate too: the server and app never run it or contact another machine. The live hub writes only `data/flight-recorder/live.json`, `data/flight-recorder/live.lock`, and `data/flight-recorder/history/<source id>/state/<task>.status` under its `--home`, and starts only the commands in its private config. The agent it sends on stdin is read-only.
