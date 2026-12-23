@@ -169,7 +169,7 @@ test("buildTicketSet maps cached queued holds to stages and expires lapsed holds
           { id: "cq2", title: "plain item", question: null, blockedBy: [], blockedReason: null, holdReason: null, holdKind: null, holdUntil: null, holdBucket: null, holdAgeDays: 0, captainActionable: false, repo: null, kind: "ops", since: "2026-12-19" },
           { id: "cq3", title: "lapsed hold", question: null, blockedBy: [], blockedReason: null, holdReason: "Old hold", holdKind: "captain", holdUntil: "2026-12-01", holdBucket: null, holdAgeDays: 20, captainActionable: true, repo: null, kind: "ship", since: "2026-11-01" },
         ],
-        holds: [{ id: "cq1", reason: "duplicate", blockedBy: [] }],
+        holds: [{ id: "cq1", reason: "duplicate", blockedBy: [] }, { id: "cq3", reason: "Old hold", blockedBy: [] }],
       }),
     ],
     backlogSections: [],

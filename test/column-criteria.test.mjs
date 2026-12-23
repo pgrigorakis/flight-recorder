@@ -181,14 +181,13 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   assert.equal(byName["q-dated-blocked"].stage, "paused");
   assert.equal(byName["q-dated-blocked"].holds[0].until, "2027-03-01");
   assert.deepEqual(byName["q-dated-blocked"].holds[0].blockers, ["blocker-one", "blocker-two"]);
-  assert.equal(byName["q-dated-blocked"].holds[0].problem, "The trim fixture is broken");
-  assert.equal(byName["q-dated-blocked"].holds[0].text, "Wait for the date and the blocker");
+  assert.equal(byName["q-dated-blocked"].holds[0].text, "Wait for the date and the blocker · The trim fixture is broken");
 
   assert.deepEqual(byName["q-summary-blocked"].holds[0].blockers, ["blocker-from-summary"]);
 
   const after = await createHomeStore({ home, nowRef: Date.parse("2027-03-02T00:00:00Z") / 1000 }).scan();
   for (const [name, blockers, text] of [
-    ["q-dated-blocked", ["blocker-one", "blocker-two"], "The trim fixture is broken"],
+    ["q-dated-blocked", ["blocker-one", "blocker-two"], null],
     ["q-summary-blocked", ["blocker-from-summary"], null],
     ["q-broken", [], "Broken fixture"],
   ]) {

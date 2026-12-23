@@ -1047,6 +1047,17 @@ test("an open keyed question survives a pause and a fresh working pane until res
   assert.equal((await store.scan()).tasks.find(({ name }) => name === "trim").stage, "working");
 });
 
+test("an unkeyed question is open while it is the latest status line", async (t) => {
+  const home = await tempDir("fr-live-open-unkeyed-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = join(home, "state", "trim.status");
+  await writeFileAt(path, `working [at=${NOW - 30}]: start\nneeds-decision [at=${NOW - 20}]: Which trim?\n`);
+  const store = createHomeStore({ home, nowRef: NOW });
+  assert.equal((await store.scan()).tasks.find(({ name }) => name === "trim").stage, "needs_you");
+  await writeFileAt(path, `working [at=${NOW - 30}]: start\nneeds-decision [at=${NOW - 20}]: Which trim?\nworking [at=${NOW - 10}]: done deliberating\n`);
+  assert.equal((await store.scan()).tasks.find(({ name }) => name === "trim").stage, "working");
+});
+
 test("a fresh working pane preserves Paused and Blocked tickets", async (t) => {
   const home = await tempDir("fr-live-dated-hold-");
   t.after(() => rm(home, { recursive: true, force: true }));

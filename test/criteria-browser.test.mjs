@@ -598,7 +598,7 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.match(board.blockedText, /The trim fixture is broken · Waiting for/);
     assert.match(board.blockedText, /blocker-ticket/);
     assert.ok(!board.blockedText.includes("Hidden title reason"), "the title is not shown as the waiting reason");
-    assert.equal(board.blockerTarget, "blocker-ticket");
+    assert.equal(board.blockerTarget, "Blocker ticket");
     assert.ok(board.blockerHref?.startsWith("#/task/blocker-ticket?home="), "the blocker links to the blocking ticket");
     assert.equal(board.phoneColumn, "pr_ci");
     assert.equal(board.phoneMark, "waiting for phones");

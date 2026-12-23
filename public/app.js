@@ -454,21 +454,23 @@ function blockerNode(blockerId, home = "local") {
   const key = keyFor(blockerId, home);
   const target = state.snap?.tasks.find((task) => task.key === key) ?? null;
   if (!target) return el("span", { class: "fr-blocker", "data-blocker": blockerId, text: blockerId });
+  const label = target.displayName ?? target.name ?? blockerId;
   return el("a", {
     class: "fr-blocker fr-blocker--link",
     href: taskHref(key),
     "data-blocker": blockerId,
-    title: target.displayName ?? blockerId,
+    title: label,
     onclick: (event) => event.stopPropagation(),
-    text: blockerId,
+    text: label,
   });
 }
 
 function waitingReasonNodes(reason, home = "local") {
   const nodes = [];
   if (reason.until) nodes.push(el("span", { class: "fr-wait__until", "data-until": reason.until, text: `Until ${reason.until}` }));
-  for (const text of [reason.text, reason.problem]) {
-    if (text) nodes.push(el("span", { class: "fr-wait__text", text: text.length > 240 ? `${text.slice(0, 240)}…` : text }));
+  if (reason.text) {
+    const text = reason.text;
+    nodes.push(el("span", { class: "fr-wait__text", text: text.length > 240 ? `${text.slice(0, 240)}…` : text }));
   }
   if (Array.isArray(reason.blockers) && reason.blockers.length > 0) {
     nodes.push(
