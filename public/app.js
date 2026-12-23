@@ -1135,13 +1135,16 @@ function fitTimelineLabels() {
 
 function gantt(task) {
   const segments = task.segments ?? [];
-  if (task.startedAt === null || segments.length === 0) {
-    if (task.stage === "done") {
-      return el("div", {}, el("p", { class: "fr-panel__note", "data-no-history": true, text: "No history was saved for this ticket." }));
-    }
-    return el("div", {}, el("p", { class: "fr-panel__note", "data-not-started": true, text: "Not started yet" }));
-  }
   const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
+  if (task.startedAt === null || segments.length === 0) {
+    if (task.historySaved === false) {
+      if (task.stage === "done") {
+        return el("div", {}, el("p", { class: "fr-panel__note", "data-no-history": true, text: "No history was saved for this ticket." }));
+      }
+      return el("div", {}, el("p", { class: "fr-panel__note", "data-not-started": true, text: "Not started yet" }));
+    }
+    return el("div", {}, emptyState("No timed status events yet", "Stage durations appear once the status log carries timestamps."), verificationNote);
+  }
   const start = task.startedAt;
   const end = start + task.split.total;
   const span = end - start;

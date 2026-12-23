@@ -186,6 +186,46 @@ test("waiting for phones stays in PR/CI only for an open PR with a [wait=phone] 
   assert.equal(byName["phone-nopr"].waitingForPhones, false);
 });
 
+test("waiting for phones ignores a stale saved history line that a remote summary does not own", async (t) => {
+  const home = await tempHome("fr-criteria-phone-stale-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const staleUrl = "https://github.com/example-org/invented/pull/12";
+  const needsUrl = "https://github.com/example-org/invented/pull/13";
+  const currentUrl = "https://github.com/example-org/invented/pull/14";
+  await writeAt(join(home, "state", "secondmate-summary-cache", "shell.json"), JSON.stringify(summary({
+    generated_epoch: NOW - 50,
+    active_children: [
+      { id: "remote-stale", state: "working", repo: "invented", name: "Remote stale", doing: `PR ready: ${staleUrl}` },
+      { id: "remote-stale-needs", state: "needs-decision", repo: "invented", name: "Remote needs", doing: `PR ready: ${needsUrl}` },
+      { id: "remote-current", state: "working", repo: "invented", name: "Remote current", doing: `PR ready: ${currentUrl}` },
+    ],
+  })));
+  await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-stale.status"), [
+    `working [at=${NOW - 300}]: started`,
+    `paused [wait=phone] [at=${NOW - 100}]: waiting for the phone test`,
+    "",
+  ].join("\n"));
+  await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-stale-needs.status"), [
+    `working [at=${NOW - 300}]: started`,
+    `paused [wait=phone] [at=${NOW - 100}]: waiting for the phone test`,
+    "",
+  ].join("\n"));
+  await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-current.status"), [
+    `working [at=${NOW - 90}]: started`,
+    `paused [wait=phone] [at=${NOW - 40}]: waiting for the phone test`,
+    "",
+  ].join("\n"));
+  await writeAt(join(home, "data", "flight-recorder", "pr-files.json"), prFiles([
+    [staleUrl, "open"], [needsUrl, "open"], [currentUrl, "open"],
+  ]));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const byName = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
+  assert.equal(byName["remote-stale"].waitingForPhones, false);
+  assert.equal(byName["remote-stale-needs"].stage, "needs_you");
+  assert.equal(byName["remote-stale-needs"].waitingForPhones, false);
+  assert.equal(byName["remote-current"].waitingForPhones, true);
+});
+
 test("a finished local open PR needs a merge approval when the project has no +yolo and a ready report", async (t) => {
   const home = await tempHome("fr-criteria-merge-");
   t.after(() => rm(home, { recursive: true, force: true }));

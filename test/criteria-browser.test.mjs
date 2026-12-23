@@ -542,6 +542,7 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
       omitted: {},
     }));
     await writeAt(join(home, "state", "phone-wait.status"), `working [at=${NOW - 100}]: start\ndone [at=${NOW - 90}]: PR ready: ${phoneUrl}\npaused [wait=phone] [at=${NOW - 80}]: waiting for the phone test\n`);
+    await writeAt(join(home, "state", "done-saved.status"), `done [at=${NOW - 50}]: merged already\n`);
     await writeAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
       version: 1,
       updated_at: NOW - 5,
@@ -627,6 +628,15 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     }`), 10_000, "the done-no-history ticket page");
     assert.match(donePage.timing, /^No history was saved for this ticket\.$/);
     assert.doesNotMatch(donePage.timing, /Not started yet/);
+
+    axi("open", `${url}/#/task/done-saved`);
+    const doneSavedPage = await waitFor(() => axiEval(`() => {
+      if (document.querySelector("#view h1")?.textContent !== "done-saved") return null;
+      const timing = document.querySelector('#view [data-timing="timeline"]')?.textContent ?? "";
+      return { timing };
+    }`), 10_000, "the done-saved ticket page");
+    assert.match(doneSavedPage.timing, /No timed status events yet/);
+    assert.doesNotMatch(doneSavedPage.timing, /No history was saved/);
   });
 });
 

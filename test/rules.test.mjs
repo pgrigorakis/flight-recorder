@@ -66,6 +66,7 @@ test("rule 5: paused is a future date or an ordinary paused line, except waiting
   assert.equal(decideStage({ holdDateFuture: true }).stage, "paused");
   assert.equal(decideStage({ pausedLine: true }).stage, "paused");
   assert.equal(decideStage({ holdDateFuture: true, unresolvedBlockers: true }).stage, "paused");
+  assert.equal(decideStage({ holdDateFuture: true, waitingForPhones: true, prActive: true }).stage, "paused");
   assert.equal(decideStage({ holdDateFuture: false, pausedLine: false, working: true }).stage, "working");
   assert.equal(
     decideStage({ pausedLine: true, waitingForPhones: true, prActive: true, finished: true }).stage,
@@ -79,11 +80,13 @@ test("rule 6: blocked waits for another ticket or a problem", () => {
   assert.equal(decideStage({ blocked: true, holdDateFuture: true }).stage, "paused");
 });
 
-test("rule 7: PR/CI needs an active pull request for finished work or a phone wait", () => {
+test("rule 7: PR/CI matches any open pull request", () => {
   assert.equal(decideStage({ prActive: true, finished: true }).stage, "pr_ci");
   assert.equal(decideStage({ prActive: true, waitingForPhones: true }).stage, "pr_ci");
-  assert.equal(decideStage({ prActive: true, working: true }).stage, "working");
-  assert.equal(decideStage({ prActive: true, queued: true }).stage, "queued");
+  assert.equal(decideStage({ prActive: true, working: true }).stage, "pr_ci");
+  assert.equal(decideStage({ prActive: true, queued: true }).stage, "pr_ci");
+  assert.equal(decideStage({ prActive: false, working: true }).stage, "working");
+  assert.equal(decideStage({ prActive: false, queued: true }).stage, "queued");
 });
 
 test("rule 8: working is an active worker", () => {
@@ -109,7 +112,10 @@ test("the rule order decides when several conditions hold at once", () => {
   assert.equal(decideStage({ questionOpen: true, verifying: true, pausedLine: true }).stage, "needs_you");
   assert.equal(decideStage({ verifying: true, pausedLine: true, blocked: true }).stage, "verifying");
   assert.equal(decideStage({ pausedLine: true, blocked: true, prActive: true, finished: true }).stage, "paused");
+  assert.equal(decideStage({ holdDateFuture: true, waitingForPhones: true, prActive: true }).stage, "paused");
+  assert.equal(decideStage({ pausedLine: true, waitingForPhones: true, prActive: true, finished: true }).stage, "pr_ci");
   assert.equal(decideStage({ blocked: true, prActive: true, finished: true, working: true }).stage, "blocked");
   assert.equal(decideStage({ prActive: true, finished: true, working: true, queued: true }).stage, "pr_ci");
+  assert.equal(decideStage({ prActive: true, working: true, queued: true }).stage, "pr_ci");
   assert.equal(decideStage({ working: true, queued: true }).stage, "working");
 });
