@@ -1536,7 +1536,6 @@ function fleetView() {
       )
     : null;
   const hostCard = (host) => {
-    const live = liveById.get(host.local ? "local" : host.name);
     return el(
       "div",
       { class: "fr-panel fr-panel--poster" },
@@ -1545,7 +1544,6 @@ function fleetView() {
         { class: "fr-taskhead", style: { marginBottom: 0 } },
         el("h2", { style: { fontFamily: "var(--font-display)", margin: 0, fontSize: "var(--fs-h4)" }, text: host.local ? "this machine" : host.name }),
         host.local ? el("span", { class: "fm-badge fm-badge--online", text: "local" }) : el("span", { class: "fm-badge fm-badge--info", text: "remote" }),
-        live ? liveLinkNode(live) : null,
       ),
       el("div", { class: "fr-ticket__sub", text: `${host.taskCount} tickets · last activity ` }, host.lastActivity !== null ? el("span", { "data-age": host.lastActivity, "data-ago": true }) : "none"),
       el(

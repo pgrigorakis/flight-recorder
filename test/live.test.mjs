@@ -188,6 +188,38 @@ test("live rules override only fresh active worker state", async () => {
   }
 });
 
+test("a stale live source is shown as down and does not override stages", async () => {
+  const home = await fixtureHome();
+  try {
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: NOW - 200,
+        tasks: {
+          "t-verify": { state: "working", source: "run-step", detail: "stale", readAt: NOW - 10 },
+        },
+      },
+      kestrel: {
+        connected: true,
+        lastMessageAt: NOW - 5,
+        tasks: {
+          "t-remote": { state: "working", source: "run-step", detail: "fresh", readAt: NOW - 10 },
+        },
+      },
+    }));
+    const store = createHomeStore({ home, nowRef: NOW });
+    const snap = await store.scan();
+    assert.equal(snap.live.sources.find((source) => source.id === "local").connected, false);
+    assert.equal(snap.live.sources.find((source) => source.id === "kestrel").connected, true);
+    assert.equal(snap.tasks.find((task) => task.name === "t-verify").stage, "paused");
+    assert.equal(snap.tasks.find((task) => task.name === "t-remote").stage, "verifying");
+    assert.ok(snap.health.errors.some((error) => error.severity === "warning" && /local/.test(error.message) && /down/.test(error.message)));
+    assert.ok(!snap.health.errors.some((error) => error.severity === "warning" && /kestrel/.test(error.message) && /down/.test(error.message)));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("missing, malformed, and unreadable live data keep the existing board", async () => {
   const home = await tempDir("fr-live-missing-");
   try {
@@ -566,6 +598,8 @@ test("hub mirrors status, reads worker state, publishes, reconnects, and refuses
     hub.proc.kill("SIGTERM");
     await exitPromise;
     assert.equal(hub.proc.exitCode, 0);
+    const stoppedLive = JSON.parse(await readFile(livePath, "utf8"));
+    assert.equal(stoppedLive.sources.local.connected, false);
     await waitFor(() => {
       try {
         process.kill(secondChild, 0);

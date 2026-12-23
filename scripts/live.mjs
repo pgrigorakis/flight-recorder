@@ -777,6 +777,9 @@ async function main() {
       }
     }
     await waitForExit(children, 300);
+    for (const source of sources.values()) source.connected = false;
+    liveUpdatedAt = nowSec();
+    await persistLive();
     await releaseLock();
     process.exit(code);
   }
