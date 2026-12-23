@@ -428,7 +428,7 @@ test("the board states what it hides", async (t) => {
   );
   assert.match(result.note, /1 older done ticket hidden/);
   assert.match(result.note, /3 tickets without a stage/);
-  assert.equal(result.doneCount, "7", "the Done column shows the 7 recent or undated done tickets");
+  assert.equal(result.doneCount, "8", "the Done column shows the 8 recent or undated done tickets");
   assert.equal(result.hasOrphan, false, "stage-less tickets stay out of the board");
   assert.equal(result.hasOldFlight, false, "done tickets older than 7 days stay out of the board");
 });
@@ -621,16 +621,17 @@ test("a secondmate record never appears as a ticket", async (t) => {
       const r = axiEval(`() => {
         const rows = [...document.querySelectorAll(".fr-table tbody tr")];
         const names = rows.map((row) => row.querySelector("td strong")?.textContent ?? "");
-        return { count: rows.length, hasHarrier: names.includes("harrier"), hasUnknown: names.includes("orphan-survey") };
+        return { count: rows.length, names, hasHarrier: names.includes("harrier"), hasUnknown: names.includes("orphan-survey") };
       }`);
       return r.count > 0 ? r : null;
     },
     10_000,
     "the list rows",
   );
-  assert.equal(result.count, 24, "the list shows every merged ticket");
+  assert.equal(result.count, 26, "the list shows every merged ticket");
   assert.equal(result.hasHarrier, false, "the secondmate record is not a ticket row");
   assert.equal(result.hasUnknown, true, "stage-less spend tickets are listed");
+  assert.ok(result.names.includes("plover-hold") && result.names.includes("plover-landed"), "tickets from a home whose summary records disagree stay listed");
 });
 
 test("the drawer for a stage-less ticket says so and marks durations unmeasured", async (t) => {
@@ -1238,6 +1239,14 @@ test("saved history fills the lifetime timeline and cycle split for each fixture
   assert.notEqual(landed.range[2], "now");
   assert.ok(landed.splitText.includes("agent 38h 53m"));
 
+  await openDrawer("homes/harrier\u0000l2");
+  const untilHistory = await readTimeline("l2", 1797640000, 1797500000);
+  assert.deepEqual(untilHistory.stages, ["Working", "Paused", "Working"], "a saved history line with until <time> still fills the bar");
+  assert.equal(untilHistory.range[2], untilHistory.expectedEnd);
+  assert.equal(untilHistory.logRows, 4);
+  assert.ok(untilHistory.splitText.includes("agent 33h 20m"));
+  assert.ok(untilHistory.splitText.includes("unattributed 5h 33m"));
+
   await openDrawer("homes/kestrel\u0000k1");
   const active = await readTimeline("#21 Field rig build", K1_SAVED_AT);
   assert.deepEqual(active.stages, ["Working", "Paused", "Working"], "an active secondmate ticket uses its saved history");
@@ -1282,4 +1291,25 @@ test("saved history fills the lifetime timeline and cycle split for each fixture
   assert.equal(page.right, page.expectedEnd);
   assert.ok(page.split.includes("agent 27h 46m"));
   assert.ok(page.headings.includes("Lifetime") && page.headings.includes("Cycle split"));
+});
+
+test("a readable disagreeing summary marks its home and keeps its tickets", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/fleet`);
+  const result = await waitFor(() =>
+    axiEval(`() => {
+      const panel = [...document.querySelectorAll(".fr-panel")].find((node) => node.querySelector(".fr-taskhead strong")?.textContent === "plover");
+      if (!panel) return null;
+      return {
+        badges: [...panel.querySelectorAll(".fm-badge")].map((badge) => badge.textContent.trim()),
+        text: panel.textContent,
+        children: [...panel.querySelectorAll(".fr-mate__child")].map((link) => link.textContent),
+      };
+    }`), 10_000, "the plover home panel");
+  assert.ok(result.badges.some((badge) => badge.endsWith("externally held")), "the home keeps its summary state");
+  assert.ok(result.badges.includes("records disagree"), "the home clearly marks the disagreeing summary");
+  assert.match(result.text, /Summary records disagree: in-flight backlog item has terminal child state: plover-hold=done/, "the home shows the reason");
+  assert.ok(result.children.some((text) => text.includes("plover-hold")), "a queued ticket stays visible");
+  assert.ok(result.children.some((text) => text.includes("plover-landed")), "a landed ticket stays visible");
 });

@@ -1,0 +1,4 @@
+working [at=1797500000]: frame jig tweak started
+paused [wait=job] [at=1797580000] until 2026-12-22T16:25Z: waiting for the jig fixture
+working [at=1797600000]: jig fixture arrived
+done [at=1797640000]: frame jig tweak merged

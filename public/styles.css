@@ -278,6 +278,7 @@ table.fr-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm)
 .fr-panel--poster { border: 2px solid var(--ink-900); box-shadow: var(--shadow-hard); }
 .fr-panel h3 { font-family: var(--font-mono); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin: 0 0 10px; }
 .fr-panel__note { font-size: var(--fs-xs); color: var(--text-muted); margin-top: 10px; line-height: 1.45; }
+.fr-panel__note--warn { color: var(--rust-700); font-weight: 600; }
 
 .fr-chartwrap { overflow-x: auto; }
 .fr-chart { width: 100%; min-width: 640px; height: auto; display: block; }
