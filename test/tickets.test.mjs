@@ -157,6 +157,7 @@ test("buildTicketSet flags caches older than 24 hours and keeps fresh ones", () 
   assert.equal(stale.secondmate, "stale-mate");
   assert.equal(fresh.stale, false);
   assert.equal(fresh.host, "homes/fresh".split("/").pop(), "an unregistered cache falls back to the home basename");
+  assert.equal(fresh.secondmate, "fresh", "an unregistered cache names its secondmate from the home basename");
 });
 
 test("buildTicketSet maps cached queued holds to stages and expires lapsed holds", () => {

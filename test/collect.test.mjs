@@ -470,8 +470,6 @@ test("collect keeps run models when an unchanged dispatch profile is read after 
   t.after(() => rm(workspace.root, { recursive: true, force: true }));
   await put(workspace.home, "state/task.meta", "model=nimbus\nspawn_gen=s1000.2\n");
   await put(workspace.home, "data/task/dispatch-resolution.json", JSON.stringify({ status: "clear", profile: { model: "atlas" } }));
-  const time = new Date(1250 * 1000).toISOString();
-  const run = { id: "after-relaunch", created_at: time };
   for (const now of [1200, 1300]) {
     const result = await runCollect(workspace, now, {});
     assert.equal(result.status, 0, result.stderr);
@@ -481,7 +479,6 @@ test("collect keeps run models when an unchanged dispatch profile is read after 
     assert.equal(data.tasks.task.segments.length, 2);
     assert.ok(data.tasks.task.segments.some((segment) => segment.model === "atlas" && segment.source === "data/task/dispatch-resolution.json"));
     assert.ok(data.tasks.task.segments.some((segment) => segment.model === "nimbus" && segment.source === "state/task.meta" && segment.spawn_gen === "s1000.2"));
-    assert.equal(run.id, "after-relaunch");
     await rm(join(workspace.home, "state", "task.meta"), { force: true });
   }
 });

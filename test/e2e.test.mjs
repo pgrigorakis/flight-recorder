@@ -927,7 +927,7 @@ test("live polling ignores clock ticks and publishes a quota reset", async (t) =
   assert.equal(updates[0].quota.providers[0].resetInSeconds, 0);
 });
 
-test("live polling ignores clock ticks for measured slot and quota snapshots", async (t) => {
+test("live polling ignores clock ticks for measured slot, quota, and phone snapshots", async (t) => {
   const start = 1797890000;
   const home = await mkdtemp(join(tmpdir(), "fr-measured-home-"));
   let controller = null;
@@ -936,7 +936,7 @@ test("live polling ignores clock ticks for measured slot and quota snapshots", a
     await rm(home, { recursive: true, force: true });
   });
   await mkdir(join(home, "state"), { recursive: true });
-  await mkdir(join(home, "data"), { recursive: true });
+  await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
   await writeFile(join(home, "data", "slots.json"), JSON.stringify({
     version: 1,
     updated_at: start,
@@ -958,6 +958,47 @@ test("live polling ignores clock ticks for measured slot and quota snapshots", a
     }],
     switches: [],
   }));
+  const waitingUrl = "https://github.com/example-org/demo/pull/45";
+  const runningUrl = "https://github.com/example-org/demo/pull/46";
+  await writeFile(join(home, "state", "phone-waiting.status"), [
+    `working [at=${start - 300}]: start`,
+    `done [at=${start - 200}]: PR ready: ${waitingUrl}`,
+    `paused [wait=phone] [at=${start - 100}]: waiting for phones`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "state", "phone-running.status"), [
+    `working [at=${start - 300}]: start`,
+    `done [at=${start - 200}]: PR ready: ${runningUrl}`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
+    version: 1,
+    updated_at: start - 20,
+    prs: [
+      { url: waitingUrl, measured: true, state: "open", head: "head-45", read_at: start - 20, files: [] },
+      { url: runningUrl, measured: true, state: "open", head: "head-46", read_at: start - 20, files: [] },
+    ],
+  }));
+  await writeFile(join(home, "data", "flight-recorder", "phones.json"), JSON.stringify({
+    version: 1,
+    updated_at: start - 20,
+    heads: {
+      "head-45": {
+        read_at: start - 20,
+        targets: [{ repository: "example-org/demo", workflow: ".github/workflows/test.yml", job_prefix: "E2E (", measured: true, runs: [] }],
+      },
+      "head-46": {
+        read_at: start - 20,
+        targets: [{
+          repository: "example-org/demo",
+          workflow: ".github/workflows/test.yml",
+          job_prefix: "E2E (",
+          measured: true,
+          runs: [{ id: 400, url: "https://github.com/example-org/demo/actions/runs/400", state: "in_progress", result: null, started_at: start - 80, ended_at: null, phone_jobs: [] }],
+        }],
+      },
+    },
+  }));
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start * 1000 });
   const updates = [];
   const store = createHomeStore({ home });
@@ -976,6 +1017,8 @@ test("live polling ignores clock ticks for measured slot and quota snapshots", a
   assert.equal(controller.snapshot.quota.ageSeconds, 30);
   assert.equal(controller.snapshot.quota.providers[0].ageSeconds, 30);
   assert.equal(controller.snapshot.quota.providers[0].windows[0].resetInSeconds, 1797901200 - (start + 30));
+  assert.deepEqual(controller.snapshot.fleet.phones.active.map((item) => item.ageSeconds), [50]);
+  assert.deepEqual(controller.snapshot.fleet.phones.waiting.map((item) => item.ageSeconds), [50]);
   assert.deepEqual(updates, [], "measured age and window countdown changes alone do not trigger a rebuild");
 });
 

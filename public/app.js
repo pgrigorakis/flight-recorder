@@ -855,7 +855,7 @@ function filterToolbar(countLabel, doneCount) {
     menuControl("host"),
     menuControl("harness"),
     menuControl("state"),
-    active ? el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost", type: "button", text: "Clear filters", onclick: () => setQuery({ project: null, host: null, harness: null, state: null }) }) : null,
+    active ? el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost", type: "button", text: "Clear filters", onclick: () => setQuery({ project: null, host: null, secondmate: null, harness: null, state: null }) }) : null,
     el(
       "button",
       {
