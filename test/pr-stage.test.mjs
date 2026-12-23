@@ -423,6 +423,31 @@ test("rejected URL reports do not start legacy CI", async () => {
   }
 });
 
+test("the legacy PR ready guard rejects malformed PR destinations but not other links", async () => {
+  const path = join(home, "state", "lantern-plain.status");
+  const original = await readFile(path, "utf8");
+  try {
+    for (const report of [
+      "PR ready [PR 55](github.com/example-org/lantern/pull/55)",
+      "PR ready [PR 55](ftp://github.com/example-org/lantern/pull/55)",
+      "PR ready [PR 55](//github.com/example-org/lantern/pull/55)",
+    ]) {
+      await writeFile(path, `working [at=${at(3)}]: started\ndone [at=${at(2)}]: ${report}\n`);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+      assert.equal(next.stage, "done", report);
+      assert.deepEqual(next.prUrls, [], report);
+      assert.deepEqual(next.windows.ci, [], report);
+    }
+    await writeFile(path, `working [at=${at(3)}]: started\ndone [at=${at(2)}]: PR ready [notes](docs/notes.md)\n`);
+    const legacy = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+    assert.equal(legacy.stage, "pr_ci");
+    assert.equal(legacy.stageSince, at(2));
+    assert.deepEqual(legacy.windows.ci, [[at(2), NOW]]);
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
 test("a settled earlier CI part without a timed merge ends at its own last note", async () => {
   const path = join(home, "state", "lantern-plain.status");
   const original = await readFile(path, "utf8");
