@@ -638,3 +638,29 @@ test("collector writes both caches when dashboard-only inputs cannot be read", a
   assert.deepEqual((await readSaved(home, "pr-files.json")).prs.map((pr) => pr.url), [url]);
   assert.equal((await readSaved(home, "models.json")).tasks.lantern.model, "atlas");
 });
+
+test("dashboard and collector skip linked history directories", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const pr = "https://github.com/example-org/lantern/pull/81";
+  await put(home, "data/backlog.md", "# Backlog\n## Done\n- [x] copied - Copied\n");
+  await put(home, "elsewhere/copied.status", `done [at=300]: PR ${pr}\n`);
+  await put(home, "elsewhere/copied/status.log", `done [at=300]: PR ${pr}\n`);
+  const root = "data/flight-recorder/history/local";
+  await mkdir(join(home, root), { recursive: true });
+  for (const axis of ["state", "data"]) {
+    await symlink(join(home, "elsewhere"), join(home, root, axis));
+  }
+  const collected = await runCollect(workspace, 1000, {});
+  assert.equal(collected.status, 0, collected.stderr);
+  assert.deepEqual((await readSaved(home, "pr-files.json")).prs, []);
+  const snapshot = await createHomeStore({ home, nowRef: 1000 }).scan();
+  const ticket = snapshot.tasks.find(({ name }) => name === "copied");
+  assert.equal(ticket.historySaved, false);
+  assert.deepEqual(ticket.prUrls, []);
+  assert.equal(ticket.stage, "done");
+  for (const axis of ["state", "data"]) {
+    assert.equal(snapshot.health.errors.find(({ file }) => file === `${root}/${axis}`)?.severity, "error");
+  }
+});

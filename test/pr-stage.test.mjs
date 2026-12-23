@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -169,16 +169,17 @@ test("separately reported PRs leave a gap between merge and the next report", as
 });
 
 test("a second PR with no merge time keeps the timeline through the final note", async () => {
-  const metaPath = join(home, "state", "lantern-merged.meta");
+  const path = join(home, "state", "lantern-merged.status");
+  const original = await readFile(path, "utf8");
   try {
-    await writeFile(metaPath, "pr=https://github.com/example-org/lantern/pull/53\n");
+    await writeFile(path, original.replace("checks green", "checks green, also https://github.com/example-org/lantern/pull/53"));
     const next = (await store.scan()).tasks.find((task) => task.name === "lantern-merged");
     assert.equal(next.stage, "done");
     assert.equal(next.endedAt, 1797850000);
     assert.deepEqual(next.windows.ci, [[at(3), 1797850000]]);
     assert.equal(next.split.ci, 1797850000 - at(3));
   } finally {
-    await rm(metaPath);
+    await writeFile(path, original);
   }
 });
 
@@ -214,5 +215,49 @@ test("a malformed primary archive is reported even when live history wins", asyn
     assert.equal(task.stage, "done");
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("links found only in metadata have no recorded CI start", async () => {
+  const statusPath = join(home, "state", "lantern-plain.status");
+  const metaPath = join(home, "state", "lantern-plain.meta");
+  const original = await readFile(statusPath, "utf8");
+  try {
+    await writeFile(statusPath, `${original}done [at=${at(2)}]: release notes filed\n`);
+    for (const [id, stage] of [[51, "pr_ci"], [53, "done"]]) {
+      await writeFile(metaPath, `pr=https://github.com/example-org/lantern/pull/${id}\n`);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+      assert.equal(next.stage, stage);
+      if (stage === "pr_ci") assert.equal(next.stageSince, null);
+      assert.equal(next.endedAt, at(2));
+      assert.deepEqual(next.windows.ci, []);
+      assert.equal(next.split.ci, 0);
+    }
+  } finally {
+    await writeFile(statusPath, original);
+    await rm(metaPath);
+  }
+});
+
+test("board and timeline use chronological merge evidence across work cycles", async () => {
+  const path = join(home, "state", "lantern-plain.status");
+  const original = await readFile(path, "utf8");
+  const url = "https://github.com/example-org/lantern/pull/99";
+  const report = `done [at=${at(4)}]: PR ${url}\n`;
+  const merge = `done [at=${at(3)}]: merged ${url}\n`;
+  const start = `working [at=${at(5)}]: work started\n`;
+  try {
+    for (const [log, end] of [
+      [report + merge + start, at(3)],
+      [start + report + merge + `working [at=${at(2)}]: docs started\ndone [at=${at(1)}]: docs filed\n`, at(1)],
+    ]) {
+      await writeFile(path, log);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+      assert.equal(next.stage, "done");
+      assert.equal(next.endedAt, end);
+      assert.deepEqual(next.windows.ci, [[at(4), at(3)]]);
+    }
+  } finally {
+    await writeFile(path, original);
   }
 });

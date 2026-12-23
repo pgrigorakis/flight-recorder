@@ -137,8 +137,8 @@ test("extractPrUrls finds canonical GitHub pull URLs once and ignores suffixes",
 test("extractPrUrls validates the full PR number and accepts prose punctuation", () => {
   const base = "https://github.com/example-org/lantern/pull/";
   assert.deepEqual(
-    extractPrUrls(`${base}41-invalid (${base}42), [${base}43/files] ${base}44?view=1#diff.`),
-    [`${base}42`, `${base}43`, `${base}44`],
+    extractPrUrls(`${base}41-invalid (${base}42), [${base}43/files] ${base}44?view=1#diff.,${base}45,${base}46`),
+    [`${base}42`, `${base}43`, `${base}44`, `${base}45`, `${base}46`],
   );
 });
 
