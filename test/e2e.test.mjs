@@ -194,8 +194,9 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.equal(windsock.split.total, 10 * DAY);
 
   const glider = taskBy(body, "glider-fix");
-  assert.deepEqual(glider.segments.map((segment) => [segment.stage, segment.end - segment.start]), [["working", DAY], ["needs_you", DAY], ["pr_ci", DAY]]);
-  assert.equal(glider.split.unattributed, DAY);
+  assert.deepEqual(glider.segments.map((segment) => [segment.stage, segment.end - segment.start]), [["working", DAY], ["needs_you", DAY], ["working", DAY], ["pr_ci", DAY]]);
+  assert.equal(glider.split.unattributed, 0);
+  assert.equal(glider.split.agent, 2 * DAY);
   assert.equal(glider.stageSince, 1797803600);
   assert.equal(glider.split.waiting, DAY);
   assert.equal(glider.split.ci, DAY);
@@ -1518,6 +1519,53 @@ test("an unreadable summary file names itself in Health and keeps every other so
   assert.equal(taskBy(snapshot, "kite-archived").stage, "done");
   assert.equal(taskBy(snapshot, "kite-finished").stage, "pr_ci");
   assert.ok(!snapshot.tasks.some((task) => task.name === "kite-broken"));
+});
+
+test("a final resolved line returns to the finished stage or starts Working without a Health warning", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-resolved-final-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, "state"), { recursive: true });
+  await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
+  const url = "https://github.com/example-org/paper-kites/pull/81";
+  await writeFile(join(home, "state", "fixture-finished.status"), [
+    `working [at=${NOW - 400}]: fixture work started`,
+    `done [at=${NOW - 300}]: PR ${url} checks green`,
+    `needs-decision [key=q1] [at=${NOW - 200}]: choose a fixture color`,
+    `resolved [key=q1] [at=${NOW - 100}]: fixture color chosen`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "state", "fixture-working.status"), [
+    `working [at=${NOW - 400}]: fixture work started`,
+    `blocked [key=q2] [at=${NOW - 300}]: waiting for a fixture part`,
+    `resolved [key=q2] [at=${NOW - 100}]: fixture part arrived`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
+    version: 1,
+    updated_at: NOW - 50,
+    prs: [{ url, measured: true, state: "open", head: "ab".repeat(20), read_at: NOW - 50, files: [] }],
+  }));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const finished = taskBy(snapshot, "fixture-finished");
+  assert.equal(finished.stage, "pr_ci");
+  assert.equal(finished.stageSince, NOW - 100);
+  assert.deepEqual(finished.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", NOW - 400, NOW - 300],
+    ["pr_ci", NOW - 300, NOW - 200],
+    ["needs_you", NOW - 200, NOW - 100],
+    ["pr_ci", NOW - 100, NOW],
+  ]);
+  assert.deepEqual(finished.windows.ci, [[NOW - 300, NOW - 200], [NOW - 100, NOW]]);
+  const working = taskBy(snapshot, "fixture-working");
+  assert.equal(working.stage, "working");
+  assert.equal(working.stageSince, NOW - 100);
+  assert.deepEqual(working.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", NOW - 400, NOW - 300],
+    ["blocked", NOW - 300, NOW - 100],
+    ["working", NOW - 100, NOW],
+  ]);
+  assert.equal(snapshot.health.warningCount, 0);
+  assert.equal(snapshot.health.errors.some((error) => error.message.includes("last hold was resolved")), false);
 });
 
 test("unchanged saved history files are not read again until they change", async (t) => {

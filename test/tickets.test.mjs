@@ -369,6 +369,113 @@ test("stage age follows the stage transition and hold age follows the hold", () 
   assert.deepEqual(continuous.holds.map((hold) => [hold.key, hold.at]), [["newer", 9200]]);
 });
 
+test("a resolved hold returns to a finished stage from the resolved line", () => {
+  const now = 10000;
+  const url = "https://github.com/example-org/paper-kites/pull/81";
+  const prci = buildTask(
+    "finished-resolved",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: `PR ${url} checks green` },
+      { state: "needs-decision", key: "q1", at: 3000, text: "choose a fixture" },
+      { state: "resolved", key: "q1", at: 4000, text: "fixture chosen" },
+    ],
+    {},
+    { now, prUrls: [url], prStage: "pr_ci", openPrUrls: new Set([url]) },
+  );
+  assert.equal(prci.stage, "pr_ci");
+  assert.equal(prci.stageSince, 4000);
+  assert.deepEqual(prci.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["pr_ci", 2000, 3000],
+    ["needs_you", 3000, 4000],
+    ["pr_ci", 4000, 10000],
+  ]);
+  assert.deepEqual(prci.windows.ci, [[2000, 3000], [4000, 10000]]);
+
+  const done = buildTask(
+    "done-resolved",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: "merged fixture change" },
+      { state: "needs-decision", key: "q2", at: 3000, text: "choose a fixture" },
+      { state: "resolved", key: "q2", at: 4000, text: "fixture chosen" },
+    ],
+    {},
+    { now: 5000 },
+  );
+  assert.equal(done.stage, "done");
+  assert.equal(done.stageSince, 4000);
+  assert.equal(done.endedAt, 4000);
+  assert.deepEqual(done.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["done", 2000, 3000],
+    ["needs_you", 3000, 4000],
+  ]);
+});
+
+test("a resolved hold with no finished stage starts Working until the next status line", () => {
+  const open = buildTask(
+    "open-resolved",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "needs-decision", key: "q1", at: 2000, text: "choose a fixture" },
+      { state: "resolved", key: "q1", at: 3000, text: "fixture chosen" },
+    ],
+    {},
+    { now: 5000 },
+  );
+  assert.equal(open.stage, "working");
+  assert.equal(open.stageSince, 3000);
+  assert.deepEqual(open.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["needs_you", 2000, 3000],
+    ["working", 3000, 5000],
+  ]);
+
+  const next = buildTask(
+    "next-status",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "blocked", key: "q2", at: 2000, text: "blocked on a fixture" },
+      { state: "resolved", key: "q2", at: 3000, text: "fixture ready" },
+      { state: "paused", at: 5000, text: "waiting on another fixture" },
+    ],
+    {},
+    { now: 6000 },
+  );
+  assert.equal(next.stage, "paused");
+  assert.deepEqual(next.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["blocked", 2000, 3000],
+    ["working", 3000, 5000],
+    ["paused", 5000, 6000],
+  ]);
+});
+
+test("a resolved hold keeps another open question's stage", () => {
+  const task = buildTask(
+    "two-questions",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "needs-decision", key: "older", at: 2000, text: "choose a color" },
+      { state: "blocked", key: "newer", at: 3000, text: "waiting on parts" },
+      { state: "resolved", key: "newer", at: 4000, text: "parts arrived" },
+    ],
+    {},
+    { now: 5000 },
+  );
+  assert.equal(task.stage, "needs_you");
+  assert.equal(task.stageSince, 4000);
+  assert.deepEqual(task.holds.map((hold) => [hold.key, hold.at]), [["older", 2000]]);
+  assert.deepEqual(task.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["needs_you", 2000, 3000],
+    ["blocked", 3000, 4000],
+    ["needs_you", 4000, 5000],
+  ]);
+});
+
 test("verification percentiles skip tickets without verification coverage", () => {
   const now = 10000;
   const quiet = buildTask("quiet", [{ state: "working", at: 9000, text: "work" }], {}, { now });
