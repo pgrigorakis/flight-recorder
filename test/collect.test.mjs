@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, chmod } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, chmod, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -143,7 +143,7 @@ test("collect finds PR URLs in every home source and saves read metadata with st
     await put(home, "state/task-a.meta", `harness=pi\nmodel=atlas\neffort=max\npr=${urls.meta}\n`);
     await put(home, "state/task-a.status", `done [at=100]: PR ready ${urls.meta}\n`);
     await put(home, "state/task-b.status", `done [at=100]: merged ${urls.status}\n`);
-    await put(home, "data/task-b/status.log", `done [at=100]: PR ${urls.dataStatus} checks green\n`);
+    await put(home, "data/task-c/status.log", `done [at=100]: PR ${urls.dataStatus} checks green\n`);
     await put(home, "data/backlog.md", `# Backlog\n## Done\n- [x] item - Done (kind: ship)\n  Reference ${urls.backlog} and ${urls.status}\n`);
     await put(
       home,
@@ -580,4 +580,87 @@ test("collector collects PRs only from the accepted summary for a home", async (
   const [detail] = store.taskDetail(ticket.key).prFiles;
   assert.equal(detail.url, accepted);
   assert.equal(detail.measured, true);
+});
+
+test("collector refreshes only accepted PR links from the selected log for each ticket", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const pr = (id) => `https://github.com/example-org/lantern/pull/${id}`;
+  await put(home, "state/live.status", `done [at=200]: report filed\n! ${pr(71)}\n`);
+  await put(home, "data/live/status.log", `done [at=100]: PR ${pr(72)}\n`);
+  await put(home, "data/rotated/status.log", `done [at=100]: PR ${pr(73)}\n`);
+  await put(home, "data/rotated/status.1.log", `done [key=pr=${pr(74)}] [at=200]: checks green\n! ${pr(75)}\n`);
+  await put(home, "data/flight-recorder/history/local/state/copied.status", `done [at=200]: PR ${pr(76)}\n`);
+  await put(home, "data/flight-recorder/history/moth/data/remote/status.1.log", `done [corr=${pr(77)}] [at=200]: checks green\n`);
+  await put(home, "data/backlog.md", "# Backlog\n## Done\n- [x] rotated - Rotated\n- [x] copied - Copied\n");
+  await put(home, "state/secondmate-summary-cache/moth.json", JSON.stringify({
+    schema: "fm-secondmate-home-summary.v1",
+    home: "homes/moth",
+    valid: true,
+    landed: [{ id: "remote", title: "Remote" }],
+  }));
+  const result = await runCollect(workspace, 1000, {});
+  assert.equal(result.status, 0, result.stderr);
+  const { prs } = await readSaved(home, "pr-files.json");
+  assert.deepEqual(prs.map(({ url }) => url), [pr(74), pr(76), pr(77)]);
+
+  await put(home, "data/flight-recorder/pr-files.json", JSON.stringify({
+    version: 1,
+    updated_at: 1000,
+    prs: [...prs, ...[71, 72, 73, 75].map((id) => ({
+      url: pr(id), measured: true, state: "open", head: "old", read_at: 1000, files: [],
+    }))],
+  }));
+  const store = createHomeStore({ home, nowRef: 1000 });
+  const snapshot = await store.scan();
+  const tickets = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
+  assert.equal(tickets.live.stage, "done");
+  assert.deepEqual(tickets.live.prUrls, []);
+  for (const [name, id] of [["rotated", 74], ["copied", 76], ["remote", 77]]) {
+    assert.equal(tickets[name].stage, "pr_ci", name);
+    assert.deepEqual(store.taskDetail(tickets[name].key).prFiles.map(({ url }) => url), [pr(id)], name);
+  }
+  assert.equal(snapshot.health.errorCount, 2);
+});
+
+test("collector writes both caches when dashboard-only inputs cannot be read", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  await symlink("branch-outcomes.jsonl", join(home, "state", "branch-outcomes.jsonl"));
+  await symlink("projects.md", join(home, "data", "projects.md"));
+  await put(home, "state/lantern.meta", "harness=pi\nmodel=atlas\n");
+  const url = "https://github.com/example-org/lantern/pull/78";
+  await put(home, "state/lantern.status", `done [at=100]: PR ${url}?view=1#files. Ignore ${url}-invalid\n`);
+  const result = await runCollect(workspace, 1000, {});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual((await readSaved(home, "pr-files.json")).prs.map((pr) => pr.url), [url]);
+  assert.equal((await readSaved(home, "models.json")).tasks.lantern.model, "atlas");
+});
+
+test("dashboard and collector skip linked history directories", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const pr = "https://github.com/example-org/lantern/pull/81";
+  await put(home, "data/backlog.md", "# Backlog\n## Done\n- [x] copied - Copied\n");
+  await put(home, "elsewhere/copied.status", `done [at=300]: PR ${pr}\n`);
+  await put(home, "elsewhere/copied/status.log", `done [at=300]: PR ${pr}\n`);
+  const root = "data/flight-recorder/history/local";
+  await mkdir(join(home, root), { recursive: true });
+  for (const axis of ["state", "data"]) {
+    await symlink(join(home, "elsewhere"), join(home, root, axis));
+  }
+  const collected = await runCollect(workspace, 1000, {});
+  assert.equal(collected.status, 0, collected.stderr);
+  assert.deepEqual((await readSaved(home, "pr-files.json")).prs, []);
+  const snapshot = await createHomeStore({ home, nowRef: 1000 }).scan();
+  const ticket = snapshot.tasks.find(({ name }) => name === "copied");
+  assert.equal(ticket.historySaved, false);
+  assert.deepEqual(ticket.prUrls, []);
+  assert.equal(ticket.stage, "done");
+  for (const axis of ["state", "data"]) {
+    assert.equal(snapshot.health.errors.find(({ file }) => file === `${root}/${axis}`)?.severity, "error");
+  }
 });

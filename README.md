@@ -79,13 +79,30 @@ The layout has no horizontal overflow at 375px width.
 
 A ticket is one record, merged by home plus task id across every source:
 
-1. `state/*.status` wins for the current stage. A record with `kind=secondmate` is not a ticket; it appears in Fleet, and its open decisions appear in Inbox.
+1. `state/*.status` wins for the current stage, except that the saved PR state decides between PR/CI and Done/Merged. See [PR stage](#pr-stage). A record with `kind=secondmate` is not a ticket; it appears in Fleet, and its open decisions appear in Inbox.
 2. `data/backlog.md` contributes Queued, In flight, and Done tickets. A `[x]` item is Done whatever its section says. An expired `hold-until` is not an open hold.
 3. `state/secondmate-summary-cache/` contributes active children, queued items, and landed items, with the secondmate as host. A cached queued item with a captain hold that is actionable is Needs you; other holds are Blocked. A cache older than 24 hours is flagged stale, and every remote ticket shows its `as of` time. A readable summary whose records disagree still contributes its tickets, and Fleet marks that home as records disagreeing and shows the reason. A malformed summary contributes no tickets and reports its parse problem in Health.
 4. `data/pipeline-spend.jsonl` contributes past tickets with pipeline run timings and tokens. A task that exists only here shows Unknown for its stage and has no measured stage durations.
 5. `state/branch-outcomes.jsonl` never creates a ticket; it annotates the Activity feed.
 
-Saved history fills the timeline bar, cycle split, start, and end of a ticket that already exists. The current sources keep ownership of the ticket stage, title, holds, and decisions. A live local `state/<task>.status` wins. A local ticket without a live status file uses the files in `data/<task>/status*.log` and in `data/flight-recorder/history/local/`. A secondmate ticket uses `data/flight-recorder/history/<secondmate id>/`. When a task id is reused, the app uses only the one file with the newest event and never joins two files; when two files end with the same event, the app uses the archive `data/<task>/status*.log`. A ticket that is not active ends its bar at its last saved event and never grows until now. An active secondmate ticket ends at the save time of its history file or the summary time, whichever is earlier. A saved history with no ticket creates no ticket. A missing or unreadable history file leaves the ticket as it is. A malformed line in a history file adds an error in Health and is skipped, and the other lines in that file still fill the ticket. A status line accepts `until <time>` between its attributes and the colon in every status source. A ticket with no history says in one short sentence that no history was saved for it. The app reads only regular files inside the history folder and reads history files again only when they change.
+Saved history fills the timeline bar, cycle split, start, and end of a ticket that already exists. The current sources keep ownership of the ticket stage, title, holds, and decisions; a `merged` line in the history can only settle a ticket whose PR state is not known. A live local `state/<task>.status` wins. A local ticket without a live status file uses the files in `data/<task>/status*.log` and in `data/flight-recorder/history/local/`. A secondmate ticket uses `data/flight-recorder/history/<secondmate id>/`. When a task id is reused, the app uses only the one file with the newest event and never joins two files; when two files end with the same event, the app uses the archive `data/<task>/status*.log`. A ticket that is not active ends its bar at its last saved event and never grows until now. A ticket in PR/CI is active. An active secondmate ticket ends at the save time of its history file or the summary time, whichever is earlier. A saved history with no ticket creates no ticket. A missing or unreadable history file leaves the ticket as it is. A malformed line in a history file adds an error in Health and is skipped, and the other lines in that file still fill the ticket. A status line accepts `until <time>` between its attributes and the colon in every status source. A ticket with no history says in one short sentence that no history was saved for it. The app reads only regular files in regular directories inside the history folder, reports any other history directory in Health, and reads history files again only when they change.
+
+### PR stage
+
+These rules apply to the tickets of every home. They apply only to a ticket that has a PR and that its sources report as done. A working, needs you, blocked, paused, or failed ticket keeps its column. The PR state comes from `data/flight-recorder/pr-files.json`.
+
+| PR state | Column |
+| --- | --- |
+| At least one PR is open | PR/CI |
+| No PR is open, and the state of at least one PR is not known | Done/Merged when the backlog or a summary’s landed list marks the ticket complete, or when `merged` status lines name all PRs with unknown states. Otherwise the ticket stays in PR/CI. The ticket detail says that the state is not known. |
+| All PRs are merged | Done/Merged |
+| A PR closed without a merge, and no PR is open or not known | Done/Merged. The ticket detail says that the PR was closed without a merge. |
+
+The history bar shows one PR/CI part per work cycle. It starts at the first `done` line that names a PR. While the ticket is in PR/CI, the part continues to the current time or the saved history limit. For a Done/Merged ticket, the part ends at the last recorded merge in the cycle. If there is no recorded merge time, a cycle with no known open PR ends at its own last status line. A new work or hold status ends a continuing PR/CI part and keeps its own stage. PR links found only in metadata, backlog, or a summary can set the board column. They do not start a PR/CI part.
+
+The PR state is only as new as the last collector read, so it can be some minutes old. A ticket can stay in PR/CI for that time after the merge, also when a `merged` status line exists. If GitHub reads fail, the last known state stays until a read succeeds. The ticket detail shows the read time of each PR.
+
+### Missing data
 
 The app never invents a stage or a duration. When a hold has no date, its card shows the age reported by the source or “age unknown,” and its timeline omits the hold marker.
 
@@ -105,7 +122,7 @@ Everything lives under the home directory given by `--home`. The app only reads.
 | `data/secondmates.md` | secondmate registry: host, scope |
 | `data/backlog.md` | backlog tickets: Queued, In flight, Done, with holds |
 | `state/secondmate-summary-cache/` | remote summaries, holds, and decisions. See [Ticket model](#ticket-model). |
-| `data/flight-recorder/pr-files.json` | collected PR changed-file lists written by `scripts/collect.mjs` |
+| `data/flight-recorder/pr-files.json` | collected PR states and changed-file lists written by `scripts/collect.mjs`; the state decides the [PR stage](#pr-stage) |
 | `data/flight-recorder/models.json` | collected task model history written by `scripts/collect.mjs` |
 | `data/slots*.json` | slot capacity measurements written by `scripts/snapshot.mjs`, plus optional hosts |
 | `data/quota*.json` | quota runway measurements written by `scripts/snapshot.mjs` |
@@ -129,8 +146,8 @@ The mirror `data/flight-recorder/history/<home>/` is not written by `scripts/col
 The collector finds GitHub pull request URLs already recorded in the home:
 
 - `pr=` values in `state/*.meta`
-- PR URLs in `state/*.status`
-- PR URLs in `data/*/status.log`
+- PR URLs in parsed `state/*.status` entries
+- PR URLs in the archived status logs that supply saved history: `data/<task>/status*.log` and the files inside `data/flight-recorder/history/<home>/`. The collector uses the same newest-event rule as the dashboard for each task and skips local archived logs while a live local status file exists.
 - PR URLs in `data/backlog.md`
 - PR URLs on tickets in the accepted summary cache file for each home (the first readable file for a home)
 

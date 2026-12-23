@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readFile, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { extractPrUrls, parseBacklogMd, parseMetaFile, parsePrFilesData, parseModelsData, parseSummaryCache } from "../lib/parse.mjs";
+import { parseBacklogMd, parseMetaFile, parseModelsData, parsePrFilesData, parseStatusFile, parseSummaryCache, statusEntryPrUrls } from "../lib/parse.mjs";
 import { listDir, readOptional, writeJsonAtomic } from "../lib/io.mjs";
 import { normalizeProfile, spawnEpoch } from "../lib/saved.mjs";
 import { normalizePrUrl, PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
+import { HISTORY_REL, isArchiveStatusName, isSafeHistoryName, pickHistoryCandidate, readHistoryDirectory } from "../lib/history.mjs";
 import { selectTicketSummaries, summaryTicketPrUrls } from "../lib/tickets.mjs";
 
 const GH_TIMEOUT_MS = 30_000;
@@ -47,8 +48,54 @@ function parseArgs(argv) {
   return opts;
 }
 
+function optionalHistory(error) {
+  if (["ENOENT", "EACCES", "EPERM", "ENOTDIR", "EISDIR", "ELOOP"].includes(error.code)) return null;
+  throw error;
+}
+
+async function archivedPrUrls(home, liveNames) {
+  const pools = new Map();
+  const add = async (homeId, task, file, origin) => {
+    if (homeId === "local" && liveNames.has(task)) return;
+    const info = await lstat(file).catch(optionalHistory);
+    if (!info?.isFile()) return;
+    const text = await readFile(file, "utf8").catch(optionalHistory);
+    if (text === null) return;
+    const key = `${homeId}\0${task}`;
+    if (!pools.has(key)) pools.set(key, []);
+    pools.get(key).push({ file, origin, entries: parseStatusFile(text, file).entries, mtimeMs: info.mtimeMs });
+  };
+  const historyEntries = async (path) => (await readHistoryDirectory(path).catch(optionalHistory)) ?? [];
+  const directories = (entries) => entries.filter((entry) => entry.isDirectory() && isSafeHistoryName(entry.name));
+  const addArchives = async (homeId, dataDir, origin) => {
+    const entries = origin === "local-data" ? await listDir(dataDir) : await historyEntries(dataDir);
+    for (const task of directories(entries)) {
+      if (homeId === "local" && liveNames.has(task.name)) continue;
+      const taskDir = join(dataDir, task.name);
+      for (const entry of await historyEntries(taskDir)) {
+        if (entry.isFile() && isArchiveStatusName(entry.name)) await add(homeId, task.name, join(taskDir, entry.name), origin);
+      }
+    }
+  };
+
+  await addArchives("local", join(home, "data"), "local-data");
+  const historyRoot = join(home, HISTORY_REL);
+  for (const entry of directories(await historyEntries(historyRoot))) {
+    const stateDir = join(historyRoot, entry.name, "state");
+    for (const status of await historyEntries(stateDir)) {
+      const task = status.name.slice(0, -".status".length);
+      if (status.isFile() && status.name.endsWith(".status") && isSafeHistoryName(task)) {
+        await add(entry.name, task, join(stateDir, status.name), "history-state");
+      }
+    }
+    await addArchives(entry.name, join(historyRoot, entry.name, "data"), "history-data");
+  }
+  return [...pools.values()].flatMap((candidates) => pickHistoryCandidate(candidates).entries.flatMap(statusEntryPrUrls));
+}
+
 async function discoverPrUrls(home) {
   const urls = new Set();
+  const liveNames = new Set();
   const addUrls = (references) => {
     for (const url of references) urls.add(url);
   };
@@ -63,13 +110,11 @@ async function discoverPrUrls(home) {
     } else if (entry.name.endsWith(".status") && !entry.name.startsWith(".")) {
       const text = await readOptional(path);
       if (text === null) continue;
-      addUrls(extractPrUrls(text));
+      liveNames.add(entry.name.slice(0, -".status".length));
+      addUrls(parseStatusFile(text, `state/${entry.name}`).entries.flatMap(statusEntryPrUrls));
     }
   }
-  for (const entry of (await listDir(dataDir)).filter((item) => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-    const text = await readOptional(join(dataDir, entry.name, "status.log"));
-    if (text !== null) addUrls(extractPrUrls(text));
-  }
+  for (const url of await archivedPrUrls(home, liveNames)) urls.add(url);
   const backlog = await readOptional(join(dataDir, "backlog.md"));
   if (backlog !== null) {
     for (const section of parseBacklogMd(backlog, "data/backlog.md").sections) {

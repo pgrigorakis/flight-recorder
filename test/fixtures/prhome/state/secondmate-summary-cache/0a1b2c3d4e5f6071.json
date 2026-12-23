@@ -1,0 +1,83 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "home": "homes/moth",
+  "state": "active_child_work",
+  "generated": "2026-12-21T20:53:20Z",
+  "generated_epoch": 1797886400,
+  "valid": true,
+  "reason": null,
+  "active_children": [
+    {
+      "id": "moth-open",
+      "kind": "ship",
+      "state": "done",
+      "repo": "lantern",
+      "name": "moth-open",
+      "doing": "PR https://github.com/example-org/lantern/pull/71 checks green"
+    },
+    {
+      "id": "moth-unknown",
+      "kind": "ship",
+      "state": "done",
+      "repo": "lantern",
+      "name": "moth-unknown",
+      "doing": "PR https://github.com/example-org/lantern/pull/72 checks green"
+    }
+  ],
+  "holds": [],
+  "decisions_open": [],
+  "queued": [],
+  "landed": [
+    {
+      "id": "moth-landed-open",
+      "title": "moth-landed-open",
+      "kind": "ship",
+      "hold_kind": null,
+      "pr_url": "https://github.com/example-org/lantern/pull/73",
+      "report_path": null,
+      "local_note": null,
+      "completion": {
+        "verb": "merged",
+        "date": "2026-12-20"
+      }
+    },
+    {
+      "id": "moth-landed-closed",
+      "title": "moth-landed-closed",
+      "kind": "ship",
+      "hold_kind": null,
+      "pr_url": "https://github.com/example-org/lantern/pull/74",
+      "report_path": null,
+      "local_note": null,
+      "completion": {
+        "verb": "merged",
+        "date": "2026-12-20"
+      }
+    },
+    {
+      "id": "moth-landed-unknown",
+      "title": "moth-landed-unknown",
+      "kind": "ship",
+      "hold_kind": null,
+      "pr_url": "https://github.com/example-org/lantern/pull/75",
+      "report_path": null,
+      "local_note": null,
+      "completion": {
+        "verb": "merged",
+        "date": "2026-12-20"
+      }
+    }
+  ],
+  "counts": {
+    "active_children": 2,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 3,
+    "endpoints": 1
+  },
+  "omitted": {
+    "queued": 0,
+    "holds": 0
+  }
+}

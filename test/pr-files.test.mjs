@@ -134,6 +134,22 @@ test("extractPrUrls finds canonical GitHub pull URLs once and ignores suffixes",
   );
 });
 
+test("extractPrUrls validates the full PR number and accepts prose punctuation", () => {
+  const base = "https://github.com/example-org/lantern/pull/";
+  assert.deepEqual(
+    extractPrUrls(`${base}41-invalid ${base}41.json (${base}42), [${base}43/files] ${base}44?view=1#diff.,${base}45,${base}46`),
+    [`${base}42`, `${base}43`, `${base}44`, `${base}45`, `${base}46`],
+  );
+});
+
+test("extractPrUrls finds Markdown emphasis and adjacent Markdown links", () => {
+  const base = "https://github.com/example-org/lantern/pull/";
+  assert.deepEqual(
+    extractPrUrls(`**${base}42** [one](${base}43),[two](${base}44/files),[invalid](${base}45-extra) [invalid](${base}46:invalid) ${base}47:invalid [valid](${base}48/files?tab=checks#diff)`),
+    [`${base}42`, `${base}43`, `${base}44`, `${base}48`],
+  );
+});
+
 test("parsePrFilesData validates JSON, records, duplicates, and state", () => {
   const valid = {
     version: 1,

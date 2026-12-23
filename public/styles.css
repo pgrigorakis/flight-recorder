@@ -395,6 +395,7 @@ table.fr-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm)
 
 .fr-callout { border: 2px solid var(--gold-600); background: var(--gold-100); border-radius: var(--radius-md); padding: 12px 14px; font-size: var(--fs-sm); color: var(--ink-700); }
 .fr-callout strong { color: var(--ink-900); }
+#view .fr-callout[data-pr-status] { margin-bottom: 12px; }
 
 .fr-hostcard__stages { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .fr-slot__hosts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

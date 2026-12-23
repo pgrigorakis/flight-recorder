@@ -295,6 +295,18 @@ function prCompact(task) {
   );
 }
 
+function prStatusNote(task) {
+  const status = task.prStatus;
+  if (!status || !["pr_ci", "done"].includes(task.stage)) return null;
+  const total = task.prUrls.length;
+  const describe = (count, one, many) => count === 0 ? null : total === 1 ? `The PR ${one}.` : `${count} of ${total} PRs ${many}.`;
+  const sentences = [
+    describe(status.closed, "was closed without a merge", "closed without a merge"),
+    describe(status.unknown, "state is not known", "have no known state"),
+  ].filter(Boolean);
+  return sentences.length ? el("div", { class: "fr-callout", "data-pr-status": status.state, text: sentences.join(" ") }) : null;
+}
+
 function prFilesDetail(prFiles) {
   const entries = Array.isArray(prFiles) ? prFiles : [];
   if (entries.length === 0 || entries.every((entry) => entry.missing)) {
@@ -933,6 +945,7 @@ function taskPage(detail) {
       task.stageSince ? ageSpan(task.stageSince) : null,
     ),
     el("div", { class: "fr-ticket__badges", style: { marginBottom: "18px" } }, ...badges),
+    prStatusNote(task),
     task.asOf
       ? el(
           "div",
@@ -1157,6 +1170,7 @@ function drawerBody(detail) {
       ...(task.asOf ? [el("span", { class: "fm-badge fm-badge--neutral", text: `as of ${fmtDay(task.asOf)}` })] : []),
       ...(task.stale ? [el("span", { class: "fm-badge fm-badge--warn", text: "stale summary" })] : []),
     ),
+    prStatusNote(task),
     el(
       "div",
       { class: "fr-stats", style: { gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", marginBottom: 0 } },
