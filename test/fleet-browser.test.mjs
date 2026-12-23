@@ -549,6 +549,60 @@ test("board cards show phones running, waiting for phones, and phone run finishe
   assert.match(result.old.age, /phone data 33m old/);
 });
 
+test("the board phone age ticks when the clock refreshes", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  openPage(`${baseUrl}/#/inbox`);
+  await waitFor(() => axiEval(`() => {
+    if (document.querySelector("#phone-age-clock-fixture")) return true;
+    const frame = document.createElement("iframe");
+    frame.id = "phone-age-clock-fixture";
+    frame.style.width = "1440px";
+    frame.style.height = "900px";
+    document.body.append(frame);
+    fetch("/").then((response) => response.text()).then((shell) => {
+      const setup = () => {
+        window.EventSource = class { addEventListener() {} };
+        window.setInterval = (callback) => { window.tickDashboard = callback; };
+        const fetchSnapshot = window.fetch;
+        let epoch = ${NOW};
+        window.advanceClock = (seconds = 0) => { epoch += seconds; };
+        window.fetch = async (...args) => {
+          const response = await fetchSnapshot(...args);
+          if (args[0] !== "/api/snapshot") return response;
+          const snapshot = await response.json();
+          snapshot.generatedAt = epoch;
+          snapshot.fixedClock = false;
+          return new Response(JSON.stringify(snapshot));
+        };
+        location.hash = "#/board";
+      };
+      frame.srcdoc = shell.replace("<head>", "<head><script>(" + setup + ")()</" + "script>");
+    });
+    return true;
+  }`), 10_000, "the phone age clock fixture");
+  const before = await waitFor(() => axiEval(`() => {
+    const age = document.querySelector("#phone-age-clock-fixture")?.contentDocument?.querySelector("[data-phone-old]");
+    return age ? age.textContent : null;
+  }`), 10_000, "the board phone age before the tick");
+  assert.equal(before, "phone data 33m old");
+  axiEval(`() => {
+    const win = document.querySelector("#phone-age-clock-fixture").contentWindow;
+    win.advanceClock(60);
+    win.tickDashboard();
+    return true;
+  }`);
+  const after = await waitFor(() => {
+    const r = axiEval(`() => {
+      const age = document.querySelector("#phone-age-clock-fixture")?.contentDocument?.querySelector("[data-phone-old]");
+      return age ? age.textContent : null;
+    }`);
+    return r === "phone data 34m old" ? r : null;
+  }, 10_000, "the ticked board phone age");
+  assert.equal(after, "phone data 34m old");
+  axiEval(`() => { document.querySelector("#phone-age-clock-fixture")?.remove(); return true; }`);
+});
+
 test("ticket card badges wrap inside the narrowest board column at 1440px and 375px", async (t) => {
   skipIfNoAxi(t);
   for (const viewport of ["1440x900x1", "375x812x1"]) {

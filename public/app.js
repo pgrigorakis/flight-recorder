@@ -572,6 +572,7 @@ function ticketCard(task, query) {
   }
   if (task.counts.rounds > 0) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: `${task.counts.rounds} runs` }));
   for (const badge of badges) {
+    if (!badge.classList.contains("fm-badge")) continue;
     const text = badge.textContent;
     badge.textContent = "";
     badge.append(el("span", { class: "fm-badge__text", text }));
