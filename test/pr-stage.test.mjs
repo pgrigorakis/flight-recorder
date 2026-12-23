@@ -108,6 +108,22 @@ test("a secondmate record in Fleet keeps its stage when its last line names an o
   assert.equal(mate.record.state, "done");
 });
 
+test("a recorded merge only settles the PR it names", async () => {
+  const path = join(home, "data", "flight-recorder", "pr-files.json");
+  const original = await readFile(path, "utf8");
+  const data = JSON.parse(original);
+  data.prs = data.prs.filter(({ url }) => !url.endsWith("/59"));
+  try {
+    await writeFile(path, JSON.stringify(data));
+    const next = (await store.scan()).tasks.find((task) => task.name === "lantern-two");
+    assert.equal(next.stage, "pr_ci");
+    assert.equal(next.stageSince, at(3));
+    assert.deepEqual(next.windows.ci, [[at(3), NOW]]);
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
 test("a merge in a later collection moves the ticket to Done/Merged", async () => {
   const path = join(home, "data", "flight-recorder", "pr-files.json");
   const original = await readFile(path, "utf8");
@@ -117,7 +133,7 @@ test("a merge in a later collection moves the ticket to Done/Merged", async () =
     await writeFile(path, JSON.stringify(data));
     const next = (await store.scan()).tasks.find((task) => task.name === "lantern-open");
     assert.equal(next.stage, "done");
-    assert.equal(next.endedAt, at(1));
+    assert.equal(next.endedAt, 1797850000);
   } finally {
     await writeFile(path, original);
   }

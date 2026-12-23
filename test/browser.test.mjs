@@ -1348,7 +1348,10 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
         ["lantern-closed", "Done/Merged", "The PR was closed without a merge.", ["Working"], null],
         ["lantern-unknown", "PR/CI", "The PR state is not known.", ["Working", "PR/CI"], "now"],
       ]) {
-        for (const [route, scope, title] of [[`board?task=${name}`, ".fr-drawer", ".fr-drawer__title"], [`task/${name}`, "#view", "h1"]]) {
+        for (const [route, scope, title, badge] of [
+          [`board?task=${name}`, ".fr-drawer", ".fr-drawer__title", ".fr-ticket__badges > .fm-badge:first-child"],
+          [`task/${name}`, "#view", "h1", ".fr-taskhead > .fm-badge"],
+        ]) {
           axi("open", `${server.url}/#/${route}`);
           const detail = await waitFor(() => axiEval(`() => {
             const scope = document.querySelector("${scope}");
@@ -1356,14 +1359,14 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
             const timing = scope.querySelector('[data-timing="timeline"]');
             if (!timing) return null;
             return {
-              text: scope.textContent,
+              stage: scope.querySelector("${badge}")?.textContent ?? null,
               note: scope.querySelector("[data-pr-status]")?.textContent ?? null,
               bar: [...timing.querySelectorAll(".fr-timeline__seg")].map((seg) => seg.getAttribute("title").split(":")[0]),
               end: [...timing.querySelectorAll(".fr-timeline__range span")].at(-1).textContent,
               overflow: document.documentElement.scrollWidth > window.innerWidth,
             };
           }`), 10_000, `${route} at ${viewport}`);
-          assert.ok(detail.text.includes(stage), `${route} shows ${stage}`);
+          assert.equal(detail.stage, stage, route);
           assert.equal(detail.note, note, route);
           assert.deepEqual(detail.bar, bar, route);
           assert.equal(detail.end === "now", end === "now", route);

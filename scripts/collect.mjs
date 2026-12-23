@@ -2,11 +2,11 @@
 import { execFile } from "node:child_process";
 import { chmod, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { extractPrUrls, parseBacklogMd, parseMetaFile, parsePrFilesData, parseModelsData, parseSummaryCache } from "../lib/parse.mjs";
+import { parseMetaFile, parsePrFilesData, parseModelsData } from "../lib/parse.mjs";
 import { listDir, readOptional, writeJsonAtomic } from "../lib/io.mjs";
 import { normalizeProfile, spawnEpoch } from "../lib/saved.mjs";
 import { normalizePrUrl, PR_READ_FAILURE, prReadReason } from "../lib/pr-files.mjs";
-import { selectTicketSummaries, summaryTicketPrUrls } from "../lib/tickets.mjs";
+import { createHomeStore } from "../lib/store.mjs";
 
 const GH_TIMEOUT_MS = 30_000;
 const PR_FILE_STATUSES = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
@@ -48,44 +48,13 @@ function parseArgs(argv) {
 }
 
 async function discoverPrUrls(home) {
-  const urls = new Set();
-  const addUrls = (references) => {
-    for (const url of references) urls.add(url);
-  };
+  const urls = new Set(await createHomeStore({ home }).scan({ collectPrUrls: true }));
   const stateDir = join(home, "state");
-  const dataDir = join(home, "data");
-  for (const entry of (await listDir(stateDir)).filter((item) => item.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
-    const path = join(stateDir, entry.name);
-    if (entry.name.endsWith(".meta")) {
-      const text = await readOptional(path);
-      if (text === null) continue;
-      addUrls(parseMetaFile(text, `state/${entry.name}`).prUrls);
-    } else if (entry.name.endsWith(".status") && !entry.name.startsWith(".")) {
-      const text = await readOptional(path);
-      if (text === null) continue;
-      addUrls(extractPrUrls(text));
-    }
-  }
-  for (const entry of (await listDir(dataDir)).filter((item) => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-    const text = await readOptional(join(dataDir, entry.name, "status.log"));
-    if (text !== null) addUrls(extractPrUrls(text));
-  }
-  const backlog = await readOptional(join(dataDir, "backlog.md"));
-  if (backlog !== null) {
-    for (const section of parseBacklogMd(backlog, "data/backlog.md").sections) {
-      for (const item of section.items) addUrls(item.prUrls);
-    }
-  }
-  const summaryDir = join(stateDir, "secondmate-summary-cache");
-  const summaries = [];
-  for (const entry of (await listDir(summaryDir)).filter((item) => item.isFile() && item.name.endsWith(".json"))) {
-    const text = await readOptional(join(summaryDir, entry.name));
+  for (const entry of (await listDir(stateDir)).filter((item) => item.isFile() && item.name.endsWith(".meta"))) {
+    const text = await readOptional(join(stateDir, entry.name));
     if (text === null) continue;
-    const file = `state/secondmate-summary-cache/${entry.name}`;
-    const { summary } = parseSummaryCache(text, file);
-    if (summary) summaries.push({ file, ...summary });
+    for (const url of parseMetaFile(text, `state/${entry.name}`).prUrls) urls.add(url);
   }
-  for (const summary of selectTicketSummaries(summaries).summaries) addUrls(summaryTicketPrUrls(summary));
   return [...urls].sort();
 }
 

@@ -94,11 +94,11 @@ These rules apply to the tickets of every home. They apply only to a ticket that
 | PR state | Column |
 | --- | --- |
 | At least one PR is open | PR/CI |
-| No PR is open, and the state of at least one PR is not known | Done/Merged when the backlog, the landed list of a summary, or a `merged` status line says that the work is finished; otherwise PR/CI. The ticket detail says that the state is not known. |
+| No PR is open, and the state of at least one PR is not known | Done/Merged when the backlog, the landed list of a summary, or a `merged` status line names each PR whose state is not known; otherwise PR/CI. The ticket detail says that the state is not known. |
 | All PRs are merged | Done/Merged |
 | A PR closed without a merge, and no PR is open or not known | Done/Merged. The ticket detail says that the PR was closed without a merge. |
 
-The history bar shows PR/CI from the `done` line that names the PR until the `merged` line. While the ticket is in PR/CI, the bar continues. If the PR is merged or closed but no status line records the time, the bar ends at the last status line, because the app does not know the time of the merge.
+The history bar shows PR/CI from the `done` line that names the PR until the `merged` line for the last outstanding PR. While the ticket is in PR/CI, the bar continues. If the PR is merged or closed but no status line records the time, the bar ends at the last status line, because the app does not know the time of the merge.
 
 The PR state is only as new as the last collector read, so it can be some minutes old. A ticket can stay in PR/CI for that time after the merge, also when a `merged` status line exists. If GitHub reads fail, the last known state stays until a read succeeds. The ticket detail shows the read time of each PR.
 
