@@ -2383,6 +2383,7 @@ async function refreshClock() {
         previousWrap.replaceWith(wrap);
         const nextBoard = wrap.querySelector(".fr-board");
         if (nextBoard) nextBoard.scrollLeft = scroll;
+        board.querySelector("[data-done-toggle]").textContent = replacement.querySelector("[data-done-toggle]").textContent;
         board.querySelector(".fr-toolbar > .fr-meta-mono").textContent = replacement.querySelector(".fr-toolbar > .fr-meta-mono").textContent;
         board.querySelector(".fr-board__note")?.remove();
         const note = replacement.querySelector(".fr-board__note");

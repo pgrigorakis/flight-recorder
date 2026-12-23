@@ -72,13 +72,16 @@ test("status line: until time between attributes and colon is valid", () => {
   assert.equal(entries[0].text, "waiting for the run");
 });
 
-test("status line: an invalid until value is reported and other lines survive", () => {
-  const { entries, errors } = parseStatusFile("paused [at=1] until tomorrow: waiting\nworking [at=2]: ok\n", "f");
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].state, "working");
-  assert.equal(errors.length, 1);
-  assert.equal(errors[0].line, 1);
-  assert.match(errors[0].message, /until/);
+test("status line: invalid bare and bracketed deadlines preserve the status", () => {
+  for (const value of ["tomorrow", "2026-13-22T23:46Z", "2026-02-30T23:46Z"]) {
+    for (const deadline of [`until ${value}`, `[until=${value}]`]) {
+      const { entries, errors } = parseStatusFile(`paused [at=1] ${deadline}: waiting\nworking [at=2]: ok\n`, "f");
+      assert.deepEqual(entries.map(({ state, at, until }) => [state, at, until]), [["paused", 1, null], ["working", 2, null]]);
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0].line, 1);
+      assert.match(errors[0].message, /until value is not a time/);
+    }
+  }
 });
 
 test("status line: a bracketed until attribute carries the wait boundary", () => {

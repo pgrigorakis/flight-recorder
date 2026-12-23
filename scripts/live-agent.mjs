@@ -138,7 +138,7 @@ async function latestInboxAt(dirPath) {
       throw err;
     }
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".msg")) continue;
+      if (!entry.isFile() || !/^\d+\.msg$/.test(entry.name)) continue;
       try {
         const info = await stat(join(dir, entry.name));
         const at = info.mtimeMs / 1000;

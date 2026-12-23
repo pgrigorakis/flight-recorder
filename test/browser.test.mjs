@@ -1162,7 +1162,12 @@ test("clock refresh keeps the focused cycle link and the board scroll position",
     const card = cards[0];
     card.focus();
     board.scrollLeft = 200;
-    return { scroll: board.scrollLeft, card: card.dataset.ticketCard, hidden: holder.dataset.hiddenDone };
+    return {
+      scroll: board.scrollLeft,
+      card: card.dataset.ticketCard,
+      hidden: Number(holder.dataset.hiddenDone),
+      done: Number(doc.querySelector("[data-done-toggle]")?.textContent.split(" ")[1]),
+    };
   }`), 10000, "the board before the tick");
   assert.ok(before.scroll > 0, "the board is scrolled sideways");
   axiEval(`() => {
@@ -1174,14 +1179,17 @@ test("clock refresh keeps the focused cycle link and the board scroll position",
   const after = await waitFor(() => axiEval(`() => {
     const doc = document.querySelector("#clock-nav-fixture").contentDocument;
     const holder = doc.querySelector("[data-hidden-done]");
-    if (!holder || holder.dataset.hiddenDone === ${JSON.stringify(before.hidden)}) return null;
+    if (!holder || Number(holder.dataset.hiddenDone) === ${JSON.stringify(before.hidden)}) return null;
     return {
       scroll: doc.querySelector(".fr-board")?.scrollLeft ?? null,
       focused: doc.activeElement?.dataset?.ticketCard ?? null,
+      hidden: Number(holder.dataset.hiddenDone),
+      done: Number(doc.querySelector("[data-done-toggle]")?.textContent.split(" ")[1]),
     };
   }`), 10000, "the refreshed board");
   assert.equal(after.scroll, before.scroll);
   assert.equal(after.focused, before.card);
+  assert.equal(after.done, before.done - (after.hidden - before.hidden));
 });
 
 test("saved history fills the lifetime timeline and cycle split for each fixture case", async (t) => {

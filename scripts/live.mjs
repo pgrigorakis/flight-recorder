@@ -6,6 +6,7 @@ import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeJsonAtomic } from "../lib/io.mjs";
+import { createHomeStore } from "../lib/store.mjs";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const AGENT_PATH = join(ROOT, "live-agent.mjs");
@@ -215,6 +216,7 @@ async function main() {
     });
   }
 
+  const ticketStore = createHomeStore({ home: hubHome });
   let liveWriteChain = Promise.resolve();
   function buildLiveDoc() {
     const sourceDocs = {};
@@ -231,7 +233,17 @@ async function main() {
   function persistLive() {
     const doc = buildLiveDoc();
     liveWriteChain = liveWriteChain
-      .then(() => writeJsonAtomic(flightDir, "live.json", doc))
+      .then(async () => {
+        if (Object.values(doc.sources).some((source) => Object.keys(source.inbox).length > 0)) {
+          const inboxes = Object.fromEntries(Object.keys(doc.sources).map((id) => [id, Object.create(null)]));
+          await ticketStore.scan({
+            liveDataOverride: doc,
+            onReopen: (source, id, at) => { inboxes[source][id] = at; },
+          });
+          for (const [id, inbox] of Object.entries(inboxes)) doc.sources[id].inbox = inbox;
+        }
+        await writeJsonAtomic(flightDir, "live.json", doc);
+      })
       .catch((err) => {
         log(`cannot write live.json: ${err.message}`);
       });
@@ -356,7 +368,7 @@ async function main() {
     runArgv(config.summary, "summary", (result) => {
       summaryRunning = false;
       if (stopping) return;
-      if (result.ok) schedulePublish();
+      if (result.ok) recordChange();
       maybeRunSummary();
     });
   }
@@ -711,6 +723,7 @@ async function main() {
     }
     trackChild(child);
     source.child = child;
+    source.inbox.clear();
     source.lastAnyAt = Date.now();
     source.buffer = Buffer.alloc(0);
     source.pendingReplace = null;
