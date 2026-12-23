@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename, symlink } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/fmhome/", import.meta.url)
 const SERVER_PATH = fileURLToPath(new URL("../server.mjs", import.meta.url));
 const NOW = 1797890000;
 const DAY = 86400;
+const K1_SAVED_AT = NOW - 7200;
 
 let tmpHome = null;
 let serverProc = null;
@@ -90,6 +91,7 @@ function rawGet(path) {
 before(async () => {
   tmpHome = await mkdtemp(join(tmpdir(), "fr-e2e-home-"));
   await cp(FIXTURE_DIR, tmpHome, { recursive: true });
+  await utimes(join(tmpHome, "data", "flight-recorder", "history", "kestrel", "state", "k1.status"), K1_SAVED_AT, K1_SAVED_AT);
   homeHashBefore = await hashHome(tmpHome);
   serverProc = spawn(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--now", String(NOW)], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -250,6 +252,46 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.equal(jam.stage, "queued");
   assert.equal(jam.counts.lines, 0);
   assert.equal(jam.split.measured, false);
+
+  const preflight = taskBy(body, "kite-preflight");
+  assert.equal(preflight.stage, "done", "a saved history never changes the current stage");
+  assert.equal(preflight.historySaved, true);
+  assert.equal(preflight.startedAt, 1797500000);
+  assert.equal(preflight.endedAt, 1797650000);
+  assert.deepEqual(preflight.segments.map((segment) => segment.stage), ["working", "needs_you", "working"]);
+  assert.deepEqual(preflight.holds, [], "a saved history never contributes holds");
+  assert.deepEqual(preflight.split, { total: 150000, waiting: 50000, verify: 0, ci: 0, agent: 100000, unattributed: 0, measured: true });
+
+  const landed = taskBy(body, "l1");
+  assert.equal(landed.stage, "done");
+  assert.equal(landed.historySaved, true);
+  assert.equal(landed.startedAt, 1797500000);
+  assert.equal(landed.endedAt, 1797640000, "a finished secondmate ticket ends at its last saved event, not the summary time");
+  assert.equal(landed.split.total, 140000);
+
+  const active = taskBy(body, "k1");
+  assert.equal(active.stage, "working", "the summary owns the active stage");
+  assert.equal(active.historySaved, true);
+  assert.equal(active.startedAt, 1797800000);
+  assert.equal(active.endedAt, K1_SAVED_AT, "an active secondmate ticket ends at its history save time when that is earlier than the summary");
+  assert.equal(active.segments.at(-1).end, K1_SAVED_AT);
+  assert.deepEqual(active.segments.map((segment) => segment.stage), ["working", "paused", "working"]);
+  assert.equal(active.split.total, 82800);
+
+  const reused = taskBy(body, "windsock-preflight");
+  assert.equal(reused.historySaved, true);
+  assert.equal(reused.startedAt, 1797700000, "the newest file wins and the archive wins a tie on the ending event");
+  assert.equal(reused.endedAt, 1797710000);
+  assert.deepEqual(reused.segments.map((segment) => [segment.stage, segment.start, segment.end]), [["working", 1797700000, 1797710000]]);
+  assert.equal(reused.split.total, 10000, "reused task ids never join two files");
+
+  const noHistory = taskBy(body, "glider-trim-sweep");
+  assert.equal(noHistory.historySaved, false);
+  assert.equal(noHistory.startedAt, 1796860800, "a missing history leaves the ticket as it was");
+  assert.equal(noHistory.endedAt, null);
+  assert.equal(noHistory.split.measured, false);
+  assert.equal(noHistory.holds.length, 1, "current holds stay owned by the current sources");
+  assert.ok(!body.tasks.some((task) => task.name === "ghost-history"), "a saved history with no ticket creates no ticket");
 });
 
 test("snapshot lists open holds oldest first with ages", async () => {
@@ -340,10 +382,10 @@ test("insights windows filter by recorded_at and never count unmeasured as zero"
     [null, true, 30_000, 50],
   ]);
 
-  assert.equal(w90.cycle.tasks, 6);
-  assert.equal(w90.cycle.p50.total, 518_400);
-  assert.equal(w90.cycle.p90.total, 1_728_000);
-  assert.equal(w90.cycle.perTask.length, 6);
+  assert.equal(w90.cycle.tasks, 10);
+  assert.equal(w90.cycle.p50.total, 150_000);
+  assert.equal(w90.cycle.p90.total, 950_400);
+  assert.equal(w90.cycle.perTask.length, 10);
   assert.deepEqual(w90.loops, {
     roundsTotal: 6,
     tasksWithRepeatRounds: 2,
@@ -1268,4 +1310,133 @@ test("saved data parse errors appear in Health and saved file writes trigger liv
     await writeFile(prPath, prOriginal);
     await writeFile(modelsPath, modelsOriginal);
   }
+});
+
+test("saved history fills the task detail status log without changing current ownership", async () => {
+  const preflight = (await getJson("/api/task/kite-preflight")).body;
+  assert.equal(preflight.entries.length, 4);
+  assert.equal(preflight.entries[0].state, "working");
+  assert.equal(preflight.task.stage, "done");
+  assert.deepEqual(preflight.task.holds, []);
+  const activeKey = encodeURIComponent("homes/kestrel\u0000k1");
+  const active = (await getJson(`/api/task/${activeKey}`)).body;
+  assert.equal(active.entries.length, 3);
+  assert.equal(active.task.stage, "working");
+  assert.equal(active.task.endedAt, K1_SAVED_AT);
+});
+
+test("a live local status file wins over saved history", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-live-wins-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const historyPath = join(home, "data", "flight-recorder", "history", "local", "state", "kite-alpha.status");
+  await writeFile(historyPath, `working [at=${NOW - 500}]: old saved work\ndone [at=${NOW - 100}]: old saved done\n`);
+  const store = createHomeStore({ home, nowRef: NOW });
+  const snapshot = await store.scan();
+  const alpha = taskBy(snapshot, "kite-alpha");
+  assert.equal(alpha.startedAt, 1797371600);
+  assert.equal(alpha.endedAt, null);
+  assert.equal(alpha.segments.length, 10);
+  assert.equal(alpha.stage, "needs_you");
+  assert.equal(alpha.historySaved, true);
+  const detail = store.taskDetail(alpha.key);
+  assert.equal(detail.entries.length, 6, "task detail keeps the live status log");
+});
+
+test("a malformed saved history leaves the ticket unchanged and reports a Health error", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-malformed-history-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const badHistory = "data/flight-recorder/history/local/state/orphan-survey.status";
+  const badArchive = "data/orphan-survey/status.log";
+  await writeFile(join(home, badHistory), "working [at=100]: started\nbroken history line\n");
+  await mkdir(join(home, "data", "orphan-survey"), { recursive: true });
+  await writeFile(join(home, badArchive), "working [at=100]: started\nbroken archive line\n");
+  await writeFile(join(home, "data", "flight-recorder", "history", "local", "state", "ghost-bad.status"), "not a status line\n");
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const orphan = taskBy(snapshot, "orphan-survey");
+  assert.equal(orphan.startedAt, null);
+  assert.equal(orphan.endedAt, null);
+  assert.equal(orphan.historySaved, false);
+  assert.equal(orphan.split.measured, false);
+  assert.equal(orphan.segments.length, 0);
+  assert.ok(!snapshot.tasks.some((task) => task.name === "ghost-bad"));
+  for (const [file, line] of [[badHistory, 2], [badArchive, 2], ["data/flight-recorder/history/local/state/ghost-bad.status", 1]]) {
+    const error = snapshot.health.errors.find((item) => item.file === file && item.severity === "error");
+    assert.ok(error, `${file} has a Health error`);
+    assert.equal(error.line, line);
+  }
+  assert.equal(snapshot.health.sources.find((source) => source.name === "saved history").ok, false);
+});
+
+test("saved history ignores symlinks and reads only regular files inside the history folder", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-symlink-history-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const outside = join(home, "outside-history.status");
+  await writeFile(outside, `working [at=${NOW - 200}]: external data\ndone [at=${NOW - 100}]: external done\n`);
+  await symlink(outside, join(home, "data", "flight-recorder", "history", "local", "state", "glider-trim-sweep.status"));
+  const outsideDir = join(home, "outside-history-dir");
+  await mkdir(outsideDir, { recursive: true });
+  await writeFile(join(outsideDir, "status.log"), `working [at=${NOW - 200}]: external data\n`);
+  await symlink(outsideDir, join(home, "data", "flight-recorder", "history", "local", "data", "orphan-survey"));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const sweep = taskBy(snapshot, "glider-trim-sweep");
+  assert.equal(sweep.historySaved, false);
+  assert.equal(sweep.startedAt, 1796860800);
+  assert.equal(sweep.segments.length, 0);
+  const orphan = taskBy(snapshot, "orphan-survey");
+  assert.equal(orphan.historySaved, false);
+  assert.equal(orphan.startedAt, null);
+  assert.equal(snapshot.health.errors.some((error) => error.file.includes("glider-trim-sweep") || error.file.includes("orphan-survey")), false);
+});
+
+test("an active secondmate ticket ends at its summary time when the history file is saved later", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-summary-cap-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const k1Path = join(home, "data", "flight-recorder", "history", "kestrel", "state", "k1.status");
+  await utimes(k1Path, NOW + 5000, NOW + 5000);
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const k1 = taskBy(snapshot, "k1");
+  assert.equal(k1.stage, "working");
+  assert.equal(k1.endedAt, 1797886400);
+  assert.equal(k1.segments.at(-1).end, 1797886400);
+  assert.equal(k1.split.total, 86400);
+});
+
+test("unchanged saved history files are not read again until they change", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-history-cache-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  const hook = `import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const original = fsp.readFile;
+globalThis.__historyReads = [];
+fsp.readFile = async (path, ...args) => {
+  if (typeof path === "string" && path.includes("/data/flight-recorder/history/")) globalThis.__historyReads.push(path.slice(path.indexOf("/data/flight-recorder/history/") + "/data/flight-recorder/history/".length));
+  return original.call(fsp, path, ...args);
+};
+syncBuiltinESMExports();`;
+  const storeUrl = new URL("../lib/store.mjs", import.meta.url).href;
+  const script = `import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createHomeStore } from ${JSON.stringify(storeUrl)};
+const home = ${JSON.stringify(home)};
+const now = ${NOW};
+const store = createHomeStore({ home, nowRef: now });
+await store.scan();
+const first = globalThis.__historyReads.length;
+globalThis.__historyReads = [];
+await store.scan();
+const second = globalThis.__historyReads.length;
+await appendFile(join(home, "data", "flight-recorder", "history", "kestrel", "state", "k1.status"), "working [at=" + (now - 100) + "]: extra line\\n");
+await store.scan();
+console.log(JSON.stringify({ first, second, changed: globalThis.__historyReads }));`;
+  const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, "--input-type=module", "-e", script], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(result.status, 0, result.stderr);
+  const counts = JSON.parse(result.stdout.trim());
+  assert.equal(counts.first, 6, "the first scan reads each saved history file once");
+  assert.equal(counts.second, 0, "an unchanged scan does not read saved history files again");
+  assert.deepEqual(counts.changed, ["kestrel/state/k1.status"], "only the changed history file is read again");
 });

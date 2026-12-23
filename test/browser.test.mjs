@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, cp, mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { chmod, cp, mkdtemp, rm, writeFile, unlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/fmhome/", import.meta.url));
 const SERVER_PATH = fileURLToPath(new URL("../server.mjs", import.meta.url));
 const NOW = 1797890000;
+const K1_SAVED_AT = NOW - 7200;
 const SESSION = "fr-e2e";
 
 const axiAvailable = spawnSync("chrome-devtools-axi", ["--version"], { encoding: "utf8", timeout: 15_000 }).status === 0;
@@ -52,6 +53,7 @@ before(async () => {
   if (!axiAvailable) return;
   tmpHome = await mkdtemp(join(tmpdir(), "fr-browser-home-"));
   await cp(FIXTURE_DIR, tmpHome, { recursive: true });
+  await utimes(join(tmpHome, "data", "flight-recorder", "history", "kestrel", "state", "k1.status"), K1_SAVED_AT, K1_SAVED_AT);
   serverProc = spawn(process.execPath, [SERVER_PATH, "--home", tmpHome, "--port", "0", "--now", String(NOW)], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -653,7 +655,7 @@ test("the drawer for a stage-less ticket says so and marks durations unmeasured"
   );
   assert.ok(result.badges.includes("Unknown"), "the stage badge reads Unknown");
   assert.match(result.text, /No measurable window yet/, "the cycle split is unmeasured, not zero");
-  assert.match(result.text, /No timed status events yet/, "the lifetime timeline has no invented segments");
+  assert.match(result.text, /No history was saved for this ticket\./, "the lifetime timeline says no history was saved");
   assert.match(result.text, /No status log for this ticket/, "the status log says it is empty");
   assert.match(result.text, /No meta file for this ticket/, "the meta section says it is empty");
   assert.match(result.text, /unmeasured/, "spend rows keep the unmeasured label");
@@ -1173,4 +1175,111 @@ test("clock refresh keeps the focused cycle link and the board scroll position",
   }`), 10000, "the refreshed board");
   assert.equal(after.scroll, before.scroll);
   assert.equal(after.focused, before.card);
+});
+
+test("saved history fills the lifetime timeline and cycle split for each fixture case", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  const readTimeline = (title, endEpoch = null, startEpoch = null) => waitFor(
+    () => {
+      const r = axiEval(`() => {
+        const drawer = document.querySelector(".fr-drawer");
+        const body = drawer?.querySelector(".fr-drawer__body");
+        if (!body || body.childElementCount === 0) return null;
+        if (drawer.querySelector(".fr-drawer__title")?.textContent !== ${JSON.stringify(title)}) return null;
+        const timing = body.querySelector('[data-timing="timeline"]');
+        if (!timing) return null;
+        if (!timing.querySelector(".fr-timeline__seg") && !timing.querySelector("[data-no-history]")) return null;
+        const fmt = (epoch) => new Date(epoch * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        const segs = [...timing.querySelectorAll(".fr-timeline__seg")];
+        const split = body.querySelector('[data-timing="split"]');
+        return {
+          stages: segs.map((seg) => seg.getAttribute("title").split(":")[0]),
+          titles: segs.map((seg) => seg.getAttribute("title")),
+          range: [...timing.querySelectorAll(".fr-timeline__range span")].map((node) => node.textContent),
+          legend: [...timing.querySelectorAll(".fr-legend__item")].map((node) => node.textContent),
+          timelineText: timing.textContent,
+          splitText: split?.textContent ?? "",
+          headings: [...body.querySelectorAll("h3")].map((node) => node.textContent),
+          logRows: body.querySelectorAll(".fr-log__row").length,
+          expectedStart: ${startEpoch === null ? "null" : `fmt(${startEpoch})`},
+          expectedEnd: ${endEpoch === null ? "null" : `fmt(${endEpoch})`},
+        };
+      }`);
+      return r;
+    },
+    10_000,
+    `the ${title} drawer timeline`,
+  );
+  const openDrawer = async (key) => {
+    axi("open", `${baseUrl}/#/board`);
+    await waitFor(() => axiEval(`() => {
+      const card = [...document.querySelectorAll(".fr-ticket")].find((node) => node.dataset.ticketCard === encodeURIComponent(${JSON.stringify(key)}));
+      if (!card) return null;
+      card.click();
+      return true;
+    }`), 10_000, `the ${key} board card`);
+  };
+
+  await openDrawer("kite-preflight");
+  const local = await readTimeline("kite-preflight", 1797650000, 1797500000);
+  assert.deepEqual(local.stages, ["Working", "Needs you", "Working"], "a finished local ticket uses its own archive");
+  assert.deepEqual(local.range, [local.expectedStart, "total 41h 40m", local.expectedEnd]);
+  assert.ok(local.legend.includes("Needs you 13h 53m"));
+  assert.ok(local.splitText.includes("waiting on captain 13h 53m"));
+  assert.ok(local.splitText.includes("agent 27h 46m"));
+  assert.ok(!local.headings.some((heading) => heading === "Open holds"), "saved history does not add holds");
+  assert.equal(local.logRows, 4, "the drawer shows the saved status log");
+
+  await openDrawer("homes/harrier\u0000l1");
+  const landed = await readTimeline("l1", 1797640000);
+  assert.deepEqual(landed.stages, ["Working"], "a finished secondmate ticket takes history from its home archive");
+  assert.equal(landed.range[2], landed.expectedEnd, "a finished secondmate ticket ends at its last saved event, not now");
+  assert.notEqual(landed.range[2], "now");
+  assert.ok(landed.splitText.includes("agent 38h 53m"));
+
+  await openDrawer("homes/kestrel\u0000k1");
+  const active = await readTimeline("#21 Field rig build", K1_SAVED_AT);
+  assert.deepEqual(active.stages, ["Working", "Paused", "Working"], "an active secondmate ticket uses its saved history");
+  assert.equal(active.range[2], active.expectedEnd, "an active secondmate ticket ends at its history save time, not now");
+  assert.notEqual(active.range[2], "now");
+  assert.ok(active.splitText.includes("agent 21h 36m"));
+  assert.ok(active.splitText.includes("unattributed 1h 23m"));
+
+  await openDrawer("windsock-preflight");
+  const reused = await readTimeline("windsock-preflight", 1797710000);
+  assert.deepEqual(reused.stages, ["Working"], "a reused id uses one file with the newest event and never joins files");
+  assert.equal(reused.range[1], "total 2h 46m");
+  assert.equal(reused.range[2], reused.expectedEnd, "the archive wins a tie on the ending event");
+  assert.ok(!reused.legend.some((item) => item.includes("1d")), "the older run is not joined to the newer run");
+
+  await openDrawer("glider-trim-sweep");
+  const none = await readTimeline("glider-trim-sweep");
+  assert.equal(none.stages.length, 0);
+  assert.match(none.timelineText, /^No history was saved for this ticket\.$/);
+  assert.match(none.splitText, /No measurable window yet/);
+
+  axi("open", `${baseUrl}/#/task/kite-preflight`);
+  const page = await waitFor(() => {
+    const r = axiEval(`() => {
+      if (document.querySelector("#view h1")?.textContent !== "kite-preflight") return null;
+      const timing = document.querySelector('#view [data-timing="timeline"]');
+      if (!timing) return null;
+      const segs = [...timing.querySelectorAll(".fr-timeline__seg")];
+      if (segs.length === 0) return null;
+      const fmt = (epoch) => new Date(epoch * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      return {
+        stages: segs.map((seg) => seg.getAttribute("title").split(":")[0]),
+        right: [...timing.querySelectorAll(".fr-timeline__range span")].at(-1)?.textContent ?? "",
+        expectedEnd: fmt(1797650000),
+        split: document.querySelector('#view [data-timing="split"]')?.textContent ?? "",
+        headings: [...document.querySelectorAll("#view h2")].map((node) => node.textContent),
+      };
+    }`);
+    return r;
+  }, 10_000, "the full ticket page with saved history");
+  assert.deepEqual(page.stages, ["Working", "Needs you", "Working"]);
+  assert.equal(page.right, page.expectedEnd);
+  assert.ok(page.split.includes("agent 27h 46m"));
+  assert.ok(page.headings.includes("Lifetime") && page.headings.includes("Cycle split"));
 });
