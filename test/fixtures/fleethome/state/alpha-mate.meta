@@ -1,0 +1,10 @@
+harness=claude
+model=invented-mate
+kind=secondmate
+mode=secondmate
+window=remote:alpha-mate
+endpoint_task_id=alpha-mate
+home=homes/alpha-mate
+remote_host=box-a
+projects=demo-two
+project=proj/demo-two

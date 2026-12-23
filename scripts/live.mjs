@@ -491,13 +491,17 @@ async function main() {
     if (typeof message.detail !== "string") return;
     const previous = source.tasks[message.id];
     const readAt = nowSec();
+    const metaValue = (value) => typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : null;
     const next = {
       state: message.state,
       source: message.source,
       detail: message.detail.slice(0, 2000),
       readAt,
+      tool: metaValue(message.tool),
+      model: metaValue(message.model),
     };
-    if (previous && previous.state === next.state && previous.source === next.source && previous.detail === next.detail && readAt - previous.readAt < 5) return;
+    if (previous && previous.state === next.state && previous.source === next.source && previous.detail === next.detail
+      && previous.tool === next.tool && previous.model === next.model && readAt - previous.readAt < 5) return;
     source.tasks[message.id] = next;
     recordChange();
   }

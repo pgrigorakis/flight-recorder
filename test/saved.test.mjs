@@ -1,126 +1,155 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveSpendModels } from "../lib/saved.mjs";
+import { resolveSpendValidation } from "../lib/saved.mjs";
 
-const iso = (epoch) => new Date(epoch * 1000).toISOString();
-
-function entry(segments) {
-  const latest = segments.at(-1) ?? {};
-  return { ...latest, segments };
-}
-
-function run(id, epoch, extra = {}) {
-  return { id, status: "completed", created_at: iso(epoch), duration_ms: 1000, ...extra };
-}
-
-const untimedAtlas = { harness: "pi", model: "atlas", effort: "max", source: "data/t/dispatch-resolution.json", since: null, observed_at: 1300 };
-const generationAtlas = { harness: "pi", model: "atlas", effort: "max", source: "state/t.meta", since: 500, spawn_gen: "s500.1", observed_at: 600 };
-const generationNimbus = { harness: "codex", model: "nimbus", effort: "high", source: "state/t.meta", since: 1000, spawn_gen: "s1000.2", observed_at: 1200 };
-
-const cases = [
-  {
-    name: "single untimed profile covers runs without launch times",
-    row: { task: "t", runs: [run("a", 100), run("b", 200)] },
-    segments: [untimedAtlas],
-    expected: { model: "atlas", models: ["atlas"], modelResolved: true, modelUnrecorded: false, runs: ["atlas", "atlas"] },
-  },
-  {
-    name: "single timed profile leaves earlier runs not recorded",
-    row: { task: "t", runs: [run("before", 900), run("after", 1100)] },
-    segments: [generationNimbus],
-    expected: { model: null, models: ["nimbus"], modelResolved: true, modelUnrecorded: true, runs: [null, "nimbus"] },
-  },
-  {
-    name: "no saved model data leaves runs unrecorded",
-    row: { task: "t", runs: [run("a", 100)] },
-    segments: null,
-    expected: { model: null, models: [], modelResolved: false, modelUnrecorded: true, runs: [null] },
-  },
-  {
-    name: "runs after a relaunch do not resolve to the earlier launch when two profiles are saved",
-    row: { task: "t", spawn_gen: "s600.2", runs: [run("relaunched", 650)] },
-    segments: [generationAtlas, { ...untimedAtlas, model: "nimbus", effort: "high" }],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
-  },
-  {
-    name: "an explicit unmatched run generation does not inherit another launch",
-    row: { task: "t", runs: [run("other", 750, { spawn_gen: "s700.2" })] },
-    segments: [generationAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
-  },
-  {
-    name: "an unmatched summary generation does not inherit another launch",
-    row: { task: "t", runs: [], since: iso(750), spawn_gen: "s700.2" },
-    segments: [generationAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [] },
-  },
-  {
-    name: "refreshing an unchanged dispatch observation keeps the generation profile",
-    row: { task: "t", spawn_gen: "s1000.2", runs: [run("after-relaunch", 1250)] },
-    segments: [untimedAtlas, generationNimbus],
-    expected: { model: "nimbus", models: ["nimbus"], modelResolved: true, modelUnrecorded: false, runs: ["nimbus"] },
-  },
-  {
-    name: "a summary with a matching generation keeps the model after a dispatch refresh",
-    row: { task: "t", runs: [], since: iso(1250), spawn_gen: "s1000.2" },
-    segments: [untimedAtlas, generationNimbus],
-    expected: { model: "nimbus", models: ["nimbus"], modelResolved: true, modelUnrecorded: false, runs: [] },
-  },
-  {
-    name: "a run without a generation takes the row generation only after its launch",
-    row: { task: "t", spawn_gen: "s700.2", runs: [run("row-generation", 750)] },
-    segments: [generationAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
-  },
-  {
-    name: "earlier runs keep a saved profile before an unmatched row launch",
-    row: { task: "t", spawn_gen: "s700.2", runs: [run("early", 550), run("late", 750)] },
-    segments: [generationAtlas],
-    expected: { model: null, models: ["atlas"], modelResolved: true, modelUnrecorded: true, runs: ["atlas", null] },
-  },
-  {
-    name: "runs use the latest launch at their start time",
-    row: { task: "t", spawn_gen: "s700.2", runs: [run("early", 550), run("late", 750)] },
-    segments: [generationAtlas, { ...generationNimbus, since: 700, spawn_gen: "s700.2" }],
-    expected: { model: null, models: ["atlas", "nimbus"], modelResolved: true, modelUnrecorded: false, runs: ["atlas", "nimbus"] },
-  },
-  {
-    name: "a run before all known launches cannot use an untimed profile",
-    row: { task: "t", spawn_gen: "s700.2", runs: [run("early", 450)] },
-    segments: [untimedAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
-  },
-  {
-    name: "a run past an unmatched row launch cannot use an untimed profile",
-    row: { task: "t", spawn_gen: "s700.2", runs: [run("late", 750)] },
-    segments: [untimedAtlas],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [null] },
-  },
-  {
-    name: "a delayed summary without a generation does not infer one from time",
-    row: { task: "t", runs: [], recorded_at: iso(1300), since: iso(550) },
-    segments: [generationAtlas, generationNimbus],
-    expected: { model: null, models: [], modelResolved: true, modelUnrecorded: true, runs: [] },
-  },
-];
-
-test("saved model attribution follows recorded generations", () => {
-  for (const item of cases) {
-    const [resolved] = resolveSpendModels([item.row], item.segments ? { t: entry(item.segments) } : {});
-    assert.equal(resolved.model, item.expected.model, `${item.name}: row model`);
-    assert.deepEqual(resolved.models, item.expected.models, `${item.name}: models`);
-    assert.equal(resolved.modelResolved, item.expected.modelResolved, `${item.name}: modelResolved`);
-    assert.equal(resolved.modelUnrecorded, item.expected.modelUnrecorded, `${item.name}: modelUnrecorded`);
-    assert.deepEqual(resolved.runs.map((entryRun) => entryRun.model), item.expected.runs, `${item.name}: run models`);
-  }
+const block = (invocations, duration_ms, input, output, cacheRead = 0, cacheCreation = 0) => ({
+  invocations,
+  duration_ms,
+  input_tokens: { total: input, unknown: 0 },
+  output_tokens: { total: output, unknown: 0 },
+  cache_read_tokens: { total: cacheRead, unknown: 0 },
+  cache_creation_tokens: { total: cacheCreation, unknown: 0 },
 });
 
-test("competing spend generations leave a lone dispatch profile unassigned", () => {
-  const rows = [
-    { task: "t", spawn_gen: "s500.1", runs: [run("early", 550, { spawn_gen: "s500.1" })] },
-    { task: "t", spawn_gen: "s700.2", runs: [] },
-  ];
-  const [early, late] = resolveSpendModels(rows, { t: entry([untimedAtlas]) });
-  assert.equal(early.runs[0].model, null);
-  assert.equal(late.model, null);
+const record = (tool, model, purpose, invocations, duration_ms, input, output, cacheRead = 0, cacheCreation = 0) => ({
+  tool,
+  model,
+  purpose,
+  invocations,
+  duration_ms,
+  input_tokens: { total: input, unknown: 0 },
+  output_tokens: { total: output, unknown: 0 },
+  cache_read_tokens: { total: cacheRead, unknown: 0 },
+  cache_creation_tokens: { total: cacheCreation, unknown: 0 },
+});
+
+const ledgerRow = (extra = {}) => ({
+  task: "t",
+  source: "fixture",
+  recorded_at: "2026-12-20T00:00:00Z",
+  total: block(2, 3000, 150, 30, 90, 15),
+  runs: [
+    { id: "run-a", status: "completed", created_at: "2026-12-20T00:00:00Z", ...block(2, 2000, 100, 20, 60, 10) },
+    { id: "run-b", status: "completed", created_at: "2026-12-20T00:01:00Z", ...block(2, 1000, 50, 10, 30, 5) },
+  ],
+  ...extra,
+});
+
+const sumMetric = (groups, key) => groups.reduce((total, group) => total + (group[key] ?? 0), 0);
+
+test("validation records split one row across tools, models, and purposes and equal ledger totals", () => {
+  const validation = {
+    "run-a": {
+      totals: block(2, 2000, 100, 20, 60, 10),
+      records: [
+        record("pi", "atlas", "review", 1, 1500, 80, 15, 50, 8),
+        record("claude", "nimbus", "lint", 1, 500, 20, 5, 10, 2),
+      ],
+    },
+    "run-b": {
+      totals: block(2, 1000, 50, 10, 30, 5),
+      records: [
+        record("pi", "ember", "review", 1, 600, 30, 6, 20, 3),
+        record("pi", "atlas", "test", 1, 400, 20, 4, 10, 2),
+      ],
+    },
+  };
+  const [row] = resolveSpendValidation([ledgerRow()], validation);
+  const metrics = ["invocations", "durationMs", "tokensIn", "tokensOut", "cacheRead", "cacheCreation"];
+  assert.equal(sumMetric(row.attributions, "invocations"), row.total.invocations);
+  assert.equal(sumMetric(row.attributions, "durationMs"), row.total.duration_ms);
+  assert.equal(sumMetric(row.attributions, "tokensIn"), row.total.input_tokens.total);
+  assert.equal(sumMetric(row.attributions, "tokensOut"), row.total.output_tokens.total);
+  assert.equal(sumMetric(row.attributions, "cacheRead"), row.total.cache_read_tokens.total);
+  assert.equal(sumMetric(row.attributions, "cacheCreation"), row.total.cache_creation_tokens.total);
+  for (const metric of metrics) assert.equal(typeof sumMetric(row.attributions, metric), "number", metric);
+  assert.equal(row.attributions.length, 4);
+  assert.deepEqual(row.runs.map((run) => [run.id, run.model, run.modelResolved]), [
+    ["run-a", null, true],
+    ["run-b", null, true],
+  ]);
+  assert.equal(row.model, null);
+  assert.equal(row.mixed, true);
+  assert.deepEqual(row.models, ["atlas", "nimbus", "ember"]);
+});
+
+test("validation records without a model name stay resolved and show no model name", () => {
+  const validation = {
+    "run-a": {
+      totals: block(1, 2000, 100, 20, 60, 10),
+      records: [record("codex", null, "review", 1, 2000, 100, 20, 60, 10)],
+    },
+  };
+  const row = ledgerRow({ runs: [ledgerRow().runs[0]], total: block(1, 2000, 100, 20, 60, 10) });
+  const [resolved] = resolveSpendValidation([row], validation);
+  assert.equal(resolved.model, null);
+  assert.equal(resolved.modelResolved, true);
+  assert.equal(resolved.modelReason, null);
+  assert.equal(resolved.modelUnrecorded, true);
+  assert.equal(resolved.runs[0].model, null);
+  assert.equal(resolved.runs[0].modelResolved, true);
+  assert.equal(resolved.runs[0].modelReason, null);
+  assert.equal(resolved.attributions[0].resolved, true);
+  assert.equal(resolved.attributions[0].model, null);
+});
+
+test("rows without validation records keep a plain reason and ledger totals", () => {
+  const row = ledgerRow({
+    runs: [],
+    purposes: [
+      { purpose: "review", invocations: 1, duration_ms: 2000, input_tokens: { total: 100 }, output_tokens: { total: 20 }, cache_read_tokens: { total: 60 }, cache_creation_tokens: { total: 10 } },
+      { purpose: "test", invocations: 1, duration_ms: 1000, input_tokens: { total: 50 }, output_tokens: { total: 10 }, cache_read_tokens: { total: 30 }, cache_creation_tokens: { total: 5 } },
+    ],
+  });
+  const [resolved] = resolveSpendValidation([row], {});
+  assert.equal(resolved.model, null);
+  assert.equal(resolved.modelResolved, false);
+  assert.equal(resolved.modelReason, "no validation record");
+  assert.equal(resolved.mixed, false);
+  assert.deepEqual(resolved.models, []);
+  assert.ok(resolved.attributions.length >= 2);
+  assert.ok(resolved.attributions.every((group) => group.reason === "no validation record" && group.resolved === false));
+  assert.equal(sumMetric(resolved.attributions, "invocations"), 2);
+  assert.equal(sumMetric(resolved.attributions, "tokensIn"), 150);
+  assert.equal(sumMetric(resolved.attributions, "tokensOut"), 30);
+  assert.equal(sumMetric(resolved.attributions, "cacheRead"), 90);
+  assert.equal(sumMetric(resolved.attributions, "cacheCreation"), 15);
+});
+
+test("missing validation for one run leaves the rest attributed and keeps the ledger sum", () => {
+  const validation = {
+    "run-a": {
+      totals: block(1, 2000, 100, 20, 60, 10),
+      records: [record("pi", "atlas", "review", 1, 2000, 100, 20, 60, 10)],
+    },
+  };
+  const [resolved] = resolveSpendValidation([ledgerRow()], validation);
+  assert.equal(sumMetric(resolved.attributions, "invocations"), 2);
+  assert.equal(sumMetric(resolved.attributions, "durationMs"), 3000);
+  assert.equal(sumMetric(resolved.attributions, "tokensIn"), 150);
+  assert.equal(sumMetric(resolved.attributions, "tokensOut"), 30);
+  const missing = resolved.attributions.find((group) => group.runId === "run-b");
+  assert.ok(missing);
+  assert.equal(missing.reason, "no validation record");
+  assert.equal(resolved.runs[1].modelReason, "no validation record");
+  assert.equal(resolved.mixed, true);
+  assert.equal(resolved.modelReason, "no validation record");
+});
+
+test("rows with no runs and no validation still explain every metric", () => {
+  const row = {
+    task: "t",
+    source: "fixture",
+    recorded_at: "2026-12-20T00:00:00Z",
+    total: { duration_ms: 5000 },
+    runs: [],
+    purposes: [{ purpose: "fixture", invocations: 0 }],
+  };
+  const [resolved] = resolveSpendValidation([row], {});
+  const fixtureGroup = resolved.attributions.find((group) => group.purpose === "fixture");
+  assert.ok(fixtureGroup);
+  assert.equal(fixtureGroup.invocations, 0);
+  assert.equal(fixtureGroup.durationMs, null);
+  assert.equal(fixtureGroup.tokensIn, null);
+  assert.equal(resolved.modelReason, "no validation record");
 });

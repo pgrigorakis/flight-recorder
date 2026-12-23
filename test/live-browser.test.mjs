@@ -126,7 +126,7 @@ test("real hub and app move a ticket through every phase without reload and reco
       prs: [{ url: prUrl, measured: true, state: "open", head: "abc123", read_at: now, files: ["src/app.js"] }],
     }));
     await writeFileAt(join(viewHome, "data", "backlog.md"), "# Backlog\n\n## Queued\n- [ ] phase - Live phase demo\n");
-    await writeFileAt(join(viewHome, "data", "secondmates.md"), "- studio - Demo mate (host: studio-box; home: homes/studio)\n");
+    await writeFileAt(join(viewHome, "data", "secondmates.md"), "- studio - Demo mate (host: studio-box; root: homes/studio-box/root; home: homes/studio; scope: demo work; projects: demo; added 2026-12-01)\n");
     await writeFileAt(join(viewHome, "state", "secondmate-summary-cache", "s1.json"), JSON.stringify({
       schema: "fm-secondmate-home-summary.v1",
       home: "homes/studio",
@@ -259,7 +259,7 @@ try {
     await measure("working", () => appendFile(statusPath, `working [at=${now}]: implementing the change\n`), "Working");
     await measure("verifying", async () => {
       await writeFile(controlFile, "working|run-step|checks running\n");
-      await writeFile(join(hubHome, "state", "phase.meta"), "kind=ship\n");
+      await writeFile(join(hubHome, "state", "phase.meta"), "kind=ship\nharness=pi\nmodel=demo-phase\n");
       await appendFile(statusPath, `working [at=${now + 1}]: checks started\n`);
     }, "Verifying");
     await measure("needs you", () => appendFile(statusPath, `needs-decision [key=hold-phase] [at=${now + 2}]: approve the demo\n`), "Needs you");
@@ -291,11 +291,22 @@ try {
 
     axiEval(`() => { location.hash = "#/fleet"; return true; }`);
     await waitFor(() => axiEval(`() => {
-      const local = document.querySelector('[data-live-home="local"]');
-      const studio = document.querySelector('[data-live-home="studio"]');
+      const local = document.querySelector('[data-machine="local"]');
+      const studio = document.querySelector('[data-machine="studio-box"]');
       if (!local || !studio) return null;
-      return local.dataset.liveConnected === "true" && studio.dataset.liveConnected === "true";
-    }`), "live home indicators in Fleet");
+      return local.dataset.machineOnline === "true" && studio.dataset.machineOnline === "true";
+    }`), "machine online indicators in Fleet");
+    const worker = await waitFor(() => axiEval(`() => {
+      const node = document.querySelector('[data-machine="local"] [data-worker="phase"]');
+      if (!node) return null;
+      return {
+        tool: node.querySelector("[data-worker-tool]")?.textContent ?? "",
+        model: node.querySelector("[data-worker-model]")?.textContent ?? "",
+        phase: node.querySelector("[data-worker-phase]")?.textContent ?? "",
+        href: node.querySelector("[data-worker-link]")?.getAttribute("href") ?? "",
+      };
+    }`), "local worker metadata in Fleet");
+    assert.deepEqual([worker.tool, worker.model, worker.phase, worker.href], ["pi", "demo-phase", "verifying", "#/task/phase"]);
 
     const localPid = await waitFor(async () => {
       const rows = await childPids(hub.proc.pid);
@@ -304,11 +315,11 @@ try {
     await appendFile(statusPath, `needs-decision [key=hold-drop] [at=${now + 6}]: check after the connection drop\n`);
     process.kill(localPid, "SIGKILL");
     await waitFor(() => axiEval(`() => {
-      const local = document.querySelector('[data-live-home="local"]');
-      const studio = document.querySelector('[data-live-home="studio"]');
+      const local = document.querySelector('[data-machine="local"]');
+      const studio = document.querySelector('[data-machine="studio-box"]');
       if (!local || !studio) return false;
-      return local.dataset.liveConnected === "false" && studio.dataset.liveConnected === "true";
-    }`), "local home shown down while studio stays live", 6000, 80);
+      return local.dataset.machineOnline === "false" && studio.dataset.machineOnline === "true";
+    }`), "local machine shown offline while studio stays online", 6000, 80);
     await waitFor(async () => {
       const res = await fetch(`${server.url}/api/snapshot`);
       const snap = await res.json();
@@ -317,9 +328,9 @@ try {
         && snap.health.errors.some((error) => /local/.test(error.message) && /down/.test(error.message));
     }, "Health naming the down home", 6000, 80);
     await waitFor(() => axiEval(`() => {
-      const local = document.querySelector('[data-live-home="local"]');
-      return local?.dataset.liveConnected === "true";
-    }`), "local home live again", 10_000, 100);
+      const local = document.querySelector('[data-machine="local"]');
+      return local?.dataset.machineOnline === "true";
+    }`), "local machine online again", 10_000, 100);
     axiEval(`() => { location.hash = "#/board"; return true; }`);
     await waitFor(() => axiEval(columnExpr("phase")) === "Needs you", "final Needs you card", 8000, 100);
     await waitFor(async () => {
@@ -340,7 +351,7 @@ try {
       axi("emulate", "--viewport", viewport);
       axi("open", `${server.url}/#/fleet`);
       const layout = await waitFor(() => axiEval(`() => {
-        if (!document.querySelector('[data-live-home="studio"]')) return null;
+        if (!document.querySelector('[data-machine="studio-box"]')) return null;
         return { scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth };
       }`), `Fleet with live links at ${viewport}`);
       assert.ok(layout.scrollW <= layout.innerW, `Fleet does not overflow at ${viewport}`);

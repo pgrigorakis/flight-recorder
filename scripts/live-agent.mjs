@@ -34,6 +34,7 @@ const backlogPath = join(dataDir, "backlog.md");
 
 const statusFiles = new Map();
 const metaFiles = new Map();
+const metaProfiles = new Map();
 let eligibleMetas = new Set();
 let backlogSeen = null;
 let stopping = false;
@@ -219,11 +220,23 @@ async function scanMetas() {
       }
       metaFiles.set(id, { mtimeMs: info.mtimeMs, size: info.size, text });
     }
-    const isSecondmate = text.split("\n").some((line) => line.replace(/\r$/, "").trim() === "kind=secondmate");
+    const lines = text.split("\n").map((line) => line.replace(/\r$/, "").trim());
+    const isSecondmate = lines.includes("kind=secondmate");
+    const valueOf = (key) => {
+      const prefix = `${key}=`;
+      const line = lines.find((item) => item.startsWith(prefix));
+      if (!line) return null;
+      const value = line.slice(prefix.length).trim();
+      return value || null;
+    };
+    metaProfiles.set(id, { tool: valueOf("harness"), model: valueOf("model") });
     if (!isSecondmate) eligible.add(id);
   }
   for (const id of [...metaFiles.keys()]) {
-    if (!names.has(id)) metaFiles.delete(id);
+    if (!names.has(id)) {
+      metaFiles.delete(id);
+      metaProfiles.delete(id);
+    }
   }
   for (const id of eligible) {
     if (!eligibleMetas.has(id) && workerState) wanted.add(id);
@@ -358,6 +371,7 @@ function runWorker(id) {
       if (ok) {
         const parsed = parseWorkerLine(output);
         if (parsed) {
+          const profile = metaProfiles.get(id) ?? { tool: null, model: null };
           send({
             type: "worker",
             id,
@@ -365,6 +379,8 @@ function runWorker(id) {
             source: parsed.source,
             detail: parsed.detail.slice(0, 2000),
             readAt: Math.floor(Date.now() / 1000),
+            tool: profile.tool ?? null,
+            model: profile.model ?? null,
           });
         }
       }

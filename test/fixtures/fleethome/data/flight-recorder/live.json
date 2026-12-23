@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "updatedAt": 1797889995,
+  "sources": {
+    "local": {
+      "connected": true,
+      "lastMessageAt": 1797889995,
+      "tasks": {
+        "alpha-local": {"state": "working", "source": "pane", "detail": "busy with the invented feature", "readAt": 1797889990, "tool": "pi", "model": "invented-local"},
+        "beta-local": {"state": "paused", "source": "pane", "detail": "idle while waiting for the tide", "readAt": 1797889990, "tool": "claude", "model": "invented-claude"}
+      }
+    },
+    "alpha-mate": {
+      "connected": true,
+      "lastMessageAt": 1797889992,
+      "tasks": {
+        "remote-worker": {"state": "working", "source": "run-step", "detail": "validating the invented feature", "readAt": 1797889990, "tool": "claude", "model": "invented-remote"}
+      }
+    },
+    "beta-mate": {
+      "connected": false,
+      "lastMessageAt": 1797889100,
+      "tasks": {}
+    }
+  }
+}

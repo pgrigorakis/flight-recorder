@@ -1,0 +1,262 @@
+{
+  "version": 1,
+  "updated_at": 1797889500,
+  "runs": {
+    "FIXTURE01": {
+      "totals": {
+        "invocations": 9,
+        "duration_ms": 540000,
+        "input_tokens": {
+          "total": 1200000,
+          "unknown": 0
+        },
+        "output_tokens": {
+          "total": 45000,
+          "unknown": 0
+        },
+        "cache_read_tokens": {
+          "total": 900000,
+          "unknown": 0
+        },
+        "cache_creation_tokens": {
+          "total": 150000,
+          "unknown": 0
+        }
+      },
+      "records": [
+        {
+          "tool": "pi",
+          "model": "atlas-7b",
+          "purpose": "housekeeping",
+          "invocations": 1,
+          "duration_ms": 60000,
+          "input_tokens": {
+            "total": 100000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 3000,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 60000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 20000,
+            "unknown": 0
+          }
+        },
+        {
+          "tool": "pi",
+          "model": "atlas-7b",
+          "purpose": "review",
+          "invocations": 3,
+          "duration_ms": 240000,
+          "input_tokens": {
+            "total": 600000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 20000,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 480000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 60000,
+            "unknown": 0
+          }
+        },
+        {
+          "tool": "pi",
+          "model": "atlas-7b",
+          "purpose": "test",
+          "invocations": 2,
+          "duration_ms": 150000,
+          "input_tokens": {
+            "total": 300000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 15000,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 240000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 40000,
+            "unknown": 0
+          }
+        },
+        {
+          "tool": "pi",
+          "model": "atlas-7b",
+          "purpose": "lint",
+          "invocations": 2,
+          "duration_ms": 60000,
+          "input_tokens": {
+            "total": 100000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 4000,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 70000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 20000,
+            "unknown": 0
+          }
+        },
+        {
+          "tool": "pi",
+          "model": "atlas-7b",
+          "purpose": "rebase",
+          "invocations": 1,
+          "duration_ms": 30000,
+          "input_tokens": {
+            "total": 100000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 3000,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 50000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 10000,
+            "unknown": 0
+          }
+        }
+      ]
+    },
+    "FIXTURE-ORPHAN-1": {
+      "totals": {
+        "invocations": 2,
+        "duration_ms": 80000,
+        "input_tokens": {
+          "total": 70000,
+          "unknown": 0
+        },
+        "output_tokens": {
+          "total": 3500,
+          "unknown": 0
+        },
+        "cache_read_tokens": {
+          "total": 35000,
+          "unknown": 0
+        },
+        "cache_creation_tokens": {
+          "total": 7000,
+          "unknown": 0
+        }
+      },
+      "records": [
+        {
+          "tool": "pi",
+          "model": "ember-mini",
+          "purpose": "test",
+          "invocations": 1,
+          "duration_ms": 60000,
+          "input_tokens": {
+            "total": 50000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 2500,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 25000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 5000,
+            "unknown": 0
+          }
+        },
+        {
+          "tool": "pi",
+          "model": "ember-mini",
+          "purpose": "housekeeping",
+          "invocations": 1,
+          "duration_ms": 20000,
+          "input_tokens": {
+            "total": 20000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 1000,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 10000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 2000,
+            "unknown": 0
+          }
+        }
+      ]
+    },
+    "FIXTURE-ORPHAN-2": {
+      "totals": {
+        "invocations": 1,
+        "duration_ms": 40000,
+        "input_tokens": {
+          "total": 30000,
+          "unknown": 0
+        },
+        "output_tokens": {
+          "total": 1500,
+          "unknown": 0
+        },
+        "cache_read_tokens": {
+          "total": 15000,
+          "unknown": 0
+        },
+        "cache_creation_tokens": {
+          "total": 3000,
+          "unknown": 0
+        }
+      },
+      "records": [
+        {
+          "tool": "codex",
+          "model": "cirrus-pro",
+          "purpose": "review",
+          "invocations": 1,
+          "duration_ms": 40000,
+          "input_tokens": {
+            "total": 30000,
+            "unknown": 0
+          },
+          "output_tokens": {
+            "total": 1500,
+            "unknown": 0
+          },
+          "cache_read_tokens": {
+            "total": 15000,
+            "unknown": 0
+          },
+          "cache_creation_tokens": {
+            "total": 3000,
+            "unknown": 0
+          }
+        }
+      ]
+    }
+  }
+}

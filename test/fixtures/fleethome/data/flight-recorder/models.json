@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "updated_at": 1797889980,
+  "tasks": {
+    "alpha-local": {"harness": "pi", "model": "invented-local", "effort": "max", "source": "state/alpha-local.meta", "observed_at": 1797889980, "segments": [{"harness": "pi", "model": "invented-local", "effort": "max", "source": "state/alpha-local.meta", "since": 1797889000, "spawn_gen": "s1797889000.1", "observed_at": 1797889980}]}
+  }
+}

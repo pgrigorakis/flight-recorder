@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { parseModelsData } from "../lib/parse.mjs";
-import { resolveSpendModels } from "../lib/saved.mjs";
 import { createHomeStore } from "../lib/store.mjs";
 
 const COLLECT_PATH = fileURLToPath(new URL("../scripts/collect.mjs", import.meta.url));
@@ -471,19 +470,15 @@ test("collect keeps run models when an unchanged dispatch profile is read after 
   t.after(() => rm(workspace.root, { recursive: true, force: true }));
   await put(workspace.home, "state/task.meta", "model=nimbus\nspawn_gen=s1000.2\n");
   await put(workspace.home, "data/task/dispatch-resolution.json", JSON.stringify({ status: "clear", profile: { model: "atlas" } }));
-  const time = new Date(1250 * 1000).toISOString();
-  const run = { id: "after-relaunch", created_at: time };
   for (const now of [1200, 1300]) {
     const result = await runCollect(workspace, now, {});
     assert.equal(result.status, 0, result.stderr);
     const text = await readFile(join(workspace.home, "data", "flight-recorder", "models.json"), "utf8");
     const { data } = parseModelsData(text, "models.json");
-    const [row, summary] = resolveSpendModels([
-      { task: "task", spawn_gen: "s1000.2", runs: [run] },
-      { task: "task", spawn_gen: "s1000.2", runs: [] },
-    ], data.tasks);
-    assert.equal(row.runs[0].model, "nimbus");
-    assert.equal(summary.model, "nimbus");
+    assert.equal(data.tasks.task.model, "nimbus");
+    assert.equal(data.tasks.task.segments.length, 2);
+    assert.ok(data.tasks.task.segments.some((segment) => segment.model === "atlas" && segment.source === "data/task/dispatch-resolution.json"));
+    assert.ok(data.tasks.task.segments.some((segment) => segment.model === "nimbus" && segment.source === "state/task.meta" && segment.spawn_gen === "s1000.2"));
     await rm(join(workspace.home, "state", "task.meta"), { force: true });
   }
 });

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildTicketSet, buildThinTicket, stageFromBacklogSection, epochFromDateOnly, decodeHoldReason } from "../lib/tickets.mjs";
 import { buildTask, buildWindowInsights } from "../lib/model.mjs";
+import { resolveSpendValidation } from "../lib/saved.mjs";
 
 const NOW = 1797890000;
 const DAY = 86400;
@@ -156,6 +157,7 @@ test("buildTicketSet flags caches older than 24 hours and keeps fresh ones", () 
   assert.equal(stale.secondmate, "stale-mate");
   assert.equal(fresh.stale, false);
   assert.equal(fresh.host, "homes/fresh".split("/").pop(), "an unregistered cache falls back to the home basename");
+  assert.equal(fresh.secondmate, "fresh", "an unregistered cache names its secondmate from the home basename");
 });
 
 test("buildTicketSet maps cached queued holds to stages and expires lapsed holds", () => {
@@ -602,7 +604,7 @@ test("cache hit rates use only paired input and cache-read measurements", () => 
     { task: "paired", source: "fixture", recorded_at: recordedAt, total: { input_tokens: { total: 100 } }, purposes: [{ purpose: "review", input_tokens: { total: 100 } }] },
     { task: "paired", source: "fixture", recorded_at: recordedAt, total: { cache_read_tokens: { total: 40 } }, purposes: [{ purpose: "review", cache_read_tokens: { total: 40 } }] },
   ];
-  const insights = buildWindowInsights([task], rows, now, 7);
+  const insights = buildWindowInsights([task], resolveSpendValidation(rows), now, 7);
   const review = insights.matrix.find((row) => row.purpose === "review");
   assert.equal(review.tokensIn, 200);
   assert.equal(review.cacheRead, 120);
