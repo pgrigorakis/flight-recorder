@@ -1389,6 +1389,33 @@ test("a malformed saved history line is skipped and its other lines still fill t
   assert.equal(snapshot.health.sources.find((source) => source.name === "saved history").ok, false);
 });
 
+test("an unreadable local history file leaves the ticket as it was", async (t) => {
+  if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
+  const home = await mkdtemp(join(tmpdir(), "fr-unreadable-history-"));
+  const archive = "data/orphan-survey/status.log";
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FIXTURE_DIR, home, { recursive: true });
+  await mkdir(join(home, "data", "orphan-survey"), { recursive: true });
+  await writeFile(join(home, archive), "working [at=100]: started\ndone [at=200]: finished\n");
+  await chmod(join(home, archive), 0o000);
+  const unreadable = await createHomeStore({ home, nowRef: NOW }).scan();
+  await rm(join(home, "data", "orphan-survey"), { recursive: true, force: true });
+  const missing = await createHomeStore({ home, nowRef: NOW }).scan();
+  const timeline = (snap) => {
+    const task = taskBy(snap, "orphan-survey");
+    return {
+      historySaved: task.historySaved,
+      startedAt: task.startedAt,
+      endedAt: task.endedAt,
+      segments: task.segments,
+      split: task.split,
+    };
+  };
+  assert.equal(timeline(unreadable).historySaved, false, "an unreadable history file does not count as saved history");
+  assert.deepEqual(timeline(unreadable), timeline(missing));
+  assert.equal(unreadable.health.errors.find((error) => error.file === archive)?.severity, "error");
+});
+
 test("saved history ignores symlinks and reads only regular files inside the history folder", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "fr-symlink-history-"));
   t.after(() => rm(home, { recursive: true, force: true }));
