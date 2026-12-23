@@ -101,7 +101,7 @@ The app reads `data/flight-recorder/live.json`, written by `scripts/live.mjs`. A
 - The task read time is less than 3 minutes old.
 - The live word is `working`. A `run-step` source word gives Verifying; another source word gives Working.
 
-All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary rules decide. An open question to the user (Needs you) always wins. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each live home as live or as the age of its last data.
+All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary rules decide. An open question to the user (Needs you) always wins. A ticket that already shows Verifying keeps Verifying. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each live home as live or as the age of its last data.
 
 ### PR stage
 
