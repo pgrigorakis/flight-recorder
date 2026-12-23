@@ -139,16 +139,16 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.deepEqual(stages, {
     "driftwood-scan": "needs_you",
     "glider-fix": "done",
-    "glider-trim-sweep": "queued",
+    "glider-trim-sweep": "paused",
     "kite-alpha": "needs_you",
     "kite-beta": "working",
-    "kite-followup": "working",
+    "kite-followup": "pr_ci",
     "kite-preflight": "done",
     "old-flight": "done",
-    "old-task": null,
-    "orphan-survey": null,
+    "old-task": "other",
+    "orphan-survey": "other",
     "paper-jam": "queued",
-    "ghost-task": null,
+    "ghost-task": "pr_ci",
     "windsock-main": "done",
     "windsock-preflight": "done",
     c1: "working",
@@ -159,7 +159,7 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
     k1: "working",
     k2: "blocked",
     kq1: "queued",
-    kq2: "needs_you",
+    kq2: "paused",
     kl1: "done",
     "plover-hold": "queued",
     "plover-landed": "done",
@@ -218,15 +218,18 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.equal(followup.startedAt, 1797552000);
 
   const sweep = taskBy(body, "glider-trim-sweep");
-  assert.equal(sweep.stage, "queued");
+  assert.equal(sweep.stage, "paused");
   assert.equal(sweep.holds.length, 1);
   assert.equal(sweep.holds[0].key, "backlog:glider-trim-sweep");
-  assert.equal(sweep.holds[0].stage, "needs_you");
+  assert.equal(sweep.holds[0].stage, "paused");
   assert.equal(sweep.holds[0].at, 1796893200);
+  assert.equal(sweep.holds[0].until, "2027-01-15");
+  assert.equal(sweep.holds[0].text, "fixture");
 
   const orphan = taskBy(body, "orphan-survey");
-  assert.equal(orphan.stage, null);
-  assert.equal(orphan.stageLabel, "Unknown");
+  assert.equal(orphan.stage, "other");
+  assert.equal(orphan.stageLabel, "Other");
+  assert.match(orphan.stageReason, /No status, backlog, or summary/);
   assert.equal(orphan.counts.rounds, 2);
   assert.equal(orphan.counts.unmeasuredRows, 1);
   assert.equal(orphan.split.measured, false);
@@ -1525,7 +1528,7 @@ test("a missing done archive is normal and gives no error", async (t) => {
   await unlink(join(home, "data", "done-archive.md"));
   const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
   assert.equal(snapshot.health.errors.some((error) => error.file === "data/done-archive.md"), false);
-  assert.equal(taskBy(snapshot, "kite-archived").stage, null);
+  assert.equal(taskBy(snapshot, "kite-archived").stage, "other");
 });
 
 test("an unreadable summary file names itself in Health and keeps every other source", async (t) => {

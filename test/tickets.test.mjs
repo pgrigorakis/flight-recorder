@@ -169,7 +169,7 @@ test("buildTicketSet maps cached queued holds to stages and expires lapsed holds
           { id: "cq2", title: "plain item", question: null, blockedBy: [], blockedReason: null, holdReason: null, holdKind: null, holdUntil: null, holdBucket: null, holdAgeDays: 0, captainActionable: false, repo: null, kind: "ops", since: "2026-12-19" },
           { id: "cq3", title: "lapsed hold", question: null, blockedBy: [], blockedReason: null, holdReason: "Old hold", holdKind: "captain", holdUntil: "2026-12-01", holdBucket: null, holdAgeDays: 20, captainActionable: true, repo: null, kind: "ship", since: "2026-11-01" },
         ],
-        holds: [{ id: "cq1", reason: "duplicate", blockedBy: [] }, { id: "cq3", reason: "expired", blockedBy: [] }],
+        holds: [{ id: "cq1", reason: "duplicate", blockedBy: [] }, { id: "cq3", reason: "Old hold", blockedBy: [] }],
       }),
     ],
     backlogSections: [],
@@ -233,7 +233,8 @@ test("buildTicketSet warns on unknown backlog sections and duplicate cache homes
   assert.ok(messages.some((m) => m.includes("Icebox")));
   assert.ok(messages.some((m) => m.includes("duplicate summary cache")));
   const iced = set.tickets.find((t) => t.name === "iced");
-  assert.equal(iced.stage, null, "an unknown section yields no invented stage");
+  assert.equal(iced.stage, "other", "an unknown section yields Other instead of an invented stage");
+  assert.match(iced.stageReason, /Icebox/);
 });
 
 test("buildTicketSet keeps tickets from a readable summary whose records disagree", () => {
@@ -307,7 +308,8 @@ test("buildTicketSet adds uncovered endpoint tickets once and maps their states"
   assert.equal(byName["ep-waiting"].stage, "paused");
   assert.equal(byName["ep-working"].stage, "working");
   assert.equal(byName["ep-parked"].stage, "paused");
-  assert.equal(byName["ep-mystery"].stage, null, "an unexplained state stays Unknown");
+  assert.equal(byName["ep-mystery"].stage, "other", "an unexplained state goes to Other");
+  assert.match(byName["ep-mystery"].stageReason, /sideways/);
   assert.equal(byName["ep-done"].home, "homes/osprey");
   assert.equal(byName["ep-done"].host, "heron");
   assert.equal(byName["ep-done"].secondmate, "osprey");

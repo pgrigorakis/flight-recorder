@@ -931,7 +931,7 @@ test("phone-test pauses use one status line for stage, bar, and split on local a
     const remoteDone = snap.tasks.find((item) => item.name === "remote-done");
     assert.equal(remoteDone.stage, "done");
     assert.notEqual(remoteDone.segments.at(-1)?.stage, "verifying");
-    assert.equal(snap.tasks.find((item) => item.name === "held-phone").stage, "needs_you", "an open decision wins over Verifying");
+    assert.equal(snap.tasks.find((item) => item.name === "held-phone").stage, "verifying", "a running wait-job check is Verifying before the future date hold");
     for (const id of ["archived-pause", "archived-phone"]) {
       const task = snap.tasks.find((item) => item.name === id);
       assert.equal(task.stage, "done", "an old archived pause never moves a finished ticket");
@@ -991,20 +991,20 @@ test("a summary written after a wait-job pause keeps stage, bar, and split align
   }
 });
 
-test("an ordinary saved pause leaves a local in-flight ticket stage unchanged", async () => {
+test("an ordinary saved pause moves a local in-flight ticket to Paused", async () => {
   const home = await tempDir("fr-local-pause-");
   try {
     await mkdir(join(home, "state"), { recursive: true });
     await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] local-paused - Ordinary pause fixture\n");
     await writeFileAt(join(home, "data", "local-paused", "status.log"), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: idle\n`);
     const snap = await createHomeStore({ home, nowRef: NOW }).scan();
-    assert.equal(snap.tasks.find((item) => item.name === "local-paused").stage, "working");
+    assert.equal(snap.tasks.find((item) => item.name === "local-paused").stage, "paused");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("an ordinary saved pause leaves a summary ticket stage unchanged", async () => {
+test("an ordinary saved pause moves a summary ticket to Paused when its line is newest", async () => {
   const home = await tempDir("fr-summary-pause-");
   try {
     await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
@@ -1019,10 +1019,80 @@ test("an ordinary saved pause leaves a summary ticket stage unchanged", async ()
     await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-paused.status"),
       `working [at=${NOW - 200}]: start\npaused [at=${NOW - 100}]: idle\n`);
     const snap = await createHomeStore({ home, nowRef: NOW }).scan();
-    assert.equal(snap.tasks.find((item) => item.name === "remote-paused").stage, "working");
+    assert.equal(snap.tasks.find((item) => item.name === "remote-paused").stage, "paused");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("an open keyed question survives a pause and a fresh working pane until resolved", async (t) => {
+  const home = await tempDir("fr-live-open-question-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = join(home, "state", "trim.status");
+  const entries = `needs-decision [key=trim] [at=${NOW - 30}]: Which trim?\npaused [at=${NOW - 20}]: waiting\n`;
+  await writeFileAt(path, entries);
+  await writeFileAt(join(home, LIVE_REL), liveDoc({
+    local: {
+      connected: true,
+      lastMessageAt: NOW,
+      tasks: { trim: { state: "working", source: "pane", detail: "busy", readAt: NOW } },
+    },
+  }));
+  const store = createHomeStore({ home, nowRef: NOW });
+  const task = (await store.scan()).tasks.find(({ name }) => name === "trim");
+  assert.equal(task.live.fresh, true);
+  assert.equal(task.stage, "needs_you");
+  assert.deepEqual(task.holds.map(({ key }) => key), ["trim"]);
+  await writeFileAt(path, `${entries}resolved [key=trim] [at=${NOW - 10}]: Decision made\n`);
+  assert.equal((await store.scan()).tasks.find(({ name }) => name === "trim").stage, "working");
+});
+
+test("an unkeyed question is open while it is the latest status line", async (t) => {
+  const home = await tempDir("fr-live-open-unkeyed-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = join(home, "state", "trim.status");
+  await writeFileAt(path, `working [at=${NOW - 30}]: start\nneeds-decision [at=${NOW - 20}]: Which trim?\n`);
+  const store = createHomeStore({ home, nowRef: NOW });
+  assert.equal((await store.scan()).tasks.find(({ name }) => name === "trim").stage, "needs_you");
+  await writeFileAt(path, `working [at=${NOW - 30}]: start\nneeds-decision [at=${NOW - 20}]: Which trim?\nworking [at=${NOW - 10}]: done deliberating\n`);
+  assert.equal((await store.scan()).tasks.find(({ name }) => name === "trim").stage, "working");
+});
+
+test("a fresh working pane preserves Paused and Blocked tickets", async (t) => {
+  const home = await tempDir("fr-live-dated-hold-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, "state"), { recursive: true });
+  await writeFileAt(join(home, "data", "backlog.md"), [
+    "# Backlog",
+    "## Queued",
+    "- [ ] tide-watch - Wait for the tide (kind: ops) (since 2026-12-01) (hold-until: 2027-01-15)",
+    "- [ ] trim-watch - Trim fixture (kind: ops) (since 2026-12-01) (hold: QnJva2VuIGZpeHR1cmU=) (hold-kind: blocked)",
+    "",
+  ].join("\n"));
+  const scan = async (now, source) => {
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: now,
+        tasks: Object.fromEntries(["tide-watch", "trim-watch"].map((id) => [id, { state: "working", source, detail: "busy", readAt: now }])),
+      },
+    }, now));
+    const snapshot = await createHomeStore({ home, nowRef: now }).scan();
+    return Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
+  };
+  const { "tide-watch": paused, "trim-watch": blocked } = await scan(NOW, "pane");
+  assert.equal(blocked.live.fresh, true);
+  assert.equal(blocked.stage, "blocked");
+  assert.equal(blocked.holds[0].text, "Broken fixture");
+  assert.equal(paused.live.fresh, true);
+  assert.equal(paused.stage, "paused");
+  assert.equal(paused.holds[0].until, "2027-01-15");
+  const { "tide-watch": verifying } = await scan(NOW, "run-step");
+  assert.equal(verifying.stage, "verifying");
+  assert.equal(verifying.holds[0].until, "2027-01-15");
+  const { "tide-watch": expired } = await scan(Date.parse("2027-01-16T00:00:00Z") / 1000, "pane");
+  assert.equal(expired.stage, "working");
+  assert.deepEqual(expired.holds, []);
 });
 
 test("a paused phone-test line follows ordinary pause worker precedence after it expires", async () => {

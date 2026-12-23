@@ -191,7 +191,8 @@ test("the board uses the full window width and Needs you stays visible at 1440px
         if (!board) return null;
         const main = document.getElementById("view");
         const boardRect = board.getBoundingClientRect();
-        const needsYou = board.querySelectorAll(".fr-col")[4];
+        const needsYou = [...board.querySelectorAll(".fr-col")].find((col) => col.querySelector(".fr-col__head")?.textContent.includes("Needs you"));
+        if (!needsYou) return null;
         const rect = needsYou.getBoundingClientRect();
         return {
           colCount: board.querySelectorAll(".fr-col").length,
@@ -207,7 +208,7 @@ test("the board uses the full window width and Needs you stays visible at 1440px
     5_000,
     "board columns",
   );
-  assert.equal(result.colCount, 10);
+  assert.equal(result.colCount, 8, "empty Verifying and Failed columns stay hidden");
   assert.ok(result.mainWidth >= result.windowWidth - 8, `board main spans the window (${result.mainWidth} of ${result.windowWidth})`);
   assert.ok(result.needsYouRight <= result.viewportRight + 1, `Needs you is fully visible (${result.needsYouRight} <= ${result.viewportRight})`);
   assert.equal(result.headOverflowCount, 0, "no column head badge runs over its column border");
@@ -418,11 +419,14 @@ test("the board states what it hides", async (t) => {
       const r = axiEval(`() => {
         const note = document.querySelector(".fr-board__note");
         const cards = [...document.querySelectorAll(".fr-ticket__title")].map((n) => n.textContent);
-        const doneCol = document.querySelectorAll(".fr-col")[7];
-        if (!note || !doneCol) return null;
+        const columns = [...document.querySelectorAll(".fr-col")];
+        const doneCol = columns.find((col) => col.querySelector(".fr-col__head")?.textContent.includes("Done/Merged"));
+        const otherCol = columns.find((col) => col.querySelector(".fr-col__head")?.textContent.includes("Other"));
+        if (!note || !doneCol || !otherCol) return null;
         return {
           note: note.textContent,
           doneCount: doneCol.querySelector(".fr-col__count")?.textContent ?? "",
+          otherCount: otherCol.querySelector(".fr-col__count")?.textContent ?? "",
           hasOrphan: cards.includes("orphan-survey"),
           hasOldFlight: cards.includes("old-flight"),
         };
@@ -433,9 +437,10 @@ test("the board states what it hides", async (t) => {
     "the board note",
   );
   assert.match(result.note, /1 older done ticket hidden/);
-  assert.match(result.note, /3 tickets without a stage/);
+  assert.doesNotMatch(result.note, /without a stage/);
   assert.equal(result.doneCount, "8", "the Done column shows the 8 recent or undated done tickets");
-  assert.equal(result.hasOrphan, false, "stage-less tickets stay out of the board");
+  assert.equal(result.otherCount, "2", "stage-less tickets without an open PR show in Other with a reason");
+  assert.equal(result.hasOrphan, true, "stage-less tickets stay on the board in Other");
   assert.equal(result.hasOldFlight, false, "done tickets older than 7 days stay out of the board");
 });
 
@@ -660,9 +665,10 @@ test("the drawer for a stage-less ticket says so and marks durations unmeasured"
     10_000,
     "the orphan-survey drawer",
   );
-  assert.ok(result.badges.includes("Unknown"), "the stage badge reads Unknown");
+  assert.ok(result.badges.includes("Other"), "the stage badge reads Other");
   assert.match(result.text, /No measurable window yet/, "the cycle split is unmeasured, not zero");
-  assert.match(result.text, /No history was saved for this ticket\./, "the lifetime timeline says no history was saved");
+  assert.match(result.text, /Reason: .*No status, backlog, or summary/, "Other carries its reason");
+  assert.match(result.text, /Not started yet/, "an unstarted ticket says it has not started");
   assert.match(result.text, /No status log for this ticket/, "the status log says it is empty");
   assert.match(result.text, /No meta file for this ticket/, "the meta section says it is empty");
   assert.match(result.text, /unmeasured/, "spend rows keep the unmeasured label");
@@ -1166,7 +1172,7 @@ test("clock refresh keeps the focused cycle link and the board scroll position",
       scroll: board.scrollLeft,
       card: card.dataset.ticketCard,
       hidden: Number(holder.dataset.hiddenDone),
-      done: Number(doc.querySelector("[data-done-toggle]")?.textContent.split(" ")[1]),
+      done: Number(Number((doc.querySelector("[data-done-toggle]")?.textContent ?? "").replace(/[^0-9]/g, ""))),
     };
   }`), 10000, "the board before the tick");
   assert.ok(before.scroll > 0, "the board is scrolled sideways");
@@ -1184,7 +1190,7 @@ test("clock refresh keeps the focused cycle link and the board scroll position",
       scroll: doc.querySelector(".fr-board")?.scrollLeft ?? null,
       focused: doc.activeElement?.dataset?.ticketCard ?? null,
       hidden: Number(holder.dataset.hiddenDone),
-      done: Number(doc.querySelector("[data-done-toggle]")?.textContent.split(" ")[1]),
+      done: Number(Number((doc.querySelector("[data-done-toggle]")?.textContent ?? "").replace(/[^0-9]/g, ""))),
     };
   }`), 10000, "the refreshed board");
   assert.equal(after.scroll, before.scroll);
@@ -1204,7 +1210,7 @@ test("saved history fills the lifetime timeline and cycle split for each fixture
         if (drawer.querySelector(".fr-drawer__title")?.textContent !== ${JSON.stringify(title)}) return null;
         const timing = body.querySelector('[data-timing="timeline"]');
         if (!timing) return null;
-        if (!timing.querySelector(".fr-timeline__seg") && !timing.querySelector("[data-no-history]")) return null;
+        if (!timing.querySelector(".fr-timeline__seg") && !timing.querySelector("[data-no-history]") && !timing.querySelector("[data-not-started]")) return null;
         const fmt = (epoch) => new Date(epoch * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
         const segs = [...timing.querySelectorAll(".fr-timeline__seg")];
         const split = body.querySelector('[data-timing="split"]');
@@ -1279,7 +1285,7 @@ test("saved history fills the lifetime timeline and cycle split for each fixture
   await openDrawer("glider-trim-sweep");
   const none = await readTimeline("glider-trim-sweep");
   assert.equal(none.stages.length, 0);
-  assert.match(none.timelineText, /^No history was saved for this ticket\.$/);
+  assert.match(none.timelineText, /^Not started yet$/);
   assert.match(none.splitText, /No measurable window yet/);
 
   axi("open", `${baseUrl}/#/task/kite-preflight`);
@@ -1405,7 +1411,7 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
         };
         return { prCi: inColumn("PR/CI"), done: inColumn("Done/Merged") };
       }`), 10_000, `the board columns at ${viewport}`);
-      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
+      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-rework", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
       assert.deepEqual(columns.done, ["lantern-closed", "lantern-merged", "lantern-merged-untimed", "lantern-plain", "lantern-ready", "lantern-unknown-backlog", "lantern-unknown-merged", "moth-landed-closed", "moth-landed-unknown"]);
 
       for (const [name, stage, note, bar, end] of [
@@ -1479,9 +1485,9 @@ test("the done toggle hides and shows done tickets on the board", async (t) => {
   assert.equal(shown.stored, null, "no preference is stored before the first toggle");
   assert.equal(shown.doneColumn, true);
   assert.ok(shown.doneCards.length > 0, "the fixture carries done tickets");
-  assert.match(shown.text, new RegExp(`Done ${shown.doneCards.length}`));
-  assert.match(shown.label, /Hide done tickets/);
-  assert.equal(Number(shown.count.split(" ")[0]), shown.cardCount + shown.unknown, "the count covers the cards plus the stage-less tickets the note lists");
+  assert.match(shown.text, new RegExp(`^Hide Done \\(${shown.doneCards.length}\\)$`));
+  assert.equal(shown.label, null, "the accessible name is the visible text");
+  assert.equal(Number(shown.count.split(" ")[0]), shown.cardCount, "the count covers every visible card");
   assert.equal(shown.overflow, false);
 
   axiEval(`() => { document.querySelector("[data-done-toggle]").click(); return true; }`);
@@ -1490,6 +1496,7 @@ test("the done toggle hides and shows done tickets on the board", async (t) => {
     return result && result.pressed === "true" ? result : null;
   }, 10_000, "the board with done hidden");
   assert.equal(hidden.doneColumn, false, "the Done column drops out");
+  assert.match(hidden.text, new RegExp(`^Show Done \\(${shown.doneCards.length}\\)$`));
   assert.equal(hidden.columnCount, shown.columnCount - 1);
   assert.equal(hidden.doneCards.length, 0);
   assert.equal(hidden.cardCount, shown.cardCount - shown.doneCards.length);
@@ -1684,5 +1691,67 @@ process.on("SIGTERM", () => {
     proxy.kill("SIGTERM");
     await new Promise((resolve) => proxy.once("exit", resolve));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("closed menu labels keep their descenders and show a clear chevron at 1440px and 375px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["1440x900x1", "375x812x1"]) {
+    axi("emulate", "--viewport", viewport);
+    axi("open", `${baseUrl}/#/board`);
+    const result = await waitFor(() => axiEval(`() => {
+      const triggers = [...document.querySelectorAll("[data-menu-trigger]")];
+      if (triggers.length !== 4) return null;
+      return triggers.map((trigger) => {
+        const value = trigger.querySelector(".fr-menu__value");
+        const caret = trigger.querySelector(".fr-menu__caret");
+        const style = getComputedStyle(value);
+        const caretRect = caret.getBoundingClientRect();
+        return {
+          menu: trigger.dataset.menuTrigger,
+          text: value.textContent,
+          fontSize: parseFloat(style.fontSize),
+          lineHeight: parseFloat(style.lineHeight),
+          clientHeight: value.clientHeight,
+          scrollHeight: value.scrollHeight,
+          rectHeight: value.getBoundingClientRect().height,
+          caretWidth: caretRect.width,
+          caretHeight: caretRect.height,
+          chevronBorder: parseFloat(getComputedStyle(caret, "::before").borderRightWidth),
+        };
+      });
+    }`), 10_000, `the closed menus at ${viewport}`);
+    for (const menu of result) {
+      assert.ok(menu.lineHeight >= menu.fontSize * 1.2, `${menu.menu} line height gives room for descenders at ${viewport}`);
+      assert.ok(menu.clientHeight >= menu.lineHeight - 1, `${menu.menu} text box keeps the full line at ${viewport} (${menu.clientHeight} vs ${menu.lineHeight})`);
+      assert.ok(menu.scrollHeight <= menu.clientHeight + 1, `${menu.menu} label is not clipped at ${viewport}`);
+      assert.ok(menu.rectHeight >= menu.lineHeight - 1, `${menu.menu} label keeps its full height at ${viewport}`);
+      assert.ok(menu.caretWidth >= 10 && menu.caretHeight >= 10, `${menu.menu} chevron has a clear size at ${viewport}`);
+      assert.ok(menu.chevronBorder >= 1.5, `${menu.menu} chevron uses a visible stroke at ${viewport}`);
+    }
+  }
+});
+
+test("the drawer Open full page button keeps its normal height at 1440px and 375px", async (t) => {
+  skipIfNoAxi(t);
+  for (const viewport of ["1440x900x1", "375x812x1"]) {
+    axi("emulate", "--viewport", viewport);
+    axi("open", `${baseUrl}/#/board?task=plover-hold&taskHome=homes%2Fplover`);
+    const result = await waitFor(() => axiEval(`() => {
+      const drawer = document.querySelector(".fr-drawer");
+      const body = drawer?.querySelector(".fr-drawer__body");
+      if (!body || body.childElementCount === 0) return null;
+      const link = [...body.querySelectorAll("a")].find((node) => node.textContent === "Open full page");
+      const close = drawer.querySelector(".fr-drawer__close");
+      if (!link || !close) return null;
+      return {
+        linkHeight: link.getBoundingClientRect().height,
+        closeHeight: close.getBoundingClientRect().height,
+        display: getComputedStyle(link).display,
+      };
+    }`), 10_000, `the plover-hold drawer at ${viewport}`);
+    assert.ok(result.linkHeight >= 36, `Open full page keeps its normal height at ${viewport} (${result.linkHeight})`);
+    assert.ok(Math.abs(result.linkHeight - result.closeHeight) <= 1, `Open full page matches the drawer button height at ${viewport}`);
+    assert.ok(result.display.includes("flex"), `Open full page stays a flex button at ${viewport}`);
   }
 });

@@ -10,19 +10,23 @@ const VIEWS = [
   { id: "health", label: "Health" },
 ];
 
-const STAGE_ORDER = ["queued", "working", "verifying", "pr_ci", "needs_you", "blocked", "paused", "done", "failed", "other"];
-const STAGE_LABEL = {
-  queued: "Queued",
-  working: "Working",
-  verifying: "Verifying",
-  pr_ci: "PR/CI",
-  needs_you: "Needs you",
-  blocked: "Blocked",
-  paused: "Paused",
-  done: "Done/Merged",
-  failed: "Failed",
-  other: "Other",
-};
+const AUTO_HIDE_EMPTY_STAGES = new Set(["verifying", "failed", "other"]);
+
+function stageOrder() {
+  return state.snap?.stageOrder ?? [];
+}
+
+function stageRule(stage) {
+  return state.snap?.rules?.find((rule) => rule.id === stage) ?? null;
+}
+
+function stageLabelOf(stage) {
+  return stageRule(stage)?.label ?? stage;
+}
+
+function stageExplanationOf(stage) {
+  return stageRule(stage)?.explanation ?? "";
+}
 const STAGE_COLOR = {
   queued: "#e7d6ae",
   working: "#2f6b4f",
@@ -57,6 +61,11 @@ const state = {
   palette: { open: false, query: "", cursor: 0 },
   activityFilter: { task: "", verdict: "all" },
   hideDone: false,
+  menu: null,
+  openRule: null,
+  openRuleHash: null,
+  focusMenuTrigger: null,
+  focusRuleStage: null,
 };
 
 function nowSec() {
@@ -154,7 +163,7 @@ function stageBadge(stage) {
   if (!stage) return el("span", { class: "fm-badge fm-badge--neutral", text: "Unknown" });
   return el(
     "span",
-    { class: `fm-badge fm-badge--${STAGE_BADGE[stage] ?? "neutral"}`, text: STAGE_LABEL[stage] ?? stage },
+    { class: `fm-badge fm-badge--${STAGE_BADGE[stage] ?? "neutral"}`, text: stageLabelOf(stage) },
   );
 }
 
@@ -274,7 +283,7 @@ function filterTasks(tasks, query) {
     if (query.host && task.host !== query.host) return false;
     if (query.harness && (task.harness ?? "unknown") !== query.harness) return false;
     if (query.state === "unknown") {
-      if (task.stage !== null) return false;
+      if (task.stage !== "other" && task.stage !== null) return false;
     } else if (query.state && task.stage !== query.state) {
       return false;
     }
@@ -441,9 +450,66 @@ function modelDataNote(task) {
   return null;
 }
 
+function blockerNode(blockerId, home = "local") {
+  const key = keyFor(blockerId, home);
+  const target = state.snap?.tasks.find((task) => task.key === key) ?? null;
+  if (!target) return el("span", { class: "fr-blocker", "data-blocker": blockerId, text: blockerId });
+  const label = target.displayName ?? target.name ?? blockerId;
+  return el("a", {
+    class: "fr-blocker fr-blocker--link",
+    href: taskHref(key),
+    "data-blocker": blockerId,
+    title: label,
+    onclick: (event) => event.stopPropagation(),
+    text: label,
+  });
+}
+
+function waitingReasonNodes(reason, home = "local") {
+  const nodes = [];
+  if (reason.until) nodes.push(el("span", { class: "fr-wait__until", "data-until": reason.until, text: `Until ${reason.until}` }));
+  if (reason.text) {
+    const text = reason.text;
+    nodes.push(el("span", { class: "fr-wait__text", text: text.length > 240 ? `${text.slice(0, 240)}…` : text }));
+  }
+  if (Array.isArray(reason.blockers) && reason.blockers.length > 0) {
+    nodes.push(
+      el(
+        "span",
+        { class: "fr-wait__blockers", "data-blockers": reason.blockers.join(",") },
+        "Waiting for ",
+        ...reason.blockers.flatMap((id, index) => [index > 0 ? ", " : "", blockerNode(id, home)]),
+      ),
+    );
+  }
+  return nodes.flatMap((node, index) => index === 0 ? [node] : [el("span", { class: "fr-wait__sep", text: " · " }), node]);
+}
+
+function pauseReasonNode(task) {
+  if (!task.pauseReason) return null;
+  return el("div", { class: "fr-ticket__wait", "data-pause-reason": true }, ...waitingReasonNodes(task.pauseReason));
+}
+
+function ticketWaitingNode(task) {
+  if (!["paused", "blocked", "needs_you"].includes(task.stage)) return null;
+  const holds = task.holds.filter((hold) => hold.stage === task.stage || hold.until || (hold.blockers?.length ?? 0) > 0);
+  if (holds.length === 0) return null;
+  return el(
+    "div",
+    { class: "fr-ticket__wait", "data-waiting-reason": task.stage },
+    ...holds.slice(0, 2).flatMap((hold, index) => [
+      index > 0 ? el("span", { class: "fr-wait__sep", text: " · " }) : null,
+      ...waitingReasonNodes(hold, task.home),
+    ]),
+  );
+}
+
 function ticketCard(task, query) {
   const selected = queryTaskKey(query) === task.key;
   const badges = [];
+  if (task.waitingForPhones) {
+    badges.push(el("span", { class: "fm-badge fm-badge--info", "data-waiting-for-phones": "true", text: "waiting for phones" }));
+  }
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
   if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
   else if (task.host !== "local") badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.host }));
@@ -455,13 +521,24 @@ function ticketCard(task, query) {
   }
   if (task.counts.rounds > 0) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: `${task.counts.rounds} runs` }));
   const pr = prCompact(task);
+  const waiting = ticketWaitingNode(task);
+  const reason = task.stage === "other" && task.stageReason ? el("div", { class: "fr-ticket__reason", "data-stage-reason": "true", text: `Reason: ${task.stageReason}` }) : null;
+  const open = () => setQuery(selected ? { task: null, taskHome: null } : taskQuery(task));
   return el(
-    "button",
+    "div",
     {
       class: `fr-ticket${selected ? " is-selected" : ""}`,
-      type: "button",
+      role: "button",
+      tabindex: "0",
       "data-ticket-card": encodeURIComponent(task.key),
-      onclick: () => setQuery(selected ? { task: null, taskHome: null } : taskQuery(task)),
+      onclick: open,
+      onkeydown: (event) => {
+        if (event.target.closest("a,button")) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          open();
+        }
+      },
       "aria-pressed": selected ? "true" : "false",
     },
     el(
@@ -471,27 +548,249 @@ function ticketCard(task, query) {
       task.stageSince ? ageSpan(task.stageSince) : null,
     ),
     el("div", { class: "fr-ticket__sub", text: task.model ?? task.kind ?? "no meta yet" }),
+    pauseReasonNode(task),
+    waiting,
+    reason,
     el("div", { class: "fr-ticket__badges" }, ...badges),
     pr ? el("div", { class: "fr-ticket__pr" }, pr) : null,
     task.lastEvent ? el("div", { class: "fr-ticket__excerpt", text: task.lastEvent.text }) : null,
   );
 }
 
-function filterToolbar(countLabel, doneCount) {
+function uniqueSorted(values) {
+  return [...new Set(values.filter(Boolean))].sort();
+}
+
+function menuConfig(name) {
   const snap = state.snap;
+  const placeholders = { project: "All projects", host: "All hosts", harness: "All harnesses", state: "All stages" };
+  const options = [{ value: "", label: placeholders[name] }];
+  if (name === "project") {
+    for (const value of uniqueSorted(snap.projects.map((project) => project.name).concat(snap.tasks.map((task) => task.projectName)))) {
+      options.push({ value, label: value });
+    }
+  } else if (name === "host") {
+    for (const value of uniqueSorted(snap.tasks.map((task) => task.host))) options.push({ value, label: value });
+  } else if (name === "harness") {
+    for (const value of uniqueSorted(snap.tasks.map((task) => task.harness))) options.push({ value, label: value });
+  } else if (name === "state") {
+    for (const stage of stageOrder()) options.push({ value: stage, label: stageLabelOf(stage) });
+  }
+  return { name, options };
+}
+
+function menuOptionId(name, index) {
+  return `fr-menu-option-${name}-${index}`;
+}
+
+function selectedMenuIndex(name, config) {
+  const current = state.route.query[name] ?? "";
+  const index = config.options.findIndex((option) => option.value === current);
+  return index === -1 ? 0 : index;
+}
+
+function removeMenuPortal() {
+  for (const node of document.querySelectorAll("[data-menu-portal]")) node.remove();
+}
+
+function syncMenuTriggers() {
+  for (const trigger of document.querySelectorAll("[data-menu-trigger]")) {
+    const name = trigger.dataset.menuTrigger;
+    const open = state.menu?.name === name;
+    trigger.setAttribute("aria-expanded", open ? "true" : "false");
+    trigger.classList.toggle("is-open", open);
+    if (open && state.menu) trigger.setAttribute("aria-activedescendant", menuOptionId(name, state.menu.activeIndex));
+    else trigger.removeAttribute("aria-activedescendant");
+  }
+}
+
+function renderMenuPortal() {
+  removeMenuPortal();
+  if (!state.menu) {
+    syncMenuTriggers();
+    return;
+  }
+  const { name } = state.menu;
+  const trigger = document.querySelector(`[data-menu-trigger="${name}"]`);
+  if (!trigger) {
+    state.menu = null;
+    syncMenuTriggers();
+    return;
+  }
+  const config = menuConfig(name);
+  state.menu.activeIndex = Math.min(Math.max(0, state.menu.activeIndex), config.options.length - 1);
+  const currentValue = state.route.query[name] ?? "";
+  const list = el(
+    "div",
+    {
+      class: "fr-menu",
+      id: `fr-menu-list-${name}`,
+      role: "listbox",
+      tabindex: "-1",
+      "data-menu-portal": name,
+      "aria-labelledby": trigger.id,
+    },
+    ...config.options.map((option, index) =>
+      el(
+        "div",
+        {
+          class: `fr-menu__option${index === state.menu.activeIndex ? " is-active" : ""}`,
+          id: menuOptionId(name, index),
+          role: "option",
+          "aria-selected": option.value === currentValue ? "true" : "false",
+          "data-value": option.value,
+          onmousedown: (event) => event.preventDefault(),
+          onclick: () => selectMenuOption(name, option.value),
+        },
+        el("span", { class: "fr-menu__label", text: option.label }),
+      ),
+    ),
+  );
+  document.body.append(list);
+  const rect = trigger.getBoundingClientRect();
+  const viewportW = window.innerWidth;
+  const viewportH = window.innerHeight;
+  const width = Math.min(Math.max(rect.width, 160), Math.max(120, viewportW - 16));
+  const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportW - width - 8));
+  list.style.width = `${width}px`;
+  list.style.left = `${left}px`;
+  const below = viewportH - rect.bottom - 12;
+  const above = rect.top - 12;
+  const natural = list.scrollHeight;
+  const placeBelow = below >= Math.min(natural, 160) || below >= above;
+  const maxHeight = Math.max(72, Math.min(520, placeBelow ? below : above));
+  list.style.maxHeight = `${maxHeight}px`;
+  if (placeBelow) list.style.top = `${Math.round(rect.bottom + 4)}px`;
+  else list.style.bottom = `${Math.round(viewportH - rect.top + 4)}px`;
+  list.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
+  syncMenuTriggers();
+}
+
+function openMenu(name) {
+  const config = menuConfig(name);
+  state.menu = {
+    name,
+    activeIndex: selectedMenuIndex(name, config),
+    typeahead: "",
+    typeaheadAt: 0,
+    hash: location.hash,
+  };
+  renderMenuPortal();
+}
+
+function closeMenu(refocus = false) {
+  const name = state.menu?.name ?? null;
+  state.menu = null;
+  removeMenuPortal();
+  syncMenuTriggers();
+  if (refocus && name) document.querySelector(`[data-menu-trigger="${name}"]`)?.focus({ preventScroll: true });
+}
+
+function selectMenuOption(name, value) {
+  state.menu = null;
+  removeMenuPortal();
+  syncMenuTriggers();
+  state.focusMenuTrigger = name;
+  setQuery({ [name]: value || null });
+  document.querySelector(`[data-menu-trigger="${name}"]`)?.focus({ preventScroll: true });
+}
+
+function menuKeydown(event, name) {
+  if (event.key === "Tab") {
+    closeMenu(false);
+    return;
+  }
+  const open = state.menu?.name === name;
+  if (event.key === "Escape") {
+    if (open) {
+      event.preventDefault();
+      closeMenu(true);
+    }
+    return;
+  }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+    event.preventDefault();
+    if (!open) openMenu(name);
+    const config = menuConfig(name);
+    const last = config.options.length - 1;
+    if (event.key === "Home") state.menu.activeIndex = 0;
+    else if (event.key === "End") state.menu.activeIndex = last;
+    else if (event.key === "ArrowDown" && open) state.menu.activeIndex = Math.min(last, state.menu.activeIndex + 1);
+    else if (event.key === "ArrowUp" && open) state.menu.activeIndex = Math.max(0, state.menu.activeIndex - 1);
+    state.menu.typeahead = "";
+    renderMenuPortal();
+    return;
+  }
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    if (!open) {
+      openMenu(name);
+      return;
+    }
+    const config = menuConfig(name);
+    const choice = config.options[state.menu.activeIndex];
+    if (choice) selectMenuOption(name, choice.value);
+    return;
+  }
+  if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (!open) openMenu(name);
+    const now = performance.now();
+    const previous = state.menu.typeahead && now - state.menu.typeaheadAt < 700 ? state.menu.typeahead : "";
+    const buffer = previous + event.key.toLowerCase();
+    state.menu.typeahead = buffer;
+    state.menu.typeaheadAt = now;
+    const config = menuConfig(name);
+    const total = config.options.length;
+    const start = previous === "" ? state.menu.activeIndex + 1 : state.menu.activeIndex;
+    let found = -1;
+    for (let step = 0; step < total; step += 1) {
+      const index = (start + step) % total;
+      if (config.options[index].label.toLowerCase().startsWith(buffer)) {
+        found = index;
+        break;
+      }
+    }
+    if (found !== -1) state.menu.activeIndex = found;
+    event.preventDefault();
+    renderMenuPortal();
+  }
+}
+
+function menuControl(name) {
+  const config = menuConfig(name);
+  const current = state.route.query[name] ?? "";
+  const selected = config.options.find((option) => option.value === current) ?? config.options[0];
+  const open = state.menu?.name === name;
+  return el(
+    "button",
+    {
+      type: "button",
+      class: `fr-menu__trigger${open ? " is-open" : ""}`,
+      id: `fr-menu-trigger-${name}`,
+      "data-menu-trigger": name,
+      "aria-haspopup": "listbox",
+      "aria-expanded": open ? "true" : "false",
+      "aria-controls": `fr-menu-list-${name}`,
+      "aria-activedescendant": open && state.menu ? menuOptionId(name, state.menu.activeIndex) : null,
+      onclick: (event) => {
+        event.stopPropagation();
+        if (state.menu?.name === name) closeMenu(true);
+        else {
+          openMenu(name);
+          event.currentTarget.focus({ preventScroll: true });
+        }
+      },
+      onkeydown: (event) => menuKeydown(event, name),
+    },
+    el("span", { class: "fr-menu__value", text: selected.label }),
+    el("span", { class: "fr-menu__caret", "aria-hidden": "true" }),
+  );
+}
+
+function filterToolbar(countLabel, doneCount) {
   const query = state.route.query;
-  const unique = (values) => [...new Set(values.filter(Boolean))].sort();
-  const projects = unique(snap.projects.map((p) => p.name).concat(snap.tasks.map((t) => t.projectName)));
-  const hosts = unique(snap.tasks.map((t) => t.host));
-  const harnesses = unique(snap.tasks.map((t) => t.harness));
-  const select = (name, label, options) =>
-    el(
-      "select",
-      { class: "fr-select", "aria-label": label, onchange: (event) => setQuery({ [name]: event.target.value || null }) },
-      el("option", { value: "", text: label }),
-      ...options.map((option) => el("option", { value: option, text: option, selected: query[name] === option ? "selected" : null })),
-    );
   const active = Object.keys(query).some((key) => key !== "task" && key !== "taskHome");
+  const doneText = `${state.hideDone ? "Show" : "Hide"} Done (${doneCount})`;
   return el(
     "div",
     { class: "fr-toolbar" },
@@ -501,17 +800,10 @@ function filterToolbar(countLabel, doneCount) {
       el("button", { type: "button", class: state.route.view === "board" ? "is-on" : null, text: "Board", onclick: () => switchMode("board") }),
       el("button", { type: "button", class: state.route.view === "list" ? "is-on" : null, text: "List", onclick: () => switchMode("list") }),
     ),
-    select("project", "All projects", projects),
-    select("host", "All hosts", hosts),
-    select("harness", "All harnesses", harnesses),
-    select(
-      "state",
-      "All stages",
-      [
-        ...STAGE_ORDER.filter((stage) => snap.tasks.some((task) => task.stage === stage)),
-        ...(snap.tasks.some((task) => task.stage === null) ? ["unknown"] : []),
-      ],
-    ),
+    menuControl("project"),
+    menuControl("host"),
+    menuControl("harness"),
+    menuControl("state"),
     active ? el("button", { class: "fm-btn fm-btn--sm fm-btn--ghost", type: "button", text: "Clear filters", onclick: () => setQuery({ project: null, host: null, harness: null, state: null }) }) : null,
     el(
       "button",
@@ -520,8 +812,7 @@ function filterToolbar(countLabel, doneCount) {
         class: "fm-btn fm-btn--sm fm-btn--ghost",
         "data-done-toggle": "",
         "aria-pressed": state.hideDone ? "true" : "false",
-        "aria-label": state.hideDone ? "Show done tickets" : "Hide done tickets",
-        text: `Done ${doneCount}`,
+        text: doneText,
         onclick: toggleHideDone,
       },
     ),
@@ -560,6 +851,45 @@ function switchMode(mode) {
   location.hash = `#/${mode}${qs ? `?${qs}` : ""}`;
 }
 
+function toggleColumnRule(stage) {
+  state.openRule = state.openRule === stage ? null : stage;
+  state.openRuleHash = state.openRule ? location.hash : null;
+  state.focusRuleStage = stage;
+  render();
+}
+
+function closeColumnRule(refocus = false) {
+  const stage = state.openRule;
+  state.openRule = null;
+  state.openRuleHash = null;
+  state.focusRuleStage = refocus ? stage : null;
+  render();
+}
+
+function columnRuleButton(stage, label) {
+  const open = state.openRule === stage;
+  return el("button", {
+    type: "button",
+    class: "fr-col__rule",
+    "data-stage-rule": stage,
+    "aria-expanded": open ? "true" : "false",
+    "aria-controls": `fr-col-rule-${stage}`,
+    "aria-label": `Rule for ${label}`,
+    title: `Rule for ${label}`,
+    text: "?",
+    onclick: (event) => {
+      event.stopPropagation();
+      toggleColumnRule(stage);
+    },
+    onkeydown: (event) => {
+      if (event.key === "Escape" && open) {
+        event.preventDefault();
+        closeColumnRule(true);
+      }
+    },
+  });
+}
+
 function boardView() {
   const query = state.route.query;
   const snap = state.snap;
@@ -569,31 +899,50 @@ function boardView() {
   const boardTasks = tasks.filter((task) => !isOldDone(task));
   const doneCount = boardTasks.filter((task) => task.stage === "done").length;
   const visibleTasks = state.hideDone ? boardTasks.filter((task) => task.stage !== "done") : boardTasks;
-  const unknownCount = visibleTasks.filter((task) => task.stage === null).length;
-  const stages = state.hideDone ? STAGE_ORDER.filter((stage) => stage !== "done") : STAGE_ORDER;
+  const baseStages = state.hideDone ? stageOrder().filter((stage) => stage !== "done") : stageOrder();
+  const stages = baseStages.filter((stage) => !AUTO_HIDE_EMPTY_STAGES.has(stage) || query.state === stage || visibleTasks.some((task) => task.stage === stage));
   const byStage = stages.map((stage) => [stage, visibleTasks.filter((task) => task.stage === stage)]);
   const template = byStage
     .map(([, stageTasks]) => (stageTasks.length > 0 ? "minmax(208px, 1fr)" : "minmax(180px, 0.5fr)"))
     .join(" ");
-  const columns = byStage.map(([stage, stageTasks]) =>
-    el(
+  const columns = byStage.map(([stage, stageTasks]) => {
+    const label = stageLabelOf(stage);
+    const open = state.openRule === stage;
+    return el(
       "div",
-      { class: `fr-col${stageTasks.length === 0 ? " fr-col--empty" : ""}` },
+      { class: `fr-col${stageTasks.length === 0 ? " fr-col--empty" : ""}`, "data-stage-column": stage },
       el(
         "div",
-        { class: "fr-col__head" },
-        stageBadge(stage),
-        el("span", { class: "fr-col__count", text: String(stageTasks.length) }),
+        { class: "fr-col__headwrap" },
+        el(
+          "div",
+          { class: "fr-col__head" },
+          stageBadge(stage),
+          el(
+            "span",
+            { class: "fr-col__meta" },
+            el("span", { class: "fr-col__count", text: String(stageTasks.length) }),
+            columnRuleButton(stage, label),
+          ),
+        ),
+        open
+          ? el(
+              "div",
+              { class: "fr-col__rulepop", id: `fr-col-rule-${stage}`, "data-stage-explanation": stage, role: "note" },
+              el("strong", { text: label }),
+              el("p", { text: stageExplanationOf(stage) }),
+            )
+          : null,
       ),
       el("div", { class: "fr-col__cards" }, ...stageTasks.map((task) => ticketCard(task, query))),
-    ),
-  );
+    );
+  });
   const notes = [];
   if (hiddenDone > 0) notes.push(`${hiddenDone} older done ticket${hiddenDone === 1 ? "" : "s"} hidden — the board shows Done from the last 7 days`);
-  if (unknownCount > 0) notes.push(`${unknownCount} ticket${unknownCount === 1 ? "" : "s"} without a stage — open List to see them`);
+  const boardKey = [hiddenDone, ...byStage.map(([stage, stageTasks]) => `${stage}:${stageTasks.length}`)].join("|");
   return el(
     "div",
-    { "data-hidden-done": hiddenDone },
+    { "data-hidden-done": hiddenDone, "data-board-key": boardKey },
     viewHead("Fleet board", "Board", "Every ticket by stage. Click a ticket for its lifetime drawer."),
     filterToolbar(`${visibleTasks.length} of ${snap.tasks.length} tickets`, doneCount),
     notes.length > 0 ? el("p", { class: "fr-board__note", text: notes.join(" · ") }) : null,
@@ -616,7 +965,7 @@ function listView() {
       "tr",
       { onclick: () => setQuery(taskQuery(task)) },
       el("td", { "data-label": "Task" }, el("strong", { class: "mono", text: task.name })),
-      el("td", { "data-label": "Stage" }, stageBadge(task.stage)),
+      el("td", { "data-label": "Stage" }, stageBadge(task.stage), task.stage === "other" && task.stageReason ? el("div", { class: "fr-ticket__reason", "data-stage-reason": "true", text: task.stageReason }) : null),
       el("td", { "data-label": "Stage age", class: "nowrap" }, task.stageSince ? ageSpan(task.stageSince, "fr-meta-mono") : "—"),
       el("td", { "data-label": "Project", text: task.projectName ?? "—" }),
       el("td", { "data-label": "Host", text: task.host }),
@@ -664,7 +1013,8 @@ function inboxView() {
   const decisions = [];
   for (const mate of snap.fleet.secondmates) {
     for (const hold of [...(mate.record?.holds ?? []), ...(mate.extraHolds ?? [])]) {
-      decisions.push({ mate, text: hold.text, at: hold.at, source: "status log" });
+      const text = hold.text ?? (hold.blockers?.length ? `Waiting for ${hold.blockers.join(", ")}` : "held");
+      decisions.push({ mate, text, at: hold.at, source: "status log" });
     }
     for (const decision of mate.extraDecisions ?? []) {
       decisions.push({ mate, text: decision.question ?? decision.title ?? "open decision", at: decision.at, source: "summary cache" });
@@ -686,7 +1036,7 @@ function inboxView() {
           stageBadge(hold.stage),
         ),
         el("div", { class: "fr-hold__key", text: hold.key }),
-        el("div", { class: "fr-hold__text", text: hold.text.length > 280 ? `${hold.text.slice(0, 280)}…` : hold.text }),
+        el("div", { class: "fr-hold__text" }, ...waitingReasonNodes(hold, splitKey(hold.ticketKey).home)),
       ),
       el(
         "div",
@@ -795,14 +1145,16 @@ function fitTimelineLabels() {
 
 function gantt(task) {
   const segments = task.segments ?? [];
+  const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
   if (task.startedAt === null || segments.length === 0) {
     if (task.historySaved === false) {
-      return el("div", {}, el("p", { class: "fr-panel__note", "data-no-history": true, text: "No history was saved for this ticket." }));
+      if (task.stage === "done") {
+        return el("div", {}, el("p", { class: "fr-panel__note", "data-no-history": true, text: "No history was saved for this ticket." }));
+      }
+      return el("div", {}, el("p", { class: "fr-panel__note", "data-not-started": true, text: "Not started yet" }));
     }
-    const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
-    return el("div", {}, emptyState("No timed status events yet", "Stage durations appear once the status log carries timestamps."), verificationNote);
+    return el("div", {}, emptyState("No measurable time in the saved history"), verificationNote);
   }
-  const verificationNote = task.verificationMeasured ? null : el("p", { class: "fr-panel__note", text: "Verification time not measured." });
   const start = task.startedAt;
   const end = start + task.split.total;
   const span = end - start;
@@ -811,7 +1163,7 @@ function gantt(task) {
     "div",
     { class: "fr-timeline__lane", role: "group", "aria-label": `Lifetime timeline for ${task.name}` },
     ...segments.map((seg) => {
-      const label = STAGE_LABEL[seg.stage] ?? seg.stage;
+      const label = stageLabelOf(seg.stage);
       const share = ((seg.end - seg.start) / span) * 100;
       const description = `${label}: ${fmtAge(seg.end - seg.start)}`;
       const segment = el("div", {
@@ -879,7 +1231,7 @@ function gantt(task) {
           "span",
           { class: "fr-legend__item" },
           el("span", { class: "fr-legend__swatch", style: { background: STAGE_COLOR[seg.stage] ?? "#9c8a6c" } }),
-          `${STAGE_LABEL[seg.stage] ?? seg.stage} ${fmtAge(seg.end - seg.start)}`,
+          `${stageLabelOf(seg.stage)} ${fmtAge(seg.end - seg.start)}`,
         ),
       ),
     ),
@@ -940,22 +1292,37 @@ function getDetail(key) {
     });
 }
 
-function statusLogRows(entries, limit = null) {
+function openPrUrlSet(prFiles) {
+  return new Set((prFiles ?? []).filter((entry) => entry.measured && entry.state === "open").map((entry) => entry.url.toLowerCase()));
+}
+
+function statusEntryReferencesOpenPr(entry, openUrls) {
+  const text = [entry.text, entry.key, entry.corr, ...(entry.extras ?? [])].filter(Boolean).join(" ");
+  for (const match of text.matchAll(/https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/gi)) {
+    const url = match[0].replace(/[.,;:!?]+$/, "").toLowerCase();
+    if (openUrls.has(url)) return true;
+  }
+  return false;
+}
+
+function statusLogRows(entries, limit = null, openUrls = new Set()) {
   const rows = limit ? entries.slice(-limit) : entries;
-  return rows.map((entry) =>
-    el(
+  return rows.map((entry) => {
+    const stateWord = entry.state === "progress" ? "working" : entry.state;
+    const badgeStage = stateWord === "done" && openUrls.size > 0 && statusEntryReferencesOpenPr(entry, openUrls) ? "pr_ci" : stateWord;
+    return el(
       "div",
-      { class: "fr-log__row" },
+      { class: "fr-log__row", "data-log-state": entry.state },
       el("span", { class: "fr-log__time", text: entry.at ? fmtEpoch(entry.at) : `line ${entry.lineNo}` }),
-      stageBadge(entry.state === "progress" ? "working" : entry.state),
+      stageBadge(badgeStage),
       el(
         "span",
         { class: "fr-log__text" },
         entry.key ? el("span", { class: "fr-log__key", text: `key=${entry.key}` }) : null,
         entry.text,
       ),
-    ),
-  );
+    );
+  });
 }
 
 function sourceInfoRows(info) {
@@ -972,7 +1339,9 @@ function sourceInfoRows(info) {
 
 function taskPage(detail) {
   const { task, entries, meta, spendRows, outcomes } = detail;
+  const openUrls = openPrUrlSet(detail.prFiles);
   const badges = [];
+  if (task.waitingForPhones) badges.push(el("span", { class: "fm-badge fm-badge--info", "data-waiting-for-phones": "true", text: "waiting for phones" }));
   if (task.projectName) badges.push(el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName }));
   if (task.secondmate) badges.push(el("span", { class: "fm-badge fm-badge--info", text: task.secondmate }));
   else badges.push(el("span", { class: `fm-badge fm-badge--${task.host === "local" ? "online" : "info"}`, text: task.host }));
@@ -1037,6 +1406,10 @@ function taskPage(detail) {
     ),
     el("div", { class: "fr-ticket__badges", style: { marginBottom: "18px" } }, ...badges),
     prStatusNote(task),
+    pauseReasonNode(task),
+    task.stage === "other" && task.stageReason
+      ? el("p", { class: "fr-panel__note fr-panel__note--warn", "data-stage-reason": "true", text: `Reason: ${task.stageReason}` })
+      : null,
     task.asOf
       ? el(
           "div",
@@ -1094,7 +1467,7 @@ function taskPage(detail) {
           "div",
           { class: "fr-section" },
           el("div", { class: "fr-section__head" }, el("h2", { text: "Open holds" })),
-          el("div", { class: "fr-holdlist" }, ...task.holds.map((hold) => holdCardMini(hold))),
+          el("div", { class: "fr-holdlist" }, ...task.holds.map((hold) => holdCardMini(hold, task.home))),
         )
       : null,
     el(
@@ -1113,7 +1486,7 @@ function taskPage(detail) {
         { class: "fr-panel" },
         entries.length === 0
           ? el("p", { class: "fr-panel__note", text: "No status log for this ticket. Its stage and holds come from the sources listed above; durations are unmeasured." })
-          : el("div", { class: "fr-log" }, ...statusLogRows(entries)),
+          : el("div", { class: "fr-log" }, ...statusLogRows(entries, null, openUrls)),
       ),
     ),
     el(
@@ -1144,7 +1517,9 @@ function taskPage(detail) {
   );
 }
 
-function holdCardMini(hold) {
+function holdCardMini(hold, home = "local") {
+  const reasonNodes = waitingReasonNodes(hold, home);
+  if (reasonNodes.length === 0 && hold.text) reasonNodes.push(el("span", { class: "fr-wait__text", text: hold.text.length > 200 ? `${hold.text.slice(0, 200)}…` : hold.text }));
   return el(
     "div",
     { class: "fr-hold" },
@@ -1152,7 +1527,7 @@ function holdCardMini(hold) {
       "div",
       { class: "fr-hold__main" },
       el("div", { class: "fr-hold__key", text: hold.key }),
-      el("div", { class: "fr-hold__text", text: hold.text.length > 200 ? `${hold.text.slice(0, 200)}…` : hold.text }),
+      el("div", { class: "fr-hold__text" }, ...reasonNodes),
     ),
     el(
       "div",
@@ -1245,6 +1620,7 @@ function pairedCachePct(rows) {
 
 function drawerBody(detail) {
   const { task, entries, meta, spendRows } = detail;
+  const openUrls = openPrUrlSet(detail.prFiles);
   const measuredRows = spendRows.filter((row) => row.measured);
   const tokensIn = sumRecorded(measuredRows.map((row) => row.total.input_tokens?.total));
   const tokensOut = sumRecorded(measuredRows.map((row) => row.total.output_tokens?.total));
@@ -1254,6 +1630,7 @@ function drawerBody(detail) {
       { class: "fr-ticket__badges" },
       stageBadge(task.stage),
       task.stageSince ? ageSpan(task.stageSince) : null,
+      ...(task.waitingForPhones ? [el("span", { class: "fm-badge fm-badge--info", "data-waiting-for-phones": "true", text: "waiting for phones" })] : []),
       ...(task.projectName ? [el("span", { class: "fm-badge fm-badge--neutral", text: task.projectName })] : []),
       ...(task.secondmate
         ? [el("span", { class: "fm-badge fm-badge--info", text: task.secondmate })]
@@ -1262,6 +1639,10 @@ function drawerBody(detail) {
       ...(task.stale ? [el("span", { class: "fm-badge fm-badge--warn", text: "stale summary" })] : []),
     ),
     prStatusNote(task),
+    pauseReasonNode(task),
+    task.stage === "other" && task.stageReason
+      ? el("p", { class: "fr-panel__note fr-panel__note--warn", "data-stage-reason": "true", text: `Reason: ${task.stageReason}` })
+      : null,
     el(
       "div",
       { class: "fr-stats", style: { gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", marginBottom: 0 } },
@@ -1273,7 +1654,7 @@ function drawerBody(detail) {
     ),
     el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Lifetime" }), ticketTiming(task, "timeline"), prFilesDetail(detail.prFiles)),
     el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Cycle split" }), ticketTiming(task, "split")),
-    task.holds.length ? el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Open holds" }), el("div", { class: "fr-holdlist" }, ...task.holds.map(holdCardMini))) : null,
+    task.holds.length ? el("div", {}, el("h3", { class: "fm-sign fm-sign--muted", text: "Open holds" }), el("div", { class: "fr-holdlist" }, ...task.holds.map((hold) => holdCardMini(hold, task.home)))) : null,
     el(
       "div",
       {},
@@ -1307,7 +1688,7 @@ function drawerBody(detail) {
       el("h3", { class: "fm-sign fm-sign--muted", text: "Status log (last 25)" }),
       entries.length === 0
         ? el("p", { class: "fr-panel__note", text: "No status log for this ticket." })
-        : el("div", { class: "fr-log" }, ...statusLogRows(entries, 25)),
+        : el("div", { class: "fr-log" }, ...statusLogRows(entries, 25, openUrls)),
     ),
     el(
       "div",
@@ -1619,7 +2000,7 @@ function fleetView() {
       el(
         "div",
         { class: "fr-hostcard__stages" },
-        ...Object.entries(host.stages).map(([stage, count]) => el("span", { class: "fm-badge fm-badge--neutral", text: `${STAGE_LABEL[stage] ?? stage} ${count}` })),
+        ...Object.entries(host.stages).map(([stage, count]) => el("span", { class: "fm-badge fm-badge--neutral", text: `${stageLabelOf(stage)} ${count}` })),
       ),
       host.secondmates.length
         ? el("div", { class: "fr-ticket__sub", style: { marginTop: "10px" }, text: `secondmates: ${host.secondmates.join(", ")}` })
@@ -2041,7 +2422,7 @@ function activityView() {
       "div",
       { class: "fr-toolbar" },
       el("input", {
-        class: "fr-select",
+        class: "fr-search",
         type: "search",
         placeholder: "filter by task…",
         value: filter.task,
@@ -2182,7 +2563,12 @@ function updateBoardScrollAffordance() {
 
 function render() {
   if (!state.snap) return;
+  if (state.openRule && state.openRuleHash !== location.hash) {
+    state.openRule = null;
+    state.openRuleHash = null;
+  }
   state.route = parseHash();
+  if (state.menu && state.menu.hash !== location.hash) closeMenu(false);
   for (const link of document.querySelectorAll(".fr-navlinks a")) {
     link.classList.toggle("is-active", link.dataset.route === state.route.view || (state.route.view === "task" && link.dataset.route === "board"));
   }
@@ -2225,6 +2611,20 @@ function render() {
   updateAges();
   updateBoardScrollAffordance();
   fitTimelineLabels();
+  if (state.menu) {
+    renderMenuPortal();
+    document.querySelector(`[data-menu-trigger="${state.menu.name}"]`)?.focus({ preventScroll: true });
+  } else {
+    removeMenuPortal();
+  }
+  if (state.focusMenuTrigger) {
+    document.querySelector(`[data-menu-trigger="${state.focusMenuTrigger}"]`)?.focus({ preventScroll: true });
+    state.focusMenuTrigger = null;
+  }
+  if (state.focusRuleStage) {
+    document.querySelector(`[data-stage-rule="${state.focusRuleStage}"]`)?.focus({ preventScroll: true });
+    state.focusRuleStage = null;
+  }
 }
 
 function paletteResults(query) {
@@ -2407,7 +2807,7 @@ async function refreshClock() {
     const board = document.querySelector("[data-hidden-done]");
     if (board) {
       const replacement = boardView();
-      if (replacement.dataset.hiddenDone !== board.dataset.hiddenDone) {
+      if (replacement.dataset.boardKey !== board.dataset.boardKey) {
         const previousWrap = board.querySelector(".fr-board-wrap");
         const scroll = previousWrap.querySelector(".fr-board")?.scrollLeft ?? 0;
         const wrap = replacement.querySelector(".fr-board-wrap");
@@ -2420,6 +2820,7 @@ async function refreshClock() {
         const note = replacement.querySelector(".fr-board__note");
         if (note) wrap.before(note);
         board.dataset.hiddenDone = replacement.dataset.hiddenDone;
+        board.dataset.boardKey = replacement.dataset.boardKey;
         updateBoardScrollAffordance();
       }
     }
@@ -2472,6 +2873,12 @@ window.addEventListener("resize", () => {
   fitTimelineLabels();
 });
 window.addEventListener("keydown", globalKeys);
+document.addEventListener("pointerdown", (event) => {
+  if (state.menu) {
+    const target = event.target;
+    if (!target.closest?.(".fr-menu") && !target.closest?.(`[data-menu-trigger="${state.menu.name}"]`)) closeMenu(false);
+  }
+});
 if (document.fonts?.ready) {
   document.fonts.ready.then(() => fitTimelineLabels());
   document.fonts.addEventListener?.("loadingdone", () => fitTimelineLabels());
