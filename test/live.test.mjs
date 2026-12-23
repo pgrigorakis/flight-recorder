@@ -931,7 +931,7 @@ test("phone-test pauses use one status line for stage, bar, and split on local a
     const remoteDone = snap.tasks.find((item) => item.name === "remote-done");
     assert.equal(remoteDone.stage, "done");
     assert.notEqual(remoteDone.segments.at(-1)?.stage, "verifying");
-    assert.equal(snap.tasks.find((item) => item.name === "held-phone").stage, "needs_you", "an open decision wins over Verifying");
+    assert.equal(snap.tasks.find((item) => item.name === "held-phone").stage, "verifying", "a running wait-job check is Verifying before the future date hold");
     for (const id of ["archived-pause", "archived-phone"]) {
       const task = snap.tasks.find((item) => item.name === id);
       assert.equal(task.stage, "done", "an old archived pause never moves a finished ticket");
@@ -991,20 +991,20 @@ test("a summary written after a wait-job pause keeps stage, bar, and split align
   }
 });
 
-test("an ordinary saved pause leaves a local in-flight ticket stage unchanged", async () => {
+test("an ordinary saved pause moves a local in-flight ticket to Paused", async () => {
   const home = await tempDir("fr-local-pause-");
   try {
     await mkdir(join(home, "state"), { recursive: true });
     await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] local-paused - Ordinary pause fixture\n");
     await writeFileAt(join(home, "data", "local-paused", "status.log"), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: idle\n`);
     const snap = await createHomeStore({ home, nowRef: NOW }).scan();
-    assert.equal(snap.tasks.find((item) => item.name === "local-paused").stage, "working");
+    assert.equal(snap.tasks.find((item) => item.name === "local-paused").stage, "paused");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("an ordinary saved pause leaves a summary ticket stage unchanged", async () => {
+test("an ordinary saved pause moves a summary ticket to Paused when its line is newest", async () => {
   const home = await tempDir("fr-summary-pause-");
   try {
     await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
@@ -1019,7 +1019,7 @@ test("an ordinary saved pause leaves a summary ticket stage unchanged", async ()
     await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-paused.status"),
       `working [at=${NOW - 200}]: start\npaused [at=${NOW - 100}]: idle\n`);
     const snap = await createHomeStore({ home, nowRef: NOW }).scan();
-    assert.equal(snap.tasks.find((item) => item.name === "remote-paused").stage, "working");
+    assert.equal(snap.tasks.find((item) => item.name === "remote-paused").stage, "paused");
   } finally {
     await rm(home, { recursive: true, force: true });
   }

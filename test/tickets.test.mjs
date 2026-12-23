@@ -233,7 +233,8 @@ test("buildTicketSet warns on unknown backlog sections and duplicate cache homes
   assert.ok(messages.some((m) => m.includes("Icebox")));
   assert.ok(messages.some((m) => m.includes("duplicate summary cache")));
   const iced = set.tickets.find((t) => t.name === "iced");
-  assert.equal(iced.stage, null, "an unknown section yields no invented stage");
+  assert.equal(iced.stage, "other", "an unknown section yields Other instead of an invented stage");
+  assert.match(iced.stageReason, /Icebox/);
 });
 
 test("buildTicketSet keeps tickets from a readable summary whose records disagree", () => {
@@ -307,7 +308,8 @@ test("buildTicketSet adds uncovered endpoint tickets once and maps their states"
   assert.equal(byName["ep-waiting"].stage, "paused");
   assert.equal(byName["ep-working"].stage, "working");
   assert.equal(byName["ep-parked"].stage, "paused");
-  assert.equal(byName["ep-mystery"].stage, null, "an unexplained state stays Unknown");
+  assert.equal(byName["ep-mystery"].stage, "other", "an unexplained state goes to Other");
+  assert.match(byName["ep-mystery"].stageReason, /sideways/);
   assert.equal(byName["ep-done"].home, "homes/osprey");
   assert.equal(byName["ep-done"].host, "heron");
   assert.equal(byName["ep-done"].secondmate, "osprey");
