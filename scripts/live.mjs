@@ -236,11 +236,16 @@ async function main() {
       .then(async () => {
         if (Object.values(doc.sources).some((source) => Object.keys(source.inbox).length > 0)) {
           const inboxes = Object.fromEntries(Object.keys(doc.sources).map((id) => [id, Object.create(null)]));
-          await ticketStore.scan({
-            liveDataOverride: doc,
-            onReopen: (source, id, at) => { inboxes[source][id] = at; },
-          });
-          for (const [id, inbox] of Object.entries(inboxes)) doc.sources[id].inbox = inbox;
+          try {
+            await ticketStore.scan({
+              liveDataOverride: doc,
+              onSteering: (source, id, at) => { inboxes[source][id] = at; },
+            });
+            for (const [id, inbox] of Object.entries(inboxes)) doc.sources[id].inbox = inbox;
+          } catch (err) {
+            log(`cannot project steering times: ${err.message}`);
+            for (const source of Object.values(doc.sources)) delete source.inbox;
+          }
         }
         await writeJsonAtomic(flightDir, "live.json", doc);
       })

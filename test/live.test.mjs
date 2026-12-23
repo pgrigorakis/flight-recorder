@@ -794,26 +794,26 @@ test("a latest paused wait-job line shows Verifying while its until time has not
     await mkdir(join(home, "data"), { recursive: true });
     const iso = (epoch) => new Date(epoch * 1000).toISOString();
     const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
-    await status("t-future", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 600)}: waiting for the phone test\n`);
+    await status("t-future", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 5)}: waiting for the phone test\n`);
     await status("t-no-until", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 100}]: waiting for the job\n`);
     await status("t-passed", `working [at=${NOW - 300}]: start\npaused [wait=job] [at=${NOW - 300}] until ${iso(NOW - 60)}: waiting\n`);
     await status("t-nowait", `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: idle\n`);
-    await status("t-bracket", `working [at=${NOW - 300}]: start\npaused [wait=job] [until=${iso(NOW + 600)}] [at=${NOW - 100}]: waiting\n`);
+    await status("t-bracket", `working [at=${NOW - 300}]: start\npaused [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 100}]: waiting\n`);
     await status("t-superseded", `paused [wait=job] [at=${NOW - 300}]: waiting\nworking [at=${NOW - 50}]: back\n`);
     await status("t-question", `paused [wait=job] [at=${NOW - 300}]: waiting\nneeds-decision [key=k1] [at=${NOW - 50}]: decide?\n`);
-    await status("t-hold", `needs-decision [key=k2] [at=${NOW - 300}]: decide?\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 600)}: waiting\n`);
-    const pause = `paused [wait=job] [until=${iso(NOW + 600)}]`;
+    await status("t-hold", `needs-decision [key=k2] [at=${NOW - 300}]: decide?\npaused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 5)}: waiting\n`);
+    const pause = `paused [wait=job] [until=${iso(NOW + 5)}]`;
     await status("t-untimed", `working [at=${NOW - 300}]: start\n${pause}: waiting\n`);
     await status("t-untimed-work", `${pause} [at=${NOW - 300}]: waiting\nworking: back\n`);
-    await status("t-waiting", `waiting [wait=job] [until=${iso(NOW + 600)}] [at=${NOW - 300}]: idle\n`);
-    await status("t-parked", `parked [wait=job] [until=${iso(NOW + 600)}] [at=${NOW - 300}]: idle\n`);
+    await status("t-waiting", `waiting [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 300}]: idle\n`);
+    await status("t-parked", `parked [wait=job] [until=${iso(NOW + 5)}] [at=${NOW - 300}]: idle\n`);
     await status("t-untimed-hold", `needs-decision [key=k3]: decide?\n${pause} [at=${NOW - 300}]: waiting\n`);
     await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
       schema: "fm-secondmate-home-summary.v1",
       home: "homes/relay",
-      generated_epoch: NOW - 10,
+      generated_epoch: NOW - 150,
       valid: true,
-      active_children: [{ id: "remote-phone", state: "paused" }, { id: "remote-hold", state: "paused" }],
+      active_children: [{ id: "remote-phone", state: "working" }, { id: "remote-hold", state: "paused" }],
     }));
     for (const id of ["remote-phone", "remote-hold"]) {
       const first = id === "remote-hold" ? `needs-decision [key=remote] [at=${NOW - 200}]: decide?` : `working [at=${NOW - 200}]: start`;
@@ -845,6 +845,10 @@ test("a latest paused wait-job line shows Verifying while its until time has not
     assert.equal(stage("t-untimed-hold"), "needs_you");
     assert.equal(stage("remote-phone"), "verifying");
     assert.equal(stage("remote-hold"), "needs_you");
+    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
+    for (const id of ["t-future", "remote-phone"]) {
+      assert.equal(expired.tasks.find((task) => task.name === id).stage, "paused");
+    }
     const held = snap.tasks.find((task) => task.name === "t-hold");
     assert.equal(held.holds.length, 1, "the open hold stays visible on the ticket");
   } finally {
@@ -862,12 +866,15 @@ test("a fresh steering inbox message reopens a finished ticket as Working", asyn
     await status("t-older", `done [at=${NOW - 100}]: shipped\n`);
     await status("t-newer-line", `done [at=${NOW - 600}]: shipped\npaused [at=${NOW - 300}]: idle\n`);
     await status("t-merged", `done [at=${NOW - 600}]: merged demo https://github.com/example-org/demo/pull/9\n`);
+    await status("t-new-cycle", `done [at=${NOW - 800}]: merged demo https://github.com/example-org/demo/pull/9\nworking [at=${NOW - 700}]: new cycle\ndone [at=${NOW - 600}]: PR ready https://github.com/example-org/demo/pull/12\n`);
+    await status("t-same-second", `done [at=${NOW - 300}]: shipped\n`);
     await status("t-recorded-merge", `done [at=${NOW - 700}]: merged demo https://github.com/example-org/demo/pull/11\ndone [at=${NOW - 600}]: shipped\n`);
     await status("t-closed", `done [at=${NOW - 600}]: shipped\n`);
     await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
       version: 1,
       updated_at: NOW - 20,
       prs: [
+        { url: "https://github.com/example-org/demo/pull/12", measured: true, state: "open", head: "a1b2c3", read_at: NOW - 20, files: [] },
         { url: "https://github.com/example-org/demo/pull/9", measured: true, state: "merged", head: "a1b2c3", read_at: NOW - 20, files: ["src/app.js"] },
         { url: "https://github.com/example-org/demo/pull/10", measured: true, state: "closed", head: "d4e5f6", read_at: NOW - 20, files: ["src/other.js"] },
       ],
@@ -896,6 +903,8 @@ test("a fresh steering inbox message reopens a finished ticket as Working", asyn
           "t-merged": NOW - 300,
           "t-closed": NOW - 300,
           "t-recorded-merge": NOW - 300,
+          "t-new-cycle": NOW - 300,
+          "t-same-second": NOW - 299.8,
         },
       },
       relay: {
@@ -913,6 +922,8 @@ test("a fresh steering inbox message reopens a finished ticket as Working", asyn
     assert.equal(stage("t-newer-line"), "paused");
     assert.equal(stage("t-merged"), "done");
     assert.equal(stage("t-closed"), "done");
+    assert.equal(stage("t-new-cycle"), "working");
+    assert.equal(stage("t-same-second"), "done");
     assert.equal(stage("t-recorded-merge"), "done");
     assert.equal(stage("remote-closed"), "done");
     for (const id of ["t-reopen", "remote-reopen"]) {
@@ -923,6 +934,20 @@ test("a fresh steering inbox message reopens a finished ticket as Working", asyn
       assert.deepEqual(reopened.segments.at(-1), { stage: "working", start: NOW - 300, end: NOW });
       assert.equal(reopened.split.agent, 400);
       assert.equal(reopened.split.total, 700);
+    }
+    const next = `paused [at=${NOW - 200}]: awaiting reply\n`;
+    await appendFile(join(home, "state", "t-reopen.status"), next);
+    await appendFile(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-reopen.status"), next);
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: { connected: true, lastMessageAt: NOW, tasks: {}, inbox: { "t-reopen": NOW - 300 } },
+      relay: { connected: true, lastMessageAt: NOW, tasks: {}, inbox: { "remote-reopen": NOW - 300 } },
+    }));
+    const updated = await store.scan();
+    for (const id of ["t-reopen", "remote-reopen"]) {
+      const task = updated.tasks.find((item) => item.name === id);
+      assert.deepEqual(task.segments.find(({ start }) => start === NOW - 300),
+        { stage: "working", start: NOW - 300, end: NOW - 200 });
+      assert.equal(task.split.agent, 200);
     }
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -1032,6 +1057,24 @@ test("the hub mirrors steering inbox times into live.json", async () => {
       const source = (text) => JSON.parse(text).sources.relay;
       const published = await waitForFileContent(livePath, (text) => "ticket" in (source(text)?.inbox ?? {}), "eligible inbox time");
       assert.deepEqual(source(published).inbox, { ticket: firstAt });
+
+      await appendFile(join(sourceHome, "state", "ticket.status"), `paused [at=${NOW - 20}]: back\n`);
+      const mirroredTicket = join(hubHome, "data", "flight-recorder", "history", "relay", "state", "ticket.status");
+      await waitForFileContent(mirroredTicket, (text) => text.includes("back"), "the next status mirrored");
+      const store = createHomeStore({ home: hubHome, nowRef: Math.floor(Date.now() / 1000) });
+      const snapshot = await store.scan();
+      const ticket = snapshot.tasks.find((task) => task.name === "ticket");
+      assert.deepEqual(ticket.segments.find(({ start }) => start === firstAt),
+        { stage: "working", start: firstAt, end: NOW - 20 });
+
+      await rename(join(hubHome, "state"), join(hubHome, "saved-state"));
+      await appendFile(join(sourceHome, "state", "ticket.status"), `working [at=${NOW - 10}]: still active\n`);
+      const withoutProjection = await waitForFileContent(livePath,
+        (text) => source(text)?.connected && !("inbox" in source(text)), "live write without a ticket scan");
+      assert.deepEqual(source(withoutProjection).tasks, {});
+      await rename(join(hubHome, "saved-state"), join(hubHome, "state"));
+      await appendFile(join(sourceHome, "state", "ticket.status"), `working [at=${NOW - 5}]: still active\n`);
+      await waitForFileContent(livePath, (text) => source(text)?.inbox?.ticket === firstAt, "recovered projection");
 
       const child = await waitFor(() => sourceChildPid(hub.proc.pid, sourceHome), "relay child pid");
       process.kill(child, "SIGKILL");
