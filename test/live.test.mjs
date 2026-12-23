@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile, appendFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, utimes, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -903,6 +903,49 @@ test("phone-test pauses use one status line for stage, bar, and split on local a
     }
     assert.equal(expired.tasks.find((item) => item.name === "archived-pause").stage, "done");
     assert.equal(expired.tasks.find((item) => item.name === "archived-phone").stage, "done");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a summary written after a wait-job pause keeps stage, bar, and split aligned", async () => {
+  const home = await tempDir("fr-phone-summary-order-");
+  try {
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder", "history", "relay", "state"), { recursive: true });
+    const iso = (epoch) => new Date(epoch * 1000).toISOString();
+    const pause = `paused [wait=job] [at=${NOW - 100}] until ${iso(NOW + 5)}: phone`;
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 50,
+      valid: true,
+      active_children: [
+        { id: "summary-paused", state: "paused" },
+        { id: "summary-working", state: "working" },
+      ],
+      landed: [],
+    }));
+    for (const id of ["summary-paused", "summary-working"]) {
+      const path = join(home, "data", "flight-recorder", "history", "relay", "state", `${id}.status`);
+      await writeFileAt(path, `working [at=${NOW - 300}]: start\n${pause}\n`);
+      await utimes(path, NOW - 80, NOW - 80);
+    }
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    const paused = snap.tasks.find((item) => item.name === "summary-paused");
+    assert.equal(paused.stage, "verifying");
+    assert.equal(paused.segments.at(-1)?.stage, "verifying");
+    assert.ok(paused.segments.at(-1).end > paused.segments.at(-1).start);
+    assert.ok(paused.split.verify > 0);
+    assert.equal(paused.verificationMeasured, true);
+    const working = snap.tasks.find((item) => item.name === "summary-working");
+    assert.equal(working.stage, "working");
+    assert.ok(working.segments.every((segment) => segment.stage !== "verifying"));
+    assert.equal(working.split.verify, 0);
+    assert.equal(working.verificationMeasured, false);
+    const expired = await createHomeStore({ home, nowRef: NOW + 5 }).scan();
+    assert.equal(expired.tasks.find((item) => item.name === "summary-paused").stage, "paused");
+    assert.equal(expired.tasks.find((item) => item.name === "summary-working").stage, "working");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
