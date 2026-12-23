@@ -574,6 +574,7 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
         pausedUntil: paused?.querySelector("[data-until]")?.getAttribute("data-until") ?? null,
         statusPauseColumn: columnOf("dated-status"),
         statusPauseText: cardOf("dated-status")?.querySelector(".fr-ticket__wait")?.textContent ?? "",
+        statusPauseBadges: cardOf("dated-status")?.querySelector(".fr-ticket__badges")?.textContent ?? "",
         blockedColumn: columnOf("blocked-child"),
         blockedText: blocked?.querySelector(".fr-ticket__wait")?.textContent ?? "",
         blockerHref: blockerLink?.getAttribute("href") ?? null,
@@ -592,6 +593,7 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.match(board.pausedText, /Wait for the tide — 15:00/);
     assert.equal(board.statusPauseColumn, "paused");
     assert.match(board.statusPauseText, /Until 2027-01-15T12:00:00Z.*Wait for the next tide/);
+    assert.doesNotMatch(board.statusPauseBadges, /open hold/);
     assert.equal(board.blockedColumn, "blocked");
     assert.match(board.blockedText, /Waiting for/);
     assert.match(board.blockedText, /blocker-ticket/);
@@ -603,6 +605,15 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.equal(board.otherColumn, "other");
     assert.match(board.otherReason, /Reason: .*No status, backlog, or summary/);
     assert.ok(board.scrollW <= board.innerW);
+
+    axi("open", `${url}/#/board?task=dated-status`);
+    const statusDrawer = await waitFor(() => axiEval(`() => {
+      const drawer = document.querySelector(".fr-drawer");
+      const reason = drawer?.querySelector("[data-pause-reason]");
+      return reason ? { text: reason.textContent, hasHoldList: Boolean(drawer.querySelector(".fr-holdlist")) } : null;
+    }`), 10_000, "the dated status drawer");
+    assert.match(statusDrawer.text, /Until 2027-01-15T12:00:00Z.*Wait for the next tide/);
+    assert.equal(statusDrawer.hasHoldList, false);
 
     axiEval(`() => { [...document.querySelectorAll("[data-ticket-card]")].find((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1) === "blocked-child").querySelector('a[data-blocker="blocker-ticket"]').click(); return true; }`);
     await waitFor(() => axiEval(`() => location.hash.includes("#/task/blocker-ticket?home=")`), 10_000, "the blocker link target");
@@ -617,6 +628,17 @@ test("the board shows paused dates, blocker links, waiting phones, Other reasons
     assert.match(pausedPage.holds, /2027-01-15/);
     assert.match(pausedPage.holds, /Wait for the tide — 15:00/);
     assert.match(pausedPage.text, /Not started yet/);
+
+    axi("open", `${url}/#/task/dated-status`);
+    const statusPage = await waitFor(() => axiEval(`() => {
+      if (document.querySelector("#view h1")?.textContent !== "dated-status") return null;
+      return {
+        reason: document.querySelector("#view [data-pause-reason]")?.textContent ?? "",
+        hasHoldList: Boolean(document.querySelector("#view .fr-holdlist")),
+      };
+    }`), 10_000, "the dated status page");
+    assert.match(statusPage.reason, /Until 2027-01-15T12:00:00Z.*Wait for the next tide/);
+    assert.equal(statusPage.hasHoldList, false);
 
     axi("open", `${url}/#/task/idle-watch`);
     const idlePage = await waitFor(() => axiEval(`() => {

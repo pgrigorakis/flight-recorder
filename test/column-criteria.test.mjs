@@ -153,12 +153,14 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   assert.equal(byName["q-dated-blocked"].holds[0].text, "Wait for the date and the blocker");
 });
 
-test("current ordinary status pauses expose their deadline as a hold", async (t) => {
+test("current ordinary status pauses show a deadline without an open hold", async (t) => {
   const home = await tempHome("fr-criteria-status-date-");
   t.after(() => rm(home, { recursive: true, force: true }));
   const until = "2027-01-15T12:00:00Z";
   const pause = (at) => `paused [until=${until}] [at=${at}]: Wait for the tide\n`;
   await writeAt(join(home, "state", "local-date.status"), pause(NOW - 100));
+  await writeAt(join(home, "state", "expired-date.status"),
+    `paused [until=2026-12-01T12:00:00Z] [at=${NOW - 100}]: Old tide\n`);
   await writeAt(join(home, "state", "secondmate-summary-cache", "shell.json"), JSON.stringify(summary({
     generated_epoch: NOW - 50,
     active_children: ["remote-date", "stale-date"].map((id) => ({
@@ -172,11 +174,13 @@ test("current ordinary status pauses expose their deadline as a hold", async (t)
   const byName = Object.fromEntries(snapshot.tasks.map((task) => [task.name, task]));
   for (const name of ["local-date", "remote-date"]) {
     assert.equal(byName[name].stage, "paused", name);
-    assert.deepEqual(byName[name].holds.map(({ until, text }) => [until, text]), [
-      ["2027-01-15T12:00:00Z", "Wait for the tide"],
-    ], name);
+    assert.deepEqual(byName[name].holds, [], name);
+    assert.deepEqual(byName[name].pauseReason, { until: "2027-01-15T12:00:00Z", text: "Wait for the tide" }, name);
   }
-  assert.equal(byName["stale-date"].holds.length, 0);
+  assert.equal(byName["stale-date"].pauseReason, undefined);
+  assert.equal(byName["expired-date"].stage, "paused");
+  assert.equal(byName["expired-date"].pauseReason, undefined);
+  assert.deepEqual(snapshot.openHolds, []);
 });
 
 test("waiting for phones stays in PR/CI only for an open PR with a [wait=phone] line", async (t) => {
@@ -196,6 +200,8 @@ test("waiting for phones stays in PR/CI only for an open PR with a [wait=phone] 
     `paused [at=${NOW - 80}]: waiting for the phone test`,
     "",
   ].join("\n"));
+  await writeAt(join(home, "state", "phone-untimed.status"),
+    `paused [wait=phone] [until=2027-01-15T12:00:00Z]: waiting for the phone test ${openUrl}\n`);
   await writeAt(join(home, "state", "phone-nopr.status"), [
     `working [at=${NOW - 100}]: started`,
     `paused [wait=phone] [at=${NOW - 80}]: waiting for the phone test`,
@@ -211,6 +217,10 @@ test("waiting for phones stays in PR/CI only for an open PR with a [wait=phone] 
   assert.equal(byName["phone-text"].waitingForPhones, false);
   assert.equal(byName["phone-nopr"].stage, "paused");
   assert.equal(byName["phone-nopr"].waitingForPhones, false);
+  assert.deepEqual(byName["phone-untimed"].prUrls, [openUrl]);
+  assert.equal(byName["phone-untimed"].stage, "paused");
+  assert.equal(byName["phone-untimed"].waitingForPhones, false);
+  assert.equal(byName["phone-untimed"].pauseReason, undefined);
 });
 
 test("waiting for phones ignores a stale saved history line that a remote summary does not own", async (t) => {
@@ -226,8 +236,10 @@ test("waiting for phones ignores a stale saved history line that a remote summar
       { id: "remote-stale", state: "working", repo: "invented", name: "Remote stale", doing: `PR ready: ${staleUrl}` },
       { id: "remote-stale-needs", state: "needs-decision", repo: "invented", name: "Remote needs", doing: `PR ready: ${needsUrl}` },
       { id: "remote-stale-paused", state: "paused", repo: "invented", name: "Remote paused", doing: `PR ready: ${pausedUrl}` },
+      { id: "remote-untimed", state: "paused", repo: "invented", name: "Remote untimed", doing: `PR ready: ${pausedUrl}` },
       { id: "remote-current", state: "working", repo: "invented", name: "Remote current", doing: `PR ready: ${currentUrl}` },
     ],
+    endpoints: [{ id: "endpoint-untimed", state: "working", source: "pane" }],
   })));
   await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-stale.status"), [
     `working [at=${NOW - 300}]: started`,
@@ -241,6 +253,10 @@ test("waiting for phones ignores a stale saved history line that a remote summar
   ].join("\n"));
   await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-stale-paused.status"),
     `paused [wait=phone] [at=${NOW - 100}]: waiting for the phone test\n`);
+  for (const id of ["remote-untimed", "endpoint-untimed"]) {
+    await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", `${id}.status`),
+      `paused [wait=phone]: waiting for the phone test ${pausedUrl}\n`);
+  }
   await writeAt(join(home, "data", "flight-recorder", "history", "shell", "state", "remote-current.status"), [
     `working [at=${NOW - 90}]: started`,
     `paused [wait=phone] [at=${NOW - 40}]: waiting for the phone test`,
@@ -256,6 +272,10 @@ test("waiting for phones ignores a stale saved history line that a remote summar
   assert.equal(byName["remote-stale-needs"].waitingForPhones, false);
   assert.equal(byName["remote-stale-paused"].stage, "paused");
   assert.equal(byName["remote-stale-paused"].waitingForPhones, false);
+  for (const id of ["remote-untimed", "endpoint-untimed"]) {
+    assert.equal(byName[id].stage, "paused", id);
+    assert.equal(byName[id].waitingForPhones, false, id);
+  }
   assert.equal(byName["remote-current"].waitingForPhones, true);
 });
 

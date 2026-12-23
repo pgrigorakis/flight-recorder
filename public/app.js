@@ -464,21 +464,26 @@ function blockerNode(blockerId, home = "local") {
   });
 }
 
-function holdReasonNodes(hold, home = "local") {
+function waitingReasonNodes(reason, home = "local") {
   const nodes = [];
-  if (hold.until) nodes.push(el("span", { class: "fr-wait__until", "data-until": hold.until, text: `Until ${hold.until}` }));
-  if (hold.text) nodes.push(el("span", { class: "fr-wait__text", text: hold.text.length > 240 ? `${hold.text.slice(0, 240)}…` : hold.text }));
-  if (Array.isArray(hold.blockers) && hold.blockers.length > 0) {
+  if (reason.until) nodes.push(el("span", { class: "fr-wait__until", "data-until": reason.until, text: `Until ${reason.until}` }));
+  if (reason.text) nodes.push(el("span", { class: "fr-wait__text", text: reason.text.length > 240 ? `${reason.text.slice(0, 240)}…` : reason.text }));
+  if (Array.isArray(reason.blockers) && reason.blockers.length > 0) {
     nodes.push(
       el(
         "span",
-        { class: "fr-wait__blockers", "data-blockers": hold.blockers.join(",") },
+        { class: "fr-wait__blockers", "data-blockers": reason.blockers.join(",") },
         "Waiting for ",
-        ...hold.blockers.flatMap((id, index) => [index > 0 ? ", " : "", blockerNode(id, home)]),
+        ...reason.blockers.flatMap((id, index) => [index > 0 ? ", " : "", blockerNode(id, home)]),
       ),
     );
   }
   return nodes;
+}
+
+function pauseReasonNode(task) {
+  if (!task.pauseReason) return null;
+  return el("div", { class: "fr-ticket__wait", "data-pause-reason": true }, ...waitingReasonNodes(task.pauseReason));
 }
 
 function ticketWaitingNode(task) {
@@ -490,7 +495,7 @@ function ticketWaitingNode(task) {
     { class: "fr-ticket__wait", "data-waiting-reason": task.stage },
     ...holds.slice(0, 2).flatMap((hold, index) => [
       index > 0 ? el("span", { class: "fr-wait__sep", text: " · " }) : null,
-      ...holdReasonNodes(hold, task.home),
+      ...waitingReasonNodes(hold, task.home),
     ]),
   );
 }
@@ -539,6 +544,7 @@ function ticketCard(task, query) {
       task.stageSince ? ageSpan(task.stageSince) : null,
     ),
     el("div", { class: "fr-ticket__sub", text: task.model ?? task.kind ?? "no meta yet" }),
+    pauseReasonNode(task),
     waiting,
     reason,
     el("div", { class: "fr-ticket__badges" }, ...badges),
@@ -1026,7 +1032,7 @@ function inboxView() {
           stageBadge(hold.stage),
         ),
         el("div", { class: "fr-hold__key", text: hold.key }),
-        el("div", { class: "fr-hold__text" }, ...holdReasonNodes(hold, splitKey(hold.ticketKey).home)),
+        el("div", { class: "fr-hold__text" }, ...waitingReasonNodes(hold, splitKey(hold.ticketKey).home)),
       ),
       el(
         "div",
@@ -1396,6 +1402,7 @@ function taskPage(detail) {
     ),
     el("div", { class: "fr-ticket__badges", style: { marginBottom: "18px" } }, ...badges),
     prStatusNote(task),
+    pauseReasonNode(task),
     task.stage === "other" && task.stageReason
       ? el("p", { class: "fr-panel__note fr-panel__note--warn", "data-stage-reason": "true", text: `Reason: ${task.stageReason}` })
       : null,
@@ -1507,7 +1514,7 @@ function taskPage(detail) {
 }
 
 function holdCardMini(hold, home = "local") {
-  const reasonNodes = holdReasonNodes(hold, home);
+  const reasonNodes = waitingReasonNodes(hold, home);
   if (reasonNodes.length === 0 && hold.text) reasonNodes.push(el("span", { class: "fr-wait__text", text: hold.text.length > 200 ? `${hold.text.slice(0, 200)}…` : hold.text }));
   return el(
     "div",
@@ -1628,6 +1635,7 @@ function drawerBody(detail) {
       ...(task.stale ? [el("span", { class: "fm-badge fm-badge--warn", text: "stale summary" })] : []),
     ),
     prStatusNote(task),
+    pauseReasonNode(task),
     task.stage === "other" && task.stageReason
       ? el("p", { class: "fr-panel__note fr-panel__note--warn", "data-stage-reason": "true", text: `Reason: ${task.stageReason}` })
       : null,
