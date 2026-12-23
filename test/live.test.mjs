@@ -1,0 +1,754 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile, appendFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHomeStore } from "../lib/store.mjs";
+import { parseLiveData, resolveLiveTask, LIVE_REL } from "../lib/live.mjs";
+
+const NOW = 1797890000;
+const HUB_PATH = fileURLToPath(new URL("../scripts/live.mjs", import.meta.url));
+const AGENT_PATH = fileURLToPath(new URL("../scripts/live-agent.mjs", import.meta.url));
+
+async function writeFileAt(path, content) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content);
+}
+
+async function tempDir(prefix) {
+  return mkdtemp(join(tmpdir(), prefix));
+}
+
+async function waitFor(check, label, timeoutMs = 8000, intervalMs = 40) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = await check();
+    if (last) return last;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error(`timed out waiting for ${label}; last=${JSON.stringify(last)}`);
+}
+
+function runNode(args, options = {}) {
+  return spawnSync(process.execPath, args, { encoding: "utf8", timeout: 10_000, ...options });
+}
+
+function spawnHub(home, config) {
+  const proc = spawn(process.execPath, [HUB_PATH, "--home", home, "--config", config], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  proc.stdout.on("data", (chunk) => { stdout += chunk; });
+  proc.stderr.on("data", (chunk) => { stderr += chunk; });
+  return {
+    proc,
+    get stdout() { return stdout; },
+    get stderr() { return stderr; },
+    async stop() {
+      if (proc.exitCode !== null) return;
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3000);
+        timer.unref?.();
+        proc.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        proc.kill("SIGTERM");
+      });
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+    },
+  };
+}
+
+async function childPids(parentPid) {
+  const result = spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
+  const rows = [];
+  for (const line of result.stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (match && Number(match[2]) === parentPid) rows.push({ pid: Number(match[1]), command: match[3] });
+  }
+  return rows;
+}
+
+async function sourceChildPid(hubPid, homePath) {
+  const rows = await childPids(hubPid);
+  return rows.find((row) => row.command.includes(homePath) && row.command.includes("input-type=module"))?.pid ?? null;
+}
+
+async function waitForFileContent(path, predicate, label, timeoutMs = 8000) {
+  return waitFor(async () => {
+    try {
+      const text = await readFile(path, "utf8");
+      return predicate(text) ? text : null;
+    } catch {
+      return null;
+    }
+  }, label, timeoutMs);
+}
+
+function liveDoc(sources, updatedAt = NOW) {
+  return JSON.stringify({ version: 1, updatedAt, sources }, null, 2);
+}
+
+async function fixtureHome() {
+  const home = await tempDir("fr-live-unit-");
+  const status = (name, lines) => writeFileAt(join(home, "state", `${name}.status`), lines);
+  await mkdir(join(home, "state"), { recursive: true });
+  await mkdir(join(home, "data"), { recursive: true });
+  await status("t-verify", `paused [at=${NOW - 100}]: waiting checks\n`);
+  await status("t-work", `paused [at=${NOW - 100}]: idle\n`);
+  await status("t-none", `paused [at=${NOW - 100}]: idle\n`);
+  await status("t-stale", `paused [at=${NOW - 100}]: idle\n`);
+  await status("t-needs", `needs-decision [key=h1] [at=${NOW - 50}]: approve?\n`);
+  await status("t-pr", `done [at=${NOW - 60}]: PR ready: https://github.com/example-org/demo/pull/9\n`);
+  await status("t-finish", `done [at=${NOW - 60}]: shipped\n`);
+  await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
+    version: 1,
+    updated_at: NOW - 20,
+    prs: [{
+      url: "https://github.com/example-org/demo/pull/9",
+      measured: true,
+      state: "open",
+      head: "a1b2c3",
+      read_at: NOW - 20,
+      files: ["src/app.js"],
+    }],
+  }));
+  const summaryPath = join(home, "state", "secondmate-summary-cache", "a1.json");
+  await writeFileAt(summaryPath, JSON.stringify({
+    schema: "fm-secondmate-home-summary.v1",
+    home: "homes/kestrel",
+    state: "active_child_work",
+    generated: "2026-12-21T20:53:20Z",
+    generated_epoch: NOW - 50,
+    valid: true,
+    reason: null,
+    active_children: [],
+    holds: [],
+    decisions_open: [],
+    queued: [],
+    landed: [],
+    endpoints: [{ id: "t-remote", state: "paused", source: "status-log" }],
+    counts: { endpoints: 1 },
+    omitted: {},
+  }));
+  await writeFileAt(join(home, "data", "secondmates.md"), "- kestrel - Demo mate (host: otter; home: homes/kestrel)\n");
+  await writeFileAt(join(home, "data", "flight-recorder", "history", "kestrel", "state", "t-remote.status"), `paused [at=${NOW - 80}]: remote idle\n`);
+  await writeFileAt(join(home, LIVE_REL), liveDoc({
+    local: {
+      connected: true,
+      lastMessageAt: NOW - 5,
+      tasks: {
+        "t-verify": { state: "working", source: "run-step", detail: "checks running", readAt: NOW - 10 },
+        "t-work": { state: "working", source: "pane", detail: "busy", readAt: NOW - 10 },
+        "t-none": { state: "paused", source: "run-step", detail: "paused", readAt: NOW - 10 },
+        "t-stale": { state: "working", source: "run-step", detail: "old", readAt: NOW - 180 },
+        "t-needs": { state: "working", source: "run-step", detail: "would be verifying", readAt: NOW - 10 },
+        "t-pr": { state: "working", source: "run-step", detail: "checks", readAt: NOW - 10 },
+        "t-finish": { state: "working", source: "pane", detail: "again", readAt: NOW - 10 },
+      },
+    },
+    kestrel: {
+      connected: false,
+      lastMessageAt: NOW - 300,
+      tasks: {
+        "t-remote": { state: "working", source: "run-step", detail: "offline reading", readAt: NOW - 10 },
+      },
+    },
+  }));
+  return home;
+}
+
+test("live rules override only fresh active worker state", async () => {
+  const home = await fixtureHome();
+  try {
+    const store = createHomeStore({ home, nowRef: NOW });
+    const snap = await store.scan();
+    const stage = (name) => snap.tasks.find((task) => task.name === name)?.stage;
+    assert.equal(stage("t-verify"), "verifying");
+    assert.equal(snap.tasks.find((task) => task.name === "t-verify").stageLabel, "Verifying");
+    assert.equal(stage("t-work"), "working");
+    assert.equal(stage("t-none"), "paused");
+    assert.equal(stage("t-stale"), "paused");
+    assert.equal(stage("t-needs"), "needs_you");
+    assert.equal(stage("t-pr"), "pr_ci");
+    assert.equal(stage("t-finish"), "working");
+    assert.equal(stage("t-remote"), "paused");
+    assert.equal(snap.live.available, true);
+    assert.equal(snap.live.sources.find((source) => source.id === "local").connected, true);
+    assert.equal(snap.live.sources.find((source) => source.id === "kestrel").connected, false);
+    assert.ok(snap.health.errors.some((error) => error.severity === "warning" && /kestrel/.test(error.message) && /down/.test(error.message)));
+    assert.equal(snap.health.sources.find((source) => source.name === "live state").ok, true);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("missing, malformed, and unreadable live data keep the existing board", async () => {
+  const home = await tempDir("fr-live-missing-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data"), { recursive: true });
+    await writeFileAt(join(home, "state", "only.status"), `paused [at=${NOW - 10}]: idle\n`);
+    const store = createHomeStore({ home, nowRef: NOW });
+    let snap = await store.scan();
+    assert.equal(snap.tasks.find((task) => task.name === "only").stage, "paused");
+    assert.equal(snap.live.available, false);
+    assert.equal(snap.health.errors.length, 0);
+    assert.equal(snap.health.sources.find((source) => source.name === "live state").missing, true);
+
+    await writeFileAt(join(home, LIVE_REL), "{broken");
+    snap = await store.scan();
+    assert.equal(snap.tasks.find((task) => task.name === "only").stage, "paused");
+    assert.equal(snap.live.available, false);
+    assert.equal(snap.health.sources.find((source) => source.name === "live state").ok, false);
+    assert.ok(snap.health.errors.some((error) => error.file === LIVE_REL));
+
+    await rm(join(home, LIVE_REL));
+    if (process.getuid && process.getuid() !== 0) {
+      await writeFileAt(join(home, LIVE_REL), liveDoc({}));
+      await chmod(join(home, LIVE_REL), 0o000);
+      snap = await store.scan();
+      assert.equal(snap.tasks.find((task) => task.name === "only").stage, "paused");
+      const source = snap.health.sources.find((item) => item.name === "live state");
+      assert.equal(source.ok, false);
+      await chmod(join(home, LIVE_REL), 0o600);
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("parseLiveData validates every boundary field", () => {
+  assert.equal(parseLiveData("{", LIVE_REL).data, null);
+  assert.ok(parseLiveData("{", LIVE_REL).errors.length > 0);
+  assert.equal(parseLiveData(JSON.stringify({ version: 1, updatedAt: 1, sources: [] }), LIVE_REL).data, null);
+  const badId = JSON.parse(liveDoc({ "bad/id": { connected: true, lastMessageAt: 1, tasks: {} } }));
+  assert.equal(parseLiveData(JSON.stringify(badId), LIVE_REL).data, null);
+  const badTask = JSON.parse(liveDoc({ local: { connected: true, lastMessageAt: 1, tasks: { "../x": { state: "working", source: "pane", detail: "", readAt: 1 } } } }));
+  assert.equal(parseLiveData(JSON.stringify(badTask), LIVE_REL).data, null);
+  const badRead = JSON.parse(liveDoc({ local: { connected: true, lastMessageAt: 1, tasks: { a: { state: "working", source: "pane", detail: "", readAt: "now" } } } }));
+  assert.equal(parseLiveData(JSON.stringify(badRead), LIVE_REL).data, null);
+  const good = parseLiveData(liveDoc({ local: { connected: true, lastMessageAt: 10, tasks: { a: { state: "working", source: "run-step", detail: "x", readAt: 9 } } } }), LIVE_REL);
+  assert.equal(good.errors.length, 0);
+  assert.equal(good.data.sources.local.tasks.a.state, "working");
+});
+
+test("resolveLiveTask protects needs-you and finished PR tickets", () => {
+  const data = {
+    sources: {
+      local: {
+        connected: true,
+        lastMessageAt: 100,
+        tasks: { t: { state: "working", source: "run-step", detail: "x", readAt: 95 } },
+      },
+    },
+  };
+  const make = (overrides) => ({ home: "local", name: "t", stage: "paused", holds: [], prUrls: [], ...overrides });
+  assert.equal(resolveLiveTask(make({}), data, 100).stage, "verifying");
+  assert.equal(resolveLiveTask(make({ stage: "needs_you" }), data, 100).stage, null);
+  assert.equal(resolveLiveTask(make({ holds: [{ stage: "needs_you" }] }), data, 100).stage, null);
+  assert.equal(resolveLiveTask(make({ stage: "done", prUrls: ["https://github.com/a/b/pull/1"] }), data, 100).stage, null);
+  assert.equal(resolveLiveTask(make({ stage: "pr_ci", prUrls: ["https://github.com/a/b/pull/1"] }), data, 100).stage, null);
+  assert.equal(resolveLiveTask(make({}), data, 276).stage, null);
+});
+
+test("store emits changes when live.json and history files are replaced by rename", async () => {
+  const home = await tempDir("fr-live-watch-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
+    await writeFileAt(join(home, "state", "watch.status"), `paused [at=${NOW - 100}]: idle\n`);
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "a1.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/kestrel",
+      generated_epoch: NOW - 20,
+      valid: true,
+      active_children: [],
+      holds: [],
+      decisions_open: [],
+      queued: [],
+      landed: [],
+      endpoints: [{ id: "h-remote", state: "paused", source: "status-log" }],
+      counts: { endpoints: 1 },
+      omitted: {},
+    }));
+    await writeFileAt(join(home, "data", "secondmates.md"), "- kestrel - Demo mate (host: otter; home: homes/kestrel)\n");
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: NOW,
+        tasks: { watch: { state: "paused", source: "pane", detail: "idle", readAt: NOW } },
+      },
+    }));
+    const store = createHomeStore({ home, nowRef: NOW });
+    let changes = 0;
+    let resolveChange;
+    let changePromise = new Promise((resolve) => { resolveChange = resolve; });
+    const controller = await store.start(() => {
+      changes += 1;
+      resolveChange?.(changes);
+      resolveChange = null;
+    });
+    try {
+      const livePath = join(home, LIVE_REL);
+      const tempLive = join(home, "data", "flight-recorder", ".live.tmp");
+      await writeFile(tempLive, liveDoc({
+        local: {
+          connected: true,
+          lastMessageAt: NOW,
+          tasks: { watch: { state: "working", source: "run-step", detail: "checks", readAt: NOW } },
+        },
+      }));
+      await rename(tempLive, livePath);
+      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for live.json")), 4000); timer.unref?.(); })]);
+      assert.equal(controller.snapshot.tasks.find((task) => task.name === "watch").stage, "verifying");
+
+      changePromise = new Promise((resolve) => { resolveChange = resolve; });
+      const historyDir = join(home, "data", "flight-recorder", "history", "kestrel", "state");
+      await mkdir(historyDir, { recursive: true });
+      const tempHistory = join(historyDir, ".h-remote.tmp");
+      await writeFile(tempHistory, `working [at=${NOW - 10}]: remote started\n`);
+      await rename(tempHistory, join(historyDir, "h-remote.status"));
+      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for new history file")), 4000); timer.unref?.(); })]);
+      const remote = () => controller.snapshot.tasks.find((task) => task.name === "h-remote");
+      assert.equal(remote().stage, "working");
+
+      changePromise = new Promise((resolve) => { resolveChange = resolve; });
+      const tempHistory2 = join(historyDir, ".h-remote2.tmp");
+      await writeFile(tempHistory2, `working [at=${NOW - 10}]: remote started\npaused [at=${NOW - 5}]: remote paused\n`);
+      await rename(tempHistory2, join(historyDir, "h-remote.status"));
+      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for replaced history file")), 4000); timer.unref?.(); })]);
+      assert.equal(remote().stage, "paused");
+      assert.ok(changes >= 3);
+    } finally {
+      controller.stop();
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("hub refuses invalid config with clear errors", async () => {
+  const home = await tempDir("fr-hub-config-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    const configPath = join(home, "config.json");
+    const cases = [
+      [null, /config/],
+      [{}, /sources/],
+      [{ sources: "x" }, /sources/],
+      [{ sources: [{}] }, /id/],
+      [{ sources: [{ id: "a", home: home }] }, /argv/],
+      [{ sources: [{ id: "bad/id", argv: ["node"], home: home }] }, /id/],
+      [{ sources: [{ id: "a", argv: ["node"], home: home }, { id: "a", argv: ["node"], home: home }] }, /duplicate/],
+      [{ sources: [{ id: "a", argv: ["node"], home: home, workerState: "x" }] }, /workerState/],
+      [{ sources: [], summary: "x" }, /summary/],
+      [{ sources: [], publish: ["ok", ""] }, /publish/],
+      [{ sources: [{ id: "local", argv: ["node"], home: "/somewhere/else" }] }, /local/],
+    ];
+    for (const [config, pattern] of cases) {
+      await writeFile(configPath, typeof config === "string" ? config : JSON.stringify(config));
+      const result = runNode([HUB_PATH, "--home", home, "--config", configPath]);
+      assert.notEqual(result.status, 0, `invalid config should fail: ${JSON.stringify(config)}`);
+      assert.match(result.stderr, pattern, `error for ${JSON.stringify(config)}: ${result.stderr}`);
+    }
+    await writeFile(configPath, "{not json");
+    const badJson = runNode([HUB_PATH, "--home", home, "--config", configPath]);
+    assert.notEqual(badJson.status, 0);
+    assert.match(badJson.stderr, /JSON/);
+    const missingConfig = runNode([HUB_PATH, "--home", home, "--config", join(home, "nope.json")]);
+    assert.notEqual(missingConfig.status, 0);
+    assert.match(missingConfig.stderr, /config/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+async function makeHubFixture() {
+  const root = await tempDir("fr-hub-main-");
+  const hubHome = join(root, "hub-home");
+  const viewHome = join(root, "view-home");
+  const callsFile = join(root, "worker-calls.log");
+  const workerStateFile = join(root, "worker-state.txt");
+  const summaryCalls = join(root, "summary-calls.log");
+  const publishCalls = join(root, "publish-calls.log");
+  const fakeState = join(root, "fake-state.mjs");
+  const summaryScript = join(root, "summary.mjs");
+  const publishScript = join(root, "publish.mjs");
+  const configPath = join(root, "config.json");
+  await mkdir(join(hubHome, "state"), { recursive: true });
+  await mkdir(join(hubHome, "data", "flight-recorder"), { recursive: true });
+  await mkdir(join(viewHome, "state"), { recursive: true });
+  await mkdir(join(viewHome, "data"), { recursive: true });
+  await writeFile(join(hubHome, "state", "ticket.status"), `working [at=${NOW - 100}]: started\n`);
+  await writeFile(join(hubHome, "state", "ticket.meta"), "kind=ship\n");
+  await writeFile(join(hubHome, "data", "backlog.md"), "# Backlog\n## In flight\n- [ ] ticket - Demo ticket\n");
+  await writeFile(workerStateFile, "working|pane|busy\n");
+  await writeFile(fakeState, `import { readFileSync, appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(callsFile)}, "call\\n");
+const spec = readFileSync(${JSON.stringify(workerStateFile)}, "utf8").trim().split("|");
+process.stdout.write("state: " + spec[0] + " · source: " + spec[1] + " · " + (spec[2] ?? "") + "\\n");
+`);
+  await writeFile(summaryScript, `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(summaryCalls)}, "call\\n");
+`);
+  await writeFile(publishScript, `import { appendFileSync, cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [hubHome, viewHome] = process.argv.slice(2);
+appendFileSync(${JSON.stringify(publishCalls)}, "publish\\n");
+const src = join(hubHome, "data", "flight-recorder");
+const dst = join(viewHome, "data", "flight-recorder");
+mkdirSync(dst, { recursive: true });
+for (const name of ["live.json", "pr-files.json"]) {
+  try {
+    const body = readFileSync(join(src, name));
+    const tmp = join(dst, "." + name + ".tmp");
+    writeFileSync(tmp, body);
+    renameSync(tmp, join(dst, name));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+const copyDir = (from, to) => {
+  try {
+    mkdirSync(to, { recursive: true });
+    for (const entry of readdirSync(from, { withFileTypes: true })) {
+      const source = join(from, entry.name);
+      const target = join(to, entry.name);
+      if (entry.isDirectory()) copyDir(source, target);
+      else if (entry.isFile()) {
+        const body = readFileSync(source);
+        const tmp = join(to, "." + entry.name + "." + process.pid + ".tmp");
+        writeFileSync(tmp, body);
+        renameSync(tmp, target);
+      }
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+};
+copyDir(join(src, "history"), join(dst, "history"));
+const localState = join(dst, "history", "local", "state");
+mkdirSync(join(viewHome, "state"), { recursive: true });
+try {
+  for (const entry of readdirSync(localState, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".status")) continue;
+    const body = readFileSync(join(localState, entry.name));
+    const tmp = join(viewHome, "state", "." + entry.name + "." + process.pid + ".tmp");
+    writeFileSync(tmp, body);
+    renameSync(tmp, join(viewHome, "state", entry.name));
+  }
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+`);
+  await writeFile(configPath, JSON.stringify({
+    sources: [{
+      id: "local",
+      argv: [process.execPath, "--input-type=module", "-"],
+      home: hubHome,
+      workerState: [process.execPath, fakeState],
+    }],
+    summary: [process.execPath, summaryScript],
+    publish: [process.execPath, publishScript, hubHome, viewHome],
+  }));
+  return { root, hubHome, viewHome, callsFile, workerStateFile, summaryCalls, publishCalls, fakeState, summaryScript, publishScript, configPath };
+}
+
+test("hub mirrors status, reads worker state, publishes, reconnects, and refuses a second hub", async () => {
+  const fx = await makeHubFixture();
+  const hub = spawnHub(fx.hubHome, fx.configPath);
+  try {
+    await waitForFileContent(join(fx.hubHome, "data", "flight-recorder", "history", "local", "state", "ticket.status"),
+      (text) => text.includes("started"), "initial mirrored status");
+    const livePath = join(fx.hubHome, "data", "flight-recorder", "live.json");
+    await waitFor(async () => {
+      try {
+        const live = JSON.parse(await readFile(livePath, "utf8"));
+        const entry = live.sources.local?.tasks?.ticket;
+        return live.sources.local?.connected === true && entry?.state === "working" && entry?.source === "pane" && entry?.detail === "busy" && Number.isFinite(entry?.readAt);
+      } catch {
+        return false;
+      }
+    }, "live.json worker state", 8000);
+    const liveInfo = await stat(livePath);
+    assert.equal(liveInfo.mode & 0o777, 0o600);
+    const mirroredInfo = await stat(join(fx.hubHome, "data", "flight-recorder", "history", "local", "state", "ticket.status"));
+    assert.equal(mirroredInfo.mode & 0o777, 0o600);
+    await waitFor(async () => {
+      const calls = await readFile(fx.callsFile, "utf8").catch(() => "");
+      const publishes = await readFile(fx.publishCalls, "utf8").catch(() => "");
+      const summaries = await readFile(fx.summaryCalls, "utf8").catch(() => "");
+      return calls.includes("call") && publishes.includes("publish") && summaries.includes("call");
+    }, "worker, publish, and summary calls");
+    await waitForFileContent(join(fx.viewHome, "data", "flight-recorder", "live.json"),
+      (text) => text.includes("\"connected\": true"), "published live.json");
+    await waitForFileContent(join(fx.viewHome, "state", "ticket.status"),
+      (text) => text.includes("started"), "published status");
+
+    const publishCountBefore = (await readFile(fx.publishCalls, "utf8")).trim().split("\n").filter(Boolean).length;
+    await writeFile(join(fx.hubHome, "state", "probe.status"), `working [at=${NOW - 20}]: probe\n`);
+    await waitForFileContent(join(fx.viewHome, "state", "probe.status"), (text) => text.includes("probe"), "probe published");
+    await waitFor(async () => {
+      const count = (await readFile(fx.publishCalls, "utf8")).trim().split("\n").filter(Boolean).length;
+      return count >= publishCountBefore + 1;
+    }, "publish for one change");
+    const publishCountAfter = (await readFile(fx.publishCalls, "utf8")).trim().split("\n").filter(Boolean).length;
+    assert.equal(publishCountAfter, publishCountBefore + 1, "one publish for one change and none for nothing");
+
+    const sourcePath = join(fx.hubHome, "state", "ticket.status");
+    await appendFile(sourcePath, `working [at=${NOW - 10}]: half`);
+    await writeFile(join(fx.hubHome, "state", "scan-probe.status"), `working [at=${NOW - 15}]: scanned\n`);
+    await waitForFileContent(join(fx.hubHome, "data", "flight-recorder", "history", "local", "state", "scan-probe.status"),
+      (text) => text.includes("scanned"), "scan probe mirrored after the partial append");
+    const histPath = join(fx.hubHome, "data", "flight-recorder", "history", "local", "state", "ticket.status");
+    let hist = await readFile(histPath, "utf8");
+    assert.ok(!hist.includes("half"), "partial line is not mirrored before its newline");
+    await appendFile(sourcePath, ` line\n`);
+    await waitForFileContent(histPath, (text) => text.includes("half line") && text.includes("\n"), "appended line mirrored");
+    hist = await readFile(histPath, "utf8");
+    assert.equal(hist.split("half line").length - 1, 1);
+
+    const firstChild = await waitFor(() => sourceChildPid(hub.proc.pid, fx.hubHome), "source child pid");
+    await appendFile(sourcePath, `working [at=${NOW - 5}]: during drop\n`);
+    process.kill(firstChild, "SIGKILL");
+    await waitFor(async () => {
+      try {
+        const live = JSON.parse(await readFile(livePath, "utf8"));
+        return live.sources.local?.connected === false;
+      } catch {
+        return false;
+      }
+    }, "link down after source kill", 5000, 20);
+    await waitFor(async () => {
+      try {
+        const live = JSON.parse(await readFile(livePath, "utf8"));
+        return live.sources.local?.connected === true;
+      } catch {
+        return false;
+      }
+    }, "link back after reconnect", 8000, 50);
+    await waitForFileContent(histPath, (text) => text.includes("during drop"), "catch up after reconnect");
+    const sourceText = await readFile(sourcePath, "utf8");
+    hist = await readFile(histPath, "utf8");
+    assert.equal(hist, sourceText, "reconnect restores the exact file without loss or duplication");
+    assert.equal(hist.split("during drop").length - 1, 1);
+
+    const backlogSummaryBefore = (await readFile(fx.summaryCalls, "utf8")).trim().split("\n").length;
+    const publishFlushBefore = (await readFile(fx.publishCalls, "utf8")).trim().split("\n").filter(Boolean).length;
+    await appendFile(join(fx.hubHome, "data", "backlog.md"), "- [ ] second - Another ticket\n");
+    await appendFile(sourcePath, `working [at=${NOW - 4}]: summary probe\n`);
+    await waitFor(async () => {
+      const count = (await readFile(fx.publishCalls, "utf8")).trim().split("\n").filter(Boolean).length;
+      return count >= publishFlushBefore + 1;
+    }, "publish flush after backlog change");
+    const backlogSummaryAfter = (await readFile(fx.summaryCalls, "utf8")).trim().split("\n").length;
+    assert.equal(backlogSummaryAfter, backlogSummaryBefore, "summary waits at least a minute between calls");
+
+    const second = runNode([HUB_PATH, "--home", fx.hubHome, "--config", fx.configPath]);
+    assert.notEqual(second.status, 0);
+    assert.match(second.stderr, /already running|live hub/i);
+
+    const secondChild = await waitFor(() => sourceChildPid(hub.proc.pid, fx.hubHome), "reconnected source child pid");
+    const exitPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("hub did not exit on SIGTERM")), 4000);
+      timer.unref?.();
+      hub.proc.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    hub.proc.kill("SIGTERM");
+    await exitPromise;
+    assert.equal(hub.proc.exitCode, 0);
+    await waitFor(() => {
+      try {
+        process.kill(secondChild, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, "source child stopped with hub", 3000, 30);
+    await assert.rejects(() => stat(join(fx.hubHome, "data", "flight-recorder", "live.lock")), { code: "ENOENT" });
+  } finally {
+    await hub.stop();
+    await rm(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("a failing publish retries with a growing delay and keeps running", async () => {
+  const root = await tempDir("fr-hub-publish-retry-");
+  const hubHome = join(root, "hub");
+  const configPath = join(root, "config.json");
+  const logPath = join(root, "attempts.log");
+  const publishScript = join(root, "publish.mjs");
+  try {
+    await mkdir(join(hubHome, "state"), { recursive: true });
+    await writeFile(join(hubHome, "state", "t.status"), "working [at=100]: start\n");
+    await writeFile(publishScript, `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const log = ${JSON.stringify(logPath)};
+let count = 0;
+try { count = readFileSync(log, "utf8").trim().split("\\n").filter(Boolean).length; } catch {}
+appendFileSync(log, count + "\\n");
+if (count < 2) process.exit(1);
+`);
+    await writeFile(configPath, JSON.stringify({
+      sources: [{ id: "local", home: hubHome }],
+      publish: [process.execPath, publishScript],
+    }));
+    const hub = spawnHub(hubHome, configPath);
+    try {
+      await waitFor(async () => {
+        const calls = await readFile(logPath, "utf8").catch(() => "");
+        return calls.trim().split("\n").filter(Boolean).length >= 3;
+      }, "publish retries", 9000, 100);
+      assert.equal(hub.proc.exitCode, null, "hub stays running after publish failures");
+      const status = await readFile(join(hubHome, "data", "flight-recorder", "live.json"), "utf8");
+      assert.match(status, /"connected": true/);
+    } finally {
+      await hub.stop();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a bad source does not affect other sources and backlog changes trigger summary once per minute", async () => {
+  const root = await tempDir("fr-hub-isolation-");
+  const hubHome = join(root, "hub");
+  const goodHome = join(root, "good");
+  const configPath = join(root, "config.json");
+  const summaryLog = join(root, "summary.log");
+  const summaryScript = join(root, "summary.mjs");
+  const publishLog = join(root, "publish.log");
+  const publishScript = join(root, "publish.mjs");
+  try {
+    await mkdir(join(hubHome, "state"), { recursive: true });
+    await mkdir(join(goodHome, "state"), { recursive: true });
+    await writeFile(join(goodHome, "state", "good.status"), "working [at=100]: alive\n");
+    await writeFile(summaryScript, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(summaryLog)}, "c\\n");`);
+    await writeFile(publishScript, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(publishLog)}, "p\\n");`);
+    await writeFile(configPath, JSON.stringify({
+      sources: [
+        { id: "bad", argv: ["/definitely/missing-agent-command"], home: join(root, "bad") },
+        { id: "good", argv: [process.execPath, "--input-type=module", "-"], home: goodHome },
+      ],
+      summary: [process.execPath, summaryScript],
+      publish: [process.execPath, publishScript],
+    }));
+    const hub = spawnHub(hubHome, configPath);
+    try {
+      await waitForFileContent(join(hubHome, "data", "flight-recorder", "history", "good", "state", "good.status"),
+        (text) => text.includes("alive"), "good source mirrored while bad source fails");
+      const live = JSON.parse(await readFile(join(hubHome, "data", "flight-recorder", "live.json"), "utf8"));
+      assert.equal(live.sources.good.connected, true);
+      assert.equal(live.sources.bad.connected, false);
+      assert.equal(hub.proc.exitCode, null);
+      await writeFile(join(goodHome, "data", "backlog.md"), "# Backlog\n").catch(async () => {
+        await mkdir(join(goodHome, "data"), { recursive: true });
+        await writeFile(join(goodHome, "data", "backlog.md"), "# Backlog\n");
+      });
+      await waitFor(async () => {
+        const calls = await readFile(summaryLog, "utf8").catch(() => "");
+        return calls.trim().split("\n").filter(Boolean).length >= 1;
+      }, "summary after backlog creation", 6000);
+      const count = (await readFile(summaryLog, "utf8")).trim().split("\n").filter(Boolean).length;
+      const publishes = (await readFile(publishLog, "utf8")).trim().split("\n").filter(Boolean).length;
+      await writeFile(join(goodHome, "data", "backlog.md"), "# Backlog\n## Queued\n");
+      await appendFile(join(goodHome, "state", "good.status"), "working [at=101]: flush\n");
+      await waitFor(async () => {
+        const lines = (await readFile(publishLog, "utf8")).trim().split("\n").filter(Boolean).length;
+        return lines >= publishes + 1;
+      }, "publish flush after rate limited backlog change", 6000);
+      const countAfter = (await readFile(summaryLog, "utf8")).trim().split("\n").filter(Boolean).length;
+      assert.equal(countAfter, count, "summary is limited to once a minute");
+    } finally {
+      await hub.stop();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("hub rejects unsafe ids and oversized messages without writing outside the source folder", async () => {
+  const root = await tempDir("fr-hub-safety-");
+  const hubHome = join(root, "hub");
+  const probeHome = join(root, "probe");
+  const scriptPath = join(root, "source.mjs");
+  const countFile = join(root, "runs.log");
+  const configPath = join(root, "config.json");
+  try {
+    await mkdir(join(hubHome, "state"), { recursive: true });
+    await mkdir(probeHome, { recursive: true });
+    await writeFile(scriptPath, `import { appendFileSync, readFileSync } from "node:fs";
+const countFile = ${JSON.stringify(countFile)};
+let run = 1;
+try { run = readFileSync(countFile, "utf8").trim().split("\\n").filter(Boolean).length + 1; } catch {}
+appendFileSync(countFile, run + "\\n");
+process.stdout.on("error", () => {});
+if (run === 1) {
+  process.stdout.write(JSON.stringify({ type: "status", id: "../escape", content: "working [at=1]: bad\\n" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "worker", id: "../../evil", state: "working", source: "pane", detail: "bad", readAt: 1 }) + "\\n");
+  process.stdout.write("x".repeat(4 * 1024 * 1024 + 200) + "\\n");
+  setInterval(() => {}, 1000);
+} else {
+  process.stdout.write(JSON.stringify({ type: "status", id: "probe", content: "working [at=1]: good\\n" }) + "\\n");
+  setInterval(() => {}, 1000);
+}
+`);
+    await writeFile(configPath, JSON.stringify({
+      sources: [{ id: "probe", argv: [process.execPath, scriptPath], home: probeHome }],
+    }));
+    const hub = spawnHub(hubHome, configPath);
+    try {
+      await waitForFileContent(join(hubHome, "data", "flight-recorder", "history", "probe", "state", "probe.status"),
+        (text) => text.includes("good"), "reconnect after oversized message", 10_000);
+      const historyRoot = join(hubHome, "data", "flight-recorder", "history");
+      assert.deepEqual(await readdir(join(historyRoot, "probe", "state")), ["probe.status"]);
+      const dirs = await readdir(historyRoot);
+      assert.ok(dirs.includes("probe"));
+      assert.ok(dirs.every((name) => name === "probe" || name === "local"));
+      const files = await readdir(join(hubHome, "data", "flight-recorder"));
+      assert.ok(files.every((name) => !name.includes("escape") && !name.includes("evil")));
+      const live = JSON.parse(await readFile(join(hubHome, "data", "flight-recorder", "live.json"), "utf8"));
+      assert.deepEqual(Object.keys(live.sources.probe.tasks), []);
+      assert.equal(hub.proc.exitCode, null);
+    } finally {
+      await hub.stop();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("agent streams complete lines only when run directly", async () => {
+  const root = await tempDir("fr-agent-direct-");
+  const home = join(root, "home");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await mkdir(join(home, "data"), { recursive: true });
+    await writeFile(join(home, "state", "a.status"), `working [at=1]: one\n`);
+    const proc = spawn(process.execPath, [AGENT_PATH, "--home", home], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    proc.stdout.on("data", (chunk) => { out += chunk; });
+    try {
+      await waitFor(() => out.includes("\"type\":\"status\"") && out.includes("working [at=1]: one"), "agent initial status");
+      await appendFile(join(home, "state", "a.status"), "working [at=2]: part");
+      await writeFile(join(home, "state", "b.status"), "working [at=3]: probe\n");
+      await waitFor(() => out.includes("working [at=3]: probe"), "agent probe after partial append");
+      assert.ok(!out.includes("working [at=2]: part"), "partial appended line is buffered");
+      await appendFile(join(home, "state", "a.status"), " two\n");
+      await waitFor(() => out.includes("\"type\":\"append\"") && out.includes("working [at=2]: part two"), "agent append");
+    } finally {
+      proc.kill("SIGTERM");
+      await new Promise((resolve) => proc.once("exit", resolve));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
