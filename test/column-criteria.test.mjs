@@ -123,6 +123,10 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   const home = await tempHome("fr-criteria-queued-");
   t.after(() => rm(home, { recursive: true, force: true }));
   await writeAt(join(home, "state", "secondmate-summary-cache", "shell.json"), JSON.stringify(summary({
+    holds: [
+      { id: "q-dated-blocked", unresolved_blocker_ids: ["blocker-one"] },
+      { id: "q-summary-blocked", unresolved_blocker_ids: ["blocker-from-summary"] },
+    ],
     queued: [
       queued("q-dated", { hold_reason: "Captain answered Later on 2026-12-23: decide the trim", hold_kind: "captain", hold_until: "2027-02-01", hold_bucket: "dated", captain_actionable: true }),
       queued("q-undated-captain", { hold_reason: "Captain hold: choose a color", hold_kind: "captain", captain_actionable: false }),
@@ -130,6 +134,7 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
       queued("q-blocked", { title: "This title must not replace the blocker", blocked_by_ids: ["blocker-one", "blocker-two"], unresolved_blocker_ids: ["blocker-one"] }),
       queued("q-resolved", { title: "Resolved blockers", blocked_by_ids: ["done-one"], unresolved_blocker_ids: [] }),
       queued("q-expired", { hold_reason: "Old hold", hold_kind: "captain", captain_actionable: true, hold_until: "2026-12-01" }),
+      queued("q-summary-blocked", { hold_reason: "Hold until March", hold_kind: "captain", hold_until: "2027-03-01" }),
       queued("q-dated-blocked", { hold_reason: "Wait for the date and the blocker", hold_kind: "captain", hold_until: "2027-03-01", blocked_by_ids: ["blocker-one"], unresolved_blocker_ids: ["blocker-one"], captain_actionable: true }),
     ],
   })));
@@ -151,6 +156,15 @@ test("cached queued holds use dates, captain signals, and unresolved blockers in
   assert.equal(byName["q-dated-blocked"].holds[0].until, "2027-03-01");
   assert.deepEqual(byName["q-dated-blocked"].holds[0].blockers, ["blocker-one"]);
   assert.equal(byName["q-dated-blocked"].holds[0].text, "Wait for the date and the blocker");
+
+  const after = await createHomeStore({ home, nowRef: Date.parse("2027-03-02T00:00:00Z") / 1000 }).scan();
+  for (const [name, blocker] of [["q-dated-blocked", "blocker-one"], ["q-summary-blocked", "blocker-from-summary"]]) {
+    const task = after.tasks.find((item) => item.name === name);
+    assert.equal(task.stage, "blocked", name);
+    assert.deepEqual(task.holds.map(({ until, blockers }) => ({ until, blockers })), [
+      { until: null, blockers: [blocker] },
+    ], name);
+  }
 });
 
 test("current ordinary status pauses show a deadline without an open hold", async (t) => {

@@ -1,19 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { STAGE_RULES, STAGE_DISPLAY_ORDER, STAGE_LABELS, decideStage, publicStageRules } from "../lib/rules.mjs";
+import { STAGE_DISPLAY_ORDER, decideStage, publicStageRules } from "../lib/rules.mjs";
 
-test("one ordered rule list owns every column id, label, explanation and condition", () => {
-  assert.deepEqual(STAGE_RULES.map((rule) => rule.id), [
-    "done",
-    "failed",
-    "needs_you",
-    "verifying",
-    "paused",
-    "blocked",
-    "pr_ci",
-    "working",
-    "queued",
-    "other",
+test("the public rules match the specified column labels and explanations in priority order", () => {
+  assert.deepEqual(publicStageRules(), [
+    { id: "done", label: "Done/Merged", explanation: "The work is finished, and no pull request is still open." },
+    { id: "failed", label: "Failed", explanation: "The worker gave up; nobody works on it now." },
+    { id: "needs_you", label: "Needs you", explanation: "Only the user can move it now: a question, a picture approval or a merge approval." },
+    { id: "verifying", label: "Verifying", explanation: "A test job that the worker started is running." },
+    { id: "paused", label: "Paused", explanation: "It waits for a date, including the user's \"later\" answers, or for a planned event." },
+    { id: "blocked", label: "Blocked", explanation: "It waits for another ticket or for a problem to be solved." },
+    { id: "pr_ci", label: "PR/CI", explanation: "A pull request is open: its checks run, or it waits for a phone or an automatic merge." },
+    { id: "working", label: "Working", explanation: "A worker is active on it." },
+    { id: "queued", label: "Queued", explanation: "Nothing stops it; it waits for a free worker." },
+    { id: "other", label: "Other", explanation: "No rule matches, so it is an error that must be looked at." },
   ]);
   assert.deepEqual(STAGE_DISPLAY_ORDER, [
     "queued",
@@ -27,13 +27,6 @@ test("one ordered rule list owns every column id, label, explanation and conditi
     "failed",
     "other",
   ]);
-  for (const rule of STAGE_RULES) {
-    assert.equal(typeof rule.label, "string");
-    assert.equal(rule.label, STAGE_LABELS[rule.id]);
-    assert.ok(rule.explanation.length > 10);
-    assert.equal(typeof rule.condition, "function");
-  }
-  assert.deepEqual(publicStageRules().map((rule) => rule.id), STAGE_RULES.map((rule) => rule.id));
 });
 
 test("rule 1: done needs finished work and no active pull request", () => {

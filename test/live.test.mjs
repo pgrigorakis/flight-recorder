@@ -1025,6 +1025,39 @@ test("an ordinary saved pause moves a summary ticket to Paused when its line is 
   }
 });
 
+test("a fresh working pane leaves a ticket Paused until its backlog hold expires", async (t) => {
+  const home = await tempDir("fr-live-dated-hold-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, "state"), { recursive: true });
+  await writeFileAt(join(home, "data", "backlog.md"), [
+    "# Backlog",
+    "## Queued",
+    "- [ ] tide-watch - Wait for the tide (kind: ops) (since 2026-12-01) (hold: bGF0ZXI=) (hold-kind: captain) (hold-until: 2027-01-15)",
+    "",
+  ].join("\n"));
+  const scan = async (now, source) => {
+    await writeFileAt(join(home, LIVE_REL), liveDoc({
+      local: {
+        connected: true,
+        lastMessageAt: now,
+        tasks: { "tide-watch": { state: "working", source, detail: "busy", readAt: now } },
+      },
+    }, now));
+    const snapshot = await createHomeStore({ home, nowRef: now }).scan();
+    return snapshot.tasks.find((task) => task.name === "tide-watch");
+  };
+  const paused = await scan(NOW, "pane");
+  assert.equal(paused.live.fresh, true);
+  assert.equal(paused.stage, "paused");
+  assert.equal(paused.holds[0].until, "2027-01-15");
+  const verifying = await scan(NOW, "run-step");
+  assert.equal(verifying.stage, "verifying");
+  assert.equal(verifying.holds[0].until, "2027-01-15");
+  const expired = await scan(Date.parse("2027-01-16T00:00:00Z") / 1000, "pane");
+  assert.equal(expired.stage, "working");
+  assert.deepEqual(expired.holds, []);
+});
+
 test("a paused phone-test line follows ordinary pause worker precedence after it expires", async () => {
   const home = await tempDir("fr-phone-worker-");
   try {
