@@ -369,6 +369,9 @@ test("bare and Markdown merge clauses validate the named destination", async () 
   try {
     for (const [report, stage] of [
       [`merged ${url}.json`, "pr_ci"],
+      [`merged [invalid](${url}:invalid)`, "pr_ci"],
+      [`PR [invalid](${url}:invalid) was merged`, "pr_ci"],
+      [`merged ${url}:invalid`, "pr_ci"],
       [`PR [invalid](${url}.json) was merged`, "pr_ci"],
       [`merged [PR 55](${url}/files?view=1#diff),`, "done"],
       [`PR [PR 55](${url}?view=1,2#diff) was merged.`, "done"],
@@ -397,6 +400,51 @@ test("PR links in parsed key and corr attributes set the board and CI start", as
       assert.deepEqual(next.prUrls, [url], field);
       assert.deepEqual(next.windows.ci, [[at(2), NOW]], field);
     }
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("rejected URL reports do not start legacy CI", async () => {
+  const path = join(home, "state", "lantern-plain.status");
+  const original = await readFile(path, "utf8");
+  const bad = "https://github.com/example-org/lantern/pull/51-invalid";
+  try {
+    for (const report of [`[key=pr=${bad}] [at=${at(2)}]: report filed`, `[at=${at(2)}]: PR ready [invalid](${bad})`]) {
+      await writeFile(path, `working [at=${at(3)}]: started\ndone ${report}\n`);
+      const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+      assert.equal(next.stage, "done", report);
+      assert.deepEqual(next.prUrls, [], report);
+      assert.deepEqual(next.windows.ci, [], report);
+      assert.equal(next.split.ci, 0, report);
+    }
+  } finally {
+    await writeFile(path, original);
+  }
+});
+
+test("a settled earlier CI part without a timed merge ends at its own last note", async () => {
+  const path = join(home, "state", "lantern-plain.status");
+  const original = await readFile(path, "utf8");
+  try {
+    await writeFile(path, [
+      `working [at=${at(5)}]: work started`,
+      `done [at=${at(4)}]: PR https://github.com/example-org/lantern/pull/53`,
+      `done [at=${at(3)}]: release notes filed`,
+      `working [at=${at(2)}]: documentation started`,
+      `done [at=${at(1)}]: documentation finished`,
+    ].join("\n"));
+    const next = (await store.scan()).tasks.find(({ name }) => name === "lantern-plain");
+    assert.equal(next.stage, "done");
+    assert.equal(next.endedAt, at(1));
+    assert.deepEqual(next.windows.ci, [[at(4), at(3)]]);
+    assert.equal(next.split.ci, DAY);
+    assert.deepEqual(next.segments.map(({ stage, start, end }) => [stage, start, end]), [
+      ["working", at(5), at(4)],
+      ["pr_ci", at(4), at(3)],
+      ["done", at(3), at(2)],
+      ["working", at(2), at(1)],
+    ]);
   } finally {
     await writeFile(path, original);
   }

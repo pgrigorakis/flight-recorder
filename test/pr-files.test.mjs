@@ -145,8 +145,8 @@ test("extractPrUrls validates the full PR number and accepts prose punctuation",
 test("extractPrUrls finds Markdown emphasis and adjacent Markdown links", () => {
   const base = "https://github.com/example-org/lantern/pull/";
   assert.deepEqual(
-    extractPrUrls(`**${base}42** [one](${base}43),[two](${base}44/files),[invalid](${base}45-extra)`),
-    [`${base}42`, `${base}43`, `${base}44`],
+    extractPrUrls(`**${base}42** [one](${base}43),[two](${base}44/files),[invalid](${base}45-extra) [invalid](${base}46:invalid) ${base}47:invalid [valid](${base}48/files?tab=checks#diff)`),
+    [`${base}42`, `${base}43`, `${base}44`, `${base}48`],
   );
 });
 
