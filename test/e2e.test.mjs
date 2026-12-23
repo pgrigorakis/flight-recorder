@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { createHomeStore } from "../lib/store.mjs";
 
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/fmhome/", import.meta.url));
+const FEATURE_FIXTURE_DIR = fileURLToPath(new URL("./fixtures/frhome/", import.meta.url));
 const SERVER_PATH = fileURLToPath(new URL("../server.mjs", import.meta.url));
 const NOW = 1797890000;
 const DAY = 86400;
@@ -193,8 +194,9 @@ test("snapshot folds fixture tasks into stages with holds and counts", async () 
   assert.equal(windsock.split.total, 10 * DAY);
 
   const glider = taskBy(body, "glider-fix");
-  assert.deepEqual(glider.segments.map((segment) => [segment.stage, segment.end - segment.start]), [["working", DAY], ["needs_you", DAY], ["pr_ci", DAY]]);
-  assert.equal(glider.split.unattributed, DAY);
+  assert.deepEqual(glider.segments.map((segment) => [segment.stage, segment.end - segment.start]), [["working", DAY], ["needs_you", DAY], ["working", DAY], ["pr_ci", DAY]]);
+  assert.equal(glider.split.unattributed, 0);
+  assert.equal(glider.split.agent, 2 * DAY);
   assert.equal(glider.stageSince, 1797803600);
   assert.equal(glider.split.waiting, DAY);
   assert.equal(glider.split.ci, DAY);
@@ -1450,6 +1452,147 @@ test("an active secondmate ticket ends at its summary time when the history file
   assert.equal(k1.endedAt, 1797886400);
   assert.equal(k1.segments.at(-1).end, 1797886400);
   assert.equal(k1.split.total, 86400);
+});
+
+test("summary endpoints add uncovered tickets with saved-history stages and PR links", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-endpoints-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FEATURE_FIXTURE_DIR, home, { recursive: true });
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const finished = taskBy(snapshot, "kite-finished");
+  assert.equal(finished.home, "homes/osprey");
+  assert.equal(finished.host, "heron");
+  assert.equal(finished.secondmate, "osprey");
+  assert.equal(finished.stage, "pr_ci");
+  assert.deepEqual(finished.prUrls, ["https://github.com/example-org/paper-kites/pull/71"]);
+  assert.equal(finished.prStatus.state, "open");
+  assert.equal(finished.historySaved, true);
+  const paused = taskBy(snapshot, "kite-paused");
+  assert.equal(paused.stage, "paused", "the saved history stage wins over the summary endpoint state");
+  assert.deepEqual(paused.prUrls, [], "a ticket with no history PR link shows no PR");
+  assert.equal(taskBy(snapshot, "kite-readable").stage, "working");
+});
+
+test("done archive marks known local tickets done without adding archive-only tickets", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-archive-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FEATURE_FIXTURE_DIR, home, { recursive: true });
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const archived = taskBy(snapshot, "kite-archived");
+  assert.equal(archived.stage, "done");
+  assert.equal(archived.backlogDone, true);
+  assert.ok(archived.sources.includes("archive"));
+  assert.deepEqual(archived.prUrls, []);
+  assert.equal(taskBy(snapshot, "kite-current").stage, "working", "a current backlog entry wins over the archive");
+  assert.ok(!snapshot.tasks.some((task) => task.name === "old-archive-only"), "an archive-only entry adds no ticket");
+  assert.equal(snapshot.health.errors.some((error) => error.file === "data/done-archive.md"), false);
+});
+
+test("done archive keeps a finished local ticket without a known PR state in Done/Merged", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-archive-unknown-pr-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const url = "https://github.com/example-org/paper-kites/pull/91";
+  await mkdir(join(home, "state"), { recursive: true });
+  await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
+  await writeFile(join(home, "state", "fixture-archived.status"), [
+    `working [at=${NOW - 400}]: fixture work started`,
+    `done [at=${NOW - 300}]: PR ${url} checks green`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "data", "done-archive.md"), [
+    "# Done archive",
+    "## Archived 2026-12-01",
+    "- [x] fixture-archived - Archived fixture ticket (repo: paper-kites) (kind: ship) (since 2026-12-01)",
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({ version: 1, updated_at: NOW - 50, prs: [] }));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const archived = taskBy(snapshot, "fixture-archived");
+  assert.equal(archived.prStatus.state, "unknown");
+  assert.equal(archived.stage, "done");
+  assert.equal(archived.stageLabel, "Done/Merged");
+  assert.equal(archived.backlogDone, true);
+  assert.ok(archived.sources.includes("archive"));
+});
+
+test("a missing done archive is normal and gives no error", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-no-archive-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await cp(FEATURE_FIXTURE_DIR, home, { recursive: true });
+  await unlink(join(home, "data", "done-archive.md"));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  assert.equal(snapshot.health.errors.some((error) => error.file === "data/done-archive.md"), false);
+  assert.equal(taskBy(snapshot, "kite-archived").stage, null);
+});
+
+test("an unreadable summary file names itself in Health and keeps every other source", async (t) => {
+  if (!process.getuid || process.getuid() === 0) return t.skip("requires a non-root POSIX account");
+  const home = await mkdtemp(join(tmpdir(), "fr-unreadable-summary-"));
+  const badSummary = join(home, "state", "secondmate-summary-cache", "three.json");
+  t.after(async () => {
+    await chmod(badSummary, 0o600).catch(() => {});
+    await rm(home, { recursive: true, force: true });
+  });
+  await cp(FEATURE_FIXTURE_DIR, home, { recursive: true });
+  await chmod(badSummary, 0o000);
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const error = snapshot.health.errors.find((item) => item.file === "state/secondmate-summary-cache/three.json");
+  assert.equal(error?.severity, "error");
+  assert.match(error.message, /EACCES/);
+  assert.equal(snapshot.health.sources.find((source) => source.name === "secondmate summaries").ok, false);
+  assert.equal(snapshot.health.sources.find((source) => source.name === "backlog").ok, true);
+  assert.equal(taskBy(snapshot, "kite-readable").stage, "working");
+  assert.equal(taskBy(snapshot, "kite-current").stage, "working");
+  assert.equal(taskBy(snapshot, "kite-archived").stage, "done");
+  assert.equal(taskBy(snapshot, "kite-finished").stage, "pr_ci");
+  assert.ok(!snapshot.tasks.some((task) => task.name === "kite-broken"));
+});
+
+test("a final resolved line returns to the finished stage or starts Working without a Health warning", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fr-resolved-final-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, "state"), { recursive: true });
+  await mkdir(join(home, "data", "flight-recorder"), { recursive: true });
+  const url = "https://github.com/example-org/paper-kites/pull/81";
+  await writeFile(join(home, "state", "fixture-finished.status"), [
+    `working [at=${NOW - 400}]: fixture work started`,
+    `done [at=${NOW - 300}]: PR ${url} checks green`,
+    `needs-decision [key=q1] [at=${NOW - 200}]: choose a fixture color`,
+    `resolved [key=q1] [at=${NOW - 100}]: fixture color chosen`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "state", "fixture-working.status"), [
+    `working [at=${NOW - 400}]: fixture work started`,
+    `blocked [key=q2] [at=${NOW - 300}]: waiting for a fixture part`,
+    `resolved [key=q2] [at=${NOW - 100}]: fixture part arrived`,
+    "",
+  ].join("\n"));
+  await writeFile(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
+    version: 1,
+    updated_at: NOW - 50,
+    prs: [{ url, measured: true, state: "open", head: "ab".repeat(20), read_at: NOW - 50, files: [] }],
+  }));
+  const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+  const finished = taskBy(snapshot, "fixture-finished");
+  assert.equal(finished.stage, "pr_ci");
+  assert.equal(finished.stageSince, NOW - 100);
+  assert.deepEqual(finished.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", NOW - 400, NOW - 300],
+    ["pr_ci", NOW - 300, NOW - 200],
+    ["needs_you", NOW - 200, NOW - 100],
+    ["pr_ci", NOW - 100, NOW],
+  ]);
+  assert.deepEqual(finished.windows.ci, [[NOW - 300, NOW - 200], [NOW - 100, NOW]]);
+  const working = taskBy(snapshot, "fixture-working");
+  assert.equal(working.stage, "working");
+  assert.equal(working.stageSince, NOW - 100);
+  assert.deepEqual(working.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", NOW - 400, NOW - 300],
+    ["blocked", NOW - 300, NOW - 100],
+    ["working", NOW - 100, NOW],
+  ]);
+  assert.equal(snapshot.health.warningCount, 0);
+  assert.equal(snapshot.health.errors.some((error) => error.message.includes("last hold was resolved")), false);
 });
 
 test("unchanged saved history files are not read again until they change", async (t) => {

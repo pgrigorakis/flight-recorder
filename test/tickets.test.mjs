@@ -266,6 +266,54 @@ test("buildTicketSet keeps tickets from a readable summary whose records disagre
   assert.equal(byName["broken-queued"].home, "homes/plover");
 });
 
+test("buildTicketSet adds uncovered endpoint tickets once and maps their states", () => {
+  const set = buildTicketSet({
+    statusTickets: [],
+    registry: [{ name: "osprey", host: "heron", home: "homes/osprey" }],
+    summaries: [
+      makeSummary({
+        home: "homes/osprey",
+        activeChildren: [
+          { id: "ep-covered", kind: "ship", state: "blocked", repo: null, name: null, doing: null },
+        ],
+        endpoints: [
+          { id: "ep-done", state: "done", source: "run-step" },
+          { id: "ep-done", state: "done", source: "run-step" },
+          { id: "ep-paused", state: "paused", source: "status-log" },
+          { id: "ep-blocked", state: "blocked", source: "pane" },
+          { id: "ep-waiting", state: "waiting", source: "pane" },
+          { id: "ep-working", state: "working", source: "pane" },
+          { id: "ep-parked", state: "parked", source: "run-step" },
+          { id: "ep-mystery", state: "sideways", source: "pane" },
+          { id: "ep-covered", state: "done", source: "run-step" },
+          { id: null, state: "done", source: "pane" },
+        ],
+      }),
+    ],
+    backlogSections: [],
+    spendRowsByTask: new Map(),
+    recordNames: new Set(),
+    now: NOW,
+  });
+  const byName = Object.fromEntries(set.tickets.map((ticket) => [ticket.name, ticket]));
+  assert.deepEqual(Object.keys(byName).sort(), [
+    "ep-blocked", "ep-covered", "ep-done", "ep-mystery", "ep-parked", "ep-paused", "ep-waiting", "ep-working",
+  ]);
+  assert.equal(set.tickets.filter((ticket) => ticket.name === "ep-done").length, 1, "duplicate endpoint ids create one ticket");
+  assert.equal(byName["ep-covered"].stage, "blocked", "another summary list owns the covered id");
+  assert.equal(byName["ep-done"].stage, "done");
+  assert.equal(byName["ep-paused"].stage, "paused");
+  assert.equal(byName["ep-blocked"].stage, "blocked");
+  assert.equal(byName["ep-waiting"].stage, "paused");
+  assert.equal(byName["ep-working"].stage, "working");
+  assert.equal(byName["ep-parked"].stage, "paused");
+  assert.equal(byName["ep-mystery"].stage, null, "an unexplained state stays Unknown");
+  assert.equal(byName["ep-done"].home, "homes/osprey");
+  assert.equal(byName["ep-done"].host, "heron");
+  assert.equal(byName["ep-done"].secondmate, "osprey");
+  assert.deepEqual(byName["ep-done"].prUrls, [], "endpoints invent no PR links");
+});
+
 test("cycle split assigns every elapsed second once", () => {
   const now = 10000;
   const work = buildTask("work", [{ state: "working", at: 9000, text: "work" }], {}, { now });
@@ -319,6 +367,163 @@ test("stage age follows the stage transition and hold age follows the hold", () 
   assert.equal(continuous.stage, "needs_you");
   assert.equal(continuous.stageSince, 9100);
   assert.deepEqual(continuous.holds.map((hold) => [hold.key, hold.at]), [["newer", 9200]]);
+});
+
+test("a resolved hold returns to a finished stage from the resolved line", () => {
+  const now = 10000;
+  const url = "https://github.com/example-org/paper-kites/pull/81";
+  const prci = buildTask(
+    "finished-resolved",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: `PR ${url} checks green` },
+      { state: "needs-decision", key: "q1", at: 3000, text: "choose a fixture" },
+      { state: "resolved", key: "q1", at: 4000, text: "fixture chosen" },
+    ],
+    {},
+    { now, prUrls: [url], prStage: "pr_ci", openPrUrls: new Set([url]) },
+  );
+  assert.equal(prci.stage, "pr_ci");
+  assert.equal(prci.stageSince, 4000);
+  assert.deepEqual(prci.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["pr_ci", 2000, 3000],
+    ["needs_you", 3000, 4000],
+    ["pr_ci", 4000, 10000],
+  ]);
+  assert.deepEqual(prci.windows.ci, [[2000, 3000], [4000, 10000]]);
+
+  const done = buildTask(
+    "done-resolved",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: "merged fixture change" },
+      { state: "needs-decision", key: "q2", at: 3000, text: "choose a fixture" },
+      { state: "resolved", key: "q2", at: 4000, text: "fixture chosen" },
+    ],
+    {},
+    { now: 5000 },
+  );
+  assert.equal(done.stage, "done");
+  assert.equal(done.stageSince, 4000);
+  assert.equal(done.endedAt, 4000);
+  assert.deepEqual(done.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["done", 2000, 3000],
+    ["needs_you", 3000, 4000],
+  ]);
+});
+
+test("a resolved hold returns to the finished stage before an overlapping hold chain", () => {
+  const now = 10000;
+  const url = "https://github.com/example-org/paper-kites/pull/82";
+  const keyed = buildTask(
+    "overlapping-keyed",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: `PR ${url} checks green` },
+      { state: "needs-decision", key: "a", at: 3000, text: "choose a color" },
+      { state: "blocked", key: "b", at: 4000, text: "waiting on parts" },
+      { state: "resolved", key: "a", at: 5000, text: "color chosen" },
+      { state: "resolved", key: "b", at: 6000, text: "parts arrived" },
+    ],
+    {},
+    { now, prUrls: [url], prStage: "pr_ci", openPrUrls: new Set([url]) },
+  );
+  assert.equal(keyed.stage, "pr_ci");
+  assert.equal(keyed.stageSince, 6000);
+  assert.deepEqual(keyed.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["pr_ci", 2000, 3000],
+    ["needs_you", 3000, 4000],
+    ["blocked", 4000, 6000],
+    ["pr_ci", 6000, 10000],
+  ]);
+
+  const unkeyed = buildTask(
+    "overlapping-unkeyed",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "done", at: 2000, text: "merged fixture change" },
+      { state: "needs-decision", key: "a", at: 3000, text: "choose a color" },
+      { state: "blocked", at: 4000, text: "waiting on parts" },
+      { state: "resolved", key: "a", at: 5000, text: "color chosen" },
+      { state: "resolved", at: 6000, text: "parts arrived" },
+    ],
+    {},
+    { now },
+  );
+  assert.equal(unkeyed.stage, "done");
+  assert.equal(unkeyed.stageSince, 5000);
+  assert.deepEqual(unkeyed.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["done", 2000, 3000],
+    ["needs_you", 3000, 4000],
+    ["blocked", 4000, 5000],
+    ["done", 5000, 6000],
+  ]);
+});
+
+test("a resolved hold with no finished stage starts Working until the next status line", () => {
+  const open = buildTask(
+    "open-resolved",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "needs-decision", key: "q1", at: 2000, text: "choose a fixture" },
+      { state: "resolved", key: "q1", at: 3000, text: "fixture chosen" },
+    ],
+    {},
+    { now: 5000 },
+  );
+  assert.equal(open.stage, "working");
+  assert.equal(open.stageSince, 3000);
+  assert.deepEqual(open.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["needs_you", 2000, 3000],
+    ["working", 3000, 5000],
+  ]);
+
+  const next = buildTask(
+    "next-status",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "blocked", key: "q2", at: 2000, text: "blocked on a fixture" },
+      { state: "resolved", key: "q2", at: 3000, text: "fixture ready" },
+      { state: "paused", at: 5000, text: "waiting on another fixture" },
+    ],
+    {},
+    { now: 6000 },
+  );
+  assert.equal(next.stage, "paused");
+  assert.deepEqual(next.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["blocked", 2000, 3000],
+    ["working", 3000, 5000],
+    ["paused", 5000, 6000],
+  ]);
+});
+
+test("a resolved hold keeps another open question's stage", () => {
+  const task = buildTask(
+    "two-questions",
+    [
+      { state: "working", at: 1000, text: "work" },
+      { state: "needs-decision", key: "older", at: 2000, text: "choose a color" },
+      { state: "blocked", key: "newer", at: 3000, text: "waiting on parts" },
+      { state: "resolved", key: "newer", at: 4000, text: "parts arrived" },
+    ],
+    {},
+    { now: 5000 },
+  );
+  assert.equal(task.stage, "needs_you");
+  assert.equal(task.stageSince, 4000);
+  assert.deepEqual(task.holds.map((hold) => [hold.key, hold.at]), [["older", 2000]]);
+  assert.deepEqual(task.segments.map(({ stage, start, end }) => [stage, start, end]), [
+    ["working", 1000, 2000],
+    ["needs_you", 2000, 3000],
+    ["blocked", 3000, 4000],
+    ["needs_you", 4000, 5000],
+  ]);
 });
 
 test("verification percentiles skip tickets without verification coverage", () => {

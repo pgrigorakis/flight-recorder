@@ -1,0 +1,2 @@
+- osprey - Fixture secondmate for hidden tickets. (host: heron; root: homes/osprey/root; home: homes/osprey; scope: fixture work; projects: paper-kites; added 2026-12-20)
+- kestrel - Fixture secondmate for a readable summary. (host: otter; root: homes/kestrel/root; home: homes/kestrel; scope: fixture work; projects: paper-kites; added 2026-12-20)
