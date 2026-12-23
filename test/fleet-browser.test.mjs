@@ -279,7 +279,7 @@ test("Fleet shows machines, active workers, phone tests, secondmates, and quota 
   assert.equal(result.alpha.questionCount, "2");
   assert.equal(result.alpha.questions.length, 2);
   assert.ok(result.alpha.questions.some((text) => text.includes("Approve the invented budget?")));
-  assert.ok(!result.alpha.questions.some((text) => text.includes("Choose the invented trim later?")), "a deferred decision is not an open question");
+  assert.ok(!result.alpha.questions.some((text) => text.includes("captain hold alpha-prune-60-to-50")), "a deferred status hold is not an open question");
   assert.equal(result.alpha.deferred, "1 decision deferred, next on Jan 15");
   assert.equal(result.alpha.deferredAfterList, true, "the deferred line follows the open question list");
   assert.equal(result.alpha.link, "#/board?secondmate=alpha-mate");
