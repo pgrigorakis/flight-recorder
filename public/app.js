@@ -242,7 +242,7 @@ function queryTaskKey(query) {
 }
 
 function taskQuery(task) {
-  return task.home === "local" ? { task: task.name } : { task: task.name, taskHome: task.home };
+  return { task: task.name, taskHome: task.home === "local" ? null : task.home };
 }
 
 function detailUrl(key) {

@@ -1559,6 +1559,31 @@ test("the done toggle hides done rows in the list at 375px", async (t) => {
   axiEval(`() => { localStorage.removeItem("fr-hide-done"); return true; }`);
 });
 
+test("a local card clears a stale remote home while a drawer is open", async (t) => {
+  skipIfNoAxi(t);
+  axi("emulate", "--viewport", "1440x900x1");
+  axi("open", `${baseUrl}/#/board?task=l1&taskHome=homes%2Fharrier`);
+  const remote = await waitFor(() => axiEval(`() => {
+    const title = document.querySelector(".fr-drawer__title")?.textContent ?? "";
+    return title === "l1" ? { hash: location.hash } : null;
+  }`), 15_000, "the remote ticket drawer");
+  assert.match(remote.hash, /taskHome=homes%2Fharrier/);
+  axiEval(`() => {
+    const card = document.querySelector('[data-ticket-card="kite-alpha"]');
+    if (!card) return false;
+    card.click();
+    return true;
+  }`);
+  const local = await waitFor(() => axiEval(`() => {
+    const drawer = document.querySelector(".fr-drawer");
+    const title = drawer?.querySelector(".fr-drawer__title")?.textContent ?? "";
+    if (title !== "kite-alpha") return null;
+    return { hash: location.hash, body: drawer.querySelector(".fr-drawer__body")?.textContent ?? "" };
+  }`), 15_000, "the local ticket drawer after clicking a local card");
+  assert.ok(!/taskHome=/.test(local.hash), "the local ticket clears the remote home from the address");
+  assert.ok(local.body.length > 0, "the local ticket detail loads");
+});
+
 test("a ticket from another machine opens through a proxy that rejects control characters", async (t) => {
   skipIfNoAxi(t);
   const root = await mkdtemp(join(tmpdir(), "fr-proxy-"));

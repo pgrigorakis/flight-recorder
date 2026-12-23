@@ -908,6 +908,40 @@ test("phone-test pauses use one status line for stage, bar, and split on local a
   }
 });
 
+test("an ordinary saved pause leaves a local in-flight ticket stage unchanged", async () => {
+  const home = await tempDir("fr-local-pause-");
+  try {
+    await mkdir(join(home, "state"), { recursive: true });
+    await writeFileAt(join(home, "data", "backlog.md"), "# Backlog\n\n## In flight\n- [ ] local-paused - Ordinary pause fixture\n");
+    await writeFileAt(join(home, "data", "local-paused", "status.log"), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 100}]: idle\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    assert.equal(snap.tasks.find((item) => item.name === "local-paused").stage, "working");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("an ordinary saved pause leaves a summary ticket stage unchanged", async () => {
+  const home = await tempDir("fr-summary-pause-");
+  try {
+    await mkdir(join(home, "state", "secondmate-summary-cache"), { recursive: true });
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 150,
+      valid: true,
+      active_children: [{ id: "remote-paused", state: "working" }],
+      landed: [],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "remote-paused.status"),
+      `working [at=${NOW - 200}]: start\npaused [at=${NOW - 100}]: idle\n`);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    assert.equal(snap.tasks.find((item) => item.name === "remote-paused").stage, "working");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("a paused phone-test line follows ordinary pause worker precedence after it expires", async () => {
   const home = await tempDir("fr-phone-worker-");
   try {
