@@ -1904,6 +1904,84 @@ function cyclePanel(cycle) {
   );
 }
 
+function sessionsPanel(days) {
+  const sessions = state.snap.insights?.sessions;
+  const win = sessions?.windows?.[days] ?? { startDay: null, firstDay: null, groups: [] };
+  const sources = sessions?.sources ?? [];
+  const savedFirstDay = sessions?.savedFirstDay ?? null;
+  const firstDayNote = savedFirstDay && win.startDay && savedFirstDay > win.startDay
+    ? el("span", { class: "fr-meta-mono", "data-sessions-first-day": savedFirstDay, text: `data starts ${savedFirstDay}` })
+    : null;
+  const sourcePanel = sources.length
+    ? el(
+        "div",
+        { class: "fr-panel fr-livelinks", "data-session-sources": true },
+        ...sources.map((source) => {
+          const updated = Number.isFinite(source.updatedAt)
+            ? el(
+                "span",
+                { class: "fr-meta-mono", style: { whiteSpace: "normal", overflowWrap: "anywhere" } },
+                "updated ",
+                el("span", { "data-age": source.updatedAt, "data-ago": true, text: `${fmtAge(nowSec() - source.updatedAt)} ago` }),
+                ` · ${fmtEpoch(source.updatedAt)}${source.reason ? ` · ${source.reason}` : ""}`,
+              )
+            : el("span", {
+                class: "fr-meta-mono",
+                style: { whiteSpace: "normal", overflowWrap: "anywhere" },
+                "data-session-reason": source.reason ?? "no data",
+                text: source.reason ? `no data: ${source.reason}` : "no data yet",
+              });
+          return el("div", { class: "fr-livehome-row", "data-session-source": source.name }, el("strong", { text: source.name }), updated);
+        }),
+      )
+    : el(
+        "div",
+        { class: "fr-panel", "data-session-sources": true },
+        el("p", { class: "fr-panel__note", "data-session-reason": "no saved session counts", text: "No saved session counts yet." }),
+      );
+  const groupPanels = win.groups.map((group) =>
+    el(
+      "div",
+      { class: "fr-panel", "data-session-group": group.key, style: { marginTop: "14px" } },
+      el("h3", { text: group.label }),
+      group.models.length
+        ? el(
+            "div",
+            { class: "fr-tablewrap" },
+            el(
+              "table",
+              { class: "fr-table", "data-session-table": group.key },
+              el("thead", {}, el("tr", {}, ...["Model", "Replies", "Input tokens", "Cached input", "Output tokens"].map((label) => el("th", { text: label })))),
+              el(
+                "tbody",
+                {},
+                ...group.models.map((row) =>
+                  el(
+                    "tr",
+                    { "data-session-model": row.model },
+                    el("td", { "data-label": "Model", class: "fr-spend-model", text: row.model }),
+                    el("td", { "data-label": "Replies", class: "mono", text: String(row.replies) }),
+                    el("td", { "data-label": "Input tokens", class: "mono", text: fmtTokens(row.inputTokens) }),
+                    el("td", { "data-label": "Cached input", class: "mono", text: fmtTokens(row.cachedInputTokens) }),
+                    el("td", { "data-label": "Output tokens", class: "mono", text: fmtTokens(row.outputTokens) }),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : el("p", { class: "fr-panel__note", text: "No session records in this window." }),
+    ),
+  );
+  return el(
+    "div",
+    { class: "fr-section", "data-sessions-panel": true },
+    el("div", { class: "fr-section__head" }, el("h2", { text: "Sessions" }), firstDayNote),
+    sourcePanel,
+    ...groupPanels,
+    el("p", { class: "fr-panel__note", "data-session-limit": true, text: "Cursor and Antigravity keep no JSON line session records, so they are not counted." }),
+  );
+}
+
 function insightsView() {
   const win = insightWindow();
   const days = win.days;
@@ -1912,7 +1990,7 @@ function insightsView() {
   return el(
     "div",
     {},
-    viewHead("Spend and cycle", "Insights", `Pipeline spend, tokens, and cycle-time splits over the last ${days} days. Unmeasured runs are excluded from sums, never shown as zero.`),
+    viewHead("Spend and cycle", "Insights", `Session replies and tokens per model, plus spend, tokens, and cycle-time splits for Review and test runs, over the last ${days} days. Unmeasured runs are excluded from sums, never shown as zero.`),
     el(
       "div",
       { class: "fr-toolbar" },
@@ -1921,6 +1999,12 @@ function insightsView() {
         { class: "fr-seg", role: "group", "aria-label": "Window" },
         ...[7, 30, 90].map((d) => el("button", { type: "button", class: d === days ? "is-on" : null, text: `${d}d`, onclick: () => setQuery({ w: d }) })),
       ),
+    ),
+    sessionsPanel(days),
+    el(
+      "div",
+      { class: "fr-section" },
+      el("div", { class: "fr-section__head" }, el("h2", { text: "Review and test runs" })),
     ),
     totals.unmeasuredRows > 0
       ? el(
