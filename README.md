@@ -28,7 +28,7 @@ The collector is separate from the dashboard. It updates the collector files in 
 
 The snapshot command is separate too. It updates `data/slots.json` and `data/quota.json` in the given home for the Fleet slot-capacity and quota-runway panels. It is not scheduled and does not run in the background. See [Capacity and quota files](#capacity-and-quota-files).
 
-The live hub is separate too. It is long-running and keeps the live status mirror and `data/flight-recorder/live.json` current while it runs. See [Live connection](#live-connection). The load script measures the agent process processor time with 5 workers and 6 status files, idle and with one change each second, using a counting stub worker state command; it reports that command's call count.
+The live hub is separate too. It is long-running and keeps the live status mirror and `data/flight-recorder/live.json` current while it runs. See [Live connection](#live-connection). The session count scripts are separate too. `scripts/sessions.mjs` reads session records on a machine and writes nothing, and `scripts/sessions-save.mjs` saves the counts. See [Session counts](#session-counts). The load script measures the agent process processor time with 5 workers and 6 status files, idle and with one change each second, using a counting stub worker state command; it reports that command's call count.
 
 The browser suite uses `chrome-devtools-axi` from PATH.
 
@@ -323,6 +323,7 @@ The HTTP server answers GET and HEAD only; every other method gets 405.
 `scripts/snapshot.mjs` is separate too: the server and app never run it, call `quota-axi`, or fetch slot status URLs. The snapshot command writes only `data/slots.json` and `data/quota.json` under the home as described in [Capacity and quota files](#capacity-and-quota-files). Its only external calls are `quota-axi --json` and the slot source URLs that the caller supplies.
 
 `scripts/live.mjs` is separate too: the server and app never run it or contact another machine. The live hub writes only `data/flight-recorder/live.json`, `data/flight-recorder/live.lock`, and `data/flight-recorder/history/<source id>/state/<task>.status` under its `--home`, and starts only the commands in its private config. The agent it sends on stdin is read-only.
+`scripts/sessions.mjs` reads session JSON lines and writes nothing. `scripts/sessions-save.mjs` is separate too: the server and app never run it. It writes only `data/flight-recorder/sessions.json` under its `--home` as described in [Session counts](#session-counts).
 
 ## Design
 
