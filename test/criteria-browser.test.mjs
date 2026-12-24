@@ -125,7 +125,7 @@ async function setupManyColumnsHome(home) {
   await writeAt(join(home, "state", "failed-one.status"), `failed [at=${NOW - 50}]: gave up\n`);
 }
 
-async function openClockBoard(url, { width = 1440, height = 900, reducedMotion = false } = {}) {
+async function openBoard(url, { width = 1440, height = 900, reducedMotion = false, timer = false } = {}) {
   axi("emulate", "--viewport", `${width}x${height}x1`);
   axi("open", `${url}/#/inbox`);
   const motion = reducedMotion
@@ -134,20 +134,23 @@ async function openClockBoard(url, { width = 1440, height = 900, reducedMotion =
         ? { matches: true, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false; } }
         : nativeMatchMedia(query);`
     : "";
+  const timerSetup = timer
+    ? `window.EventSource = class { addEventListener() {} };
+      window.setInterval = (callback) => { window.tickDashboard = callback; };
+      const fetchSnapshot = window.fetch;
+      let epoch = ${NOW};
+      window.advanceClock = (seconds = 1) => { epoch += seconds; };
+      window.fetch = async (...args) => {
+        const response = await fetchSnapshot(...args);
+        if (args[0] !== "/api/snapshot") return response;
+        const snapshot = await response.json();
+        snapshot.generatedAt = epoch;
+        snapshot.fixedClock = false;
+        return new Response(JSON.stringify(snapshot));
+      };`
+    : "window.setInterval = () => 0;";
   const setupScript = `
-    window.EventSource = class { addEventListener() {} };
-    window.setInterval = (callback) => { window.tickDashboard = callback; };
-    const fetchSnapshot = window.fetch;
-    let epoch = ${NOW};
-    window.advanceClock = (seconds = 1) => { epoch += seconds; };
-    window.fetch = async (...args) => {
-      const response = await fetchSnapshot(...args);
-      if (args[0] !== "/api/snapshot") return response;
-      const snapshot = await response.json();
-      snapshot.generatedAt = epoch;
-      snapshot.fixedClock = false;
-      return new Response(JSON.stringify(snapshot));
-    };
+    ${timerSetup}
     ${motion}
     window.__cardAnimations = [];
     const nativeAnimate = Element.prototype.animate;
@@ -174,7 +177,7 @@ async function openClockBoard(url, { width = 1440, height = 900, reducedMotion =
       frame.srcdoc = shell.replace("<head>", "<head><script>(" + setup + ")()</" + "script>");
     });
     return true;
-  }`), 10_000, "the board clock fixture");
+  }`), 10_000, "the board fixture");
   await waitFor(() => axiEval(`() => {
     const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)})?.contentDocument;
     if (!doc?.querySelector("[data-hidden-done]")) return false;
@@ -846,7 +849,7 @@ test("an open menu stays open and keeps focus through a live data refresh", asyn
 test("a live column move glides the card, closes the gap, and highlights the moved card", async (t) => {
   skipIfNoAxi(t);
   await withTempHome("fr-move-single-", setupMoveHome, async ({ home, url }) => {
-    await openClockBoard(url, { width: 1440, height: 900 });
+    await openBoard(url, { width: 1440, height: 900 });
     const before = await boardState();
     const working = before.cards.filter((card) => card.stage === "working").sort((a, b) => a.rect.top - b.rect.top);
     assert.ok(working.length >= 2, "the fixture has two working cards");
@@ -854,7 +857,6 @@ test("a live column move glides the card, closes the gap, and highlights the mov
     const shifter = working[1];
     await writeAt(join(home, "state", `${mover.name}.status`), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 20}]: waiting for review\n`);
     await waitForStage(url, mover.name, "paused");
-    tickClock();
     const during = await waitFor(() => axiEval(`() => {
       const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
       const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
@@ -991,7 +993,7 @@ test("a live column move glides the card, closes the gap, and highlights the mov
 test("two tickets swap columns with equal counts", async (t) => {
   skipIfNoAxi(t);
   await withTempHome("fr-move-swap-", setupMoveHome, async ({ home, url }) => {
-    await openClockBoard(url, { width: 1440, height: 900 });
+    await openBoard(url, { width: 1440, height: 900 });
     const before = await boardState();
     const working = before.cards.filter((card) => card.stage === "working");
     const paused = before.cards.filter((card) => card.stage === "paused");
@@ -1002,7 +1004,6 @@ test("two tickets swap columns with equal counts", async (t) => {
     await writeAt(join(home, "state", `${toWorking.name}.status`), `paused [at=${NOW - 280}]: waiting\nworking [at=${NOW - 10}]: resumed\n`);
     await waitForStage(url, toPaused.name, "paused");
     await waitForStage(url, toWorking.name, "working");
-    tickClock();
     const swapped = await waitFor(() => axiEval(`() => {
       const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
       const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
@@ -1046,13 +1047,12 @@ test("two tickets swap columns with equal counts", async (t) => {
 test("reduced motion shows only a still highlight and moves no card", async (t) => {
   skipIfNoAxi(t);
   await withTempHome("fr-move-reduced-", setupMoveHome, async ({ home, url }) => {
-    await openClockBoard(url, { width: 1440, height: 900, reducedMotion: true });
+    await openBoard(url, { width: 1440, height: 900, reducedMotion: true });
     const before = await boardState();
     const mover = before.cards.find((card) => card.stage === "working");
     assert.ok(mover);
     await writeAt(join(home, "state", `${mover.name}.status`), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 20}]: waiting for review\n`);
     await waitForStage(url, mover.name, "paused");
-    tickClock();
     const still = await waitFor(() => axiEval(`() => {
       const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
       const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
@@ -1101,7 +1101,7 @@ test("reduced motion shows only a still highlight and moves no card", async (t) 
 test("page open, filter change, Done toggle and tab change show no card movement", async (t) => {
   skipIfNoAxi(t);
   await withTempHome("fr-move-quiet-", setupMoveHome, async ({ url }) => {
-    await openClockBoard(url, { width: 1440, height: 900 });
+    await openBoard(url, { width: 1440, height: 900 });
     const quiet = async (label) => {
       await waitFor(async () => {
         const state = await boardState();
@@ -1143,7 +1143,7 @@ test("page open, filter change, Done toggle and tab change show no card movement
 test("a second update during the glide starts from the seen place and leaves no leftover style", async (t) => {
   skipIfNoAxi(t);
   await withTempHome("fr-move-second-", setupMoveHome, async ({ home, url }) => {
-    await openClockBoard(url, { width: 1440, height: 900 });
+    await openBoard(url, { width: 1440, height: 900 });
     const before = await boardState();
     const working = before.cards.filter((card) => card.stage === "working").sort((a, b) => a.rect.top - b.rect.top);
     assert.ok(working.length >= 2);
@@ -1151,7 +1151,6 @@ test("a second update during the glide starts from the seen place and leaves no 
     const second = working[1].name;
     await writeAt(join(home, "state", `${first}.status`), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 20}]: waiting for review\n`);
     await waitForStage(url, first, "paused");
-    tickClock();
     const mid = await waitFor(() => axiEval(`() => {
       const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
       const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
@@ -1175,7 +1174,6 @@ test("a second update during the glide starts from the seen place and leaves no 
     assert.ok(mid.left !== before.cards.find((card) => card.name === first).rect.left || mid.top !== before.cards.find((card) => card.name === first).rect.top, "the first glide has moved before the second update");
     await writeAt(join(home, "state", `${second}.status`), `working [at=${NOW - 290}]: start\npaused [at=${NOW - 10}]: waiting for review\n`);
     await waitForStage(url, second, "paused");
-    tickClock();
     const next = await waitFor(() => axiEval(`() => {
       const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
       const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
@@ -1251,10 +1249,49 @@ test("a second update during the glide starts from the seen place and leaves no 
   });
 });
 
+test("a live card content change updates the card without movement or highlight", async (t) => {
+  skipIfNoAxi(t);
+  await withTempHome("fr-move-content-", setupMoveHome, async ({ home, url }) => {
+    await openBoard(url, { width: 1440, height: 900 });
+    const before = await boardState();
+    const target = before.cards.find((card) => card.stage === "working");
+    assert.ok(target);
+    await writeAt(join(home, "state", `${target.name}.status`), `working [at=${NOW - 300}]: start\nworking [at=${NOW - 10}]: fresh detail line\n`);
+    await waitForAsync(async () => {
+      const snapshot = await (await fetch(`${url}/api/snapshot`)).json();
+      const task = snapshot.tasks.find((item) => item.name === target.name);
+      return task?.lastEvent?.text === "fresh detail line";
+    }, 10_000, `${target.name} content update`);
+    const updated = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const card = [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === ${JSON.stringify(target.name)});
+      if (!card) return null;
+      const excerpt = card.querySelector(".fr-ticket__excerpt")?.textContent ?? "";
+      if (!excerpt.includes("fresh detail line")) return null;
+      const r = card.getBoundingClientRect();
+      return {
+        stage: card.closest("[data-stage-column]")?.dataset.stageColumn ?? null,
+        rect: { left: r.left, top: r.top },
+        animations: card.getAnimations().length,
+        allAnimations: [...doc.querySelectorAll("[data-ticket-card]")].reduce((sum, node) => sum + node.getAnimations().length, 0),
+        gliding: card.classList.contains("is-gliding"),
+        highlighted: card.getAnimations().some((animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame)),
+      };
+    }`), 10_000, "the updated card content");
+    assert.equal(updated.stage, target.stage);
+    assert.equal(updated.animations, 0, "the updated card gets no animation");
+    assert.equal(updated.allAnimations, 0, "no board card animates on a content-only update");
+    assert.equal(updated.gliding, false);
+    assert.equal(updated.highlighted, false, "a content-only update gets no highlight");
+    assertRectClose(updated.rect, target.rect, "the updated card stays in place");
+  });
+});
+
 test("an off-view move shows only the highlight, and new or leaving tickets do not glide", async (t) => {
   skipIfNoAxi(t);
   await withTempHome("fr-move-offview-", setupManyColumnsHome, async ({ home, url }) => {
-    await openClockBoard(url, { width: 1000, height: 900 });
+    await openBoard(url, { width: 1000, height: 900, timer: true });
     const before = await boardState();
     assert.ok(before.scroll.boardWidth > before.scroll.boardClient, "the board scrolls sideways");
     const target = before.cards.find((card) => card.name === "working-one");

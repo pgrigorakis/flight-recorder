@@ -2809,7 +2809,7 @@ function drawRouteView() {
   }
 }
 
-function render() {
+function render({ live = false } = {}) {
   if (!state.snap) return;
   if (state.openRule && state.openRuleHash !== location.hash) {
     state.openRule = null;
@@ -2825,7 +2825,11 @@ function render() {
   view.classList.toggle("fr-main--board", state.route.view === "board");
   try {
     const node = drawRouteView();
-    if (node) view.replaceChildren(node);
+    if (node) {
+      const board = live && state.route.view === "board" ? view.querySelector("[data-hidden-done]") : null;
+      if (board) syncBoardView(board, node, { refreshContent: true });
+      else view.replaceChildren(node);
+    }
   } catch (err) {
     console.error("flight recorder: view draw failed", err);
     view.replaceChildren(viewErrorView(err));
@@ -2987,7 +2991,7 @@ async function refresh() {
     state.snap = await res.json();
     state.receivedAt = performance.now();
     state.detailCache.clear();
-    render();
+    render({ live: true });
     setLive("on");
   } catch (err) {
     console.error("flight recorder: snapshot fetch failed", err);
@@ -3111,6 +3115,34 @@ function animateBoardCards(wrap, before, clip) {
   }
 }
 
+function syncBoardView(board, replacement, { refreshContent = false } = {}) {
+  const keyChanged = replacement.dataset.boardKey !== board.dataset.boardKey;
+  if (!keyChanged && !refreshContent) return false;
+  const previousWrap = board.querySelector(".fr-board-wrap");
+  if (!previousWrap) return false;
+  const previousBoard = previousWrap.querySelector(".fr-board");
+  const scroll = previousBoard?.scrollLeft ?? 0;
+  const active = document.activeElement;
+  const focus = active && previousWrap.contains(active) ? focusMarkerFor(active) : null;
+  const beforeCards = keyChanged ? captureBoardCards(previousWrap) : null;
+  const clip = beforeCards ? boardClipRect(previousBoard) : null;
+  const wrap = replacement.querySelector(".fr-board-wrap");
+  previousWrap.replaceWith(wrap);
+  const nextBoard = wrap.querySelector(".fr-board");
+  if (nextBoard) nextBoard.scrollLeft = scroll;
+  board.querySelector("[data-done-toggle]").textContent = replacement.querySelector("[data-done-toggle]").textContent;
+  board.querySelector(".fr-toolbar > .fr-meta-mono").textContent = replacement.querySelector(".fr-toolbar > .fr-meta-mono").textContent;
+  board.querySelector(".fr-board__note")?.remove();
+  const note = replacement.querySelector(".fr-board__note");
+  if (note) wrap.before(note);
+  board.dataset.hiddenDone = replacement.dataset.hiddenDone;
+  board.dataset.boardKey = replacement.dataset.boardKey;
+  updateBoardScrollAffordance();
+  if (beforeCards) animateBoardCards(wrap, beforeCards, clip);
+  if (focus) findFocusTarget(focus)?.focus({ preventScroll: true });
+  return keyChanged;
+}
+
 async function refreshClock() {
   const previous = state.snap;
   if (!previous || previous.fixedClock) return;
@@ -3128,26 +3160,7 @@ async function refreshClock() {
     const board = document.querySelector("[data-hidden-done]");
     if (board) {
       const replacement = boardView();
-      if (replacement.dataset.boardKey !== board.dataset.boardKey) {
-        const previousWrap = board.querySelector(".fr-board-wrap");
-        const previousBoard = previousWrap.querySelector(".fr-board");
-        const scroll = previousBoard?.scrollLeft ?? 0;
-        const beforeCards = captureBoardCards(previousWrap);
-        const clip = boardClipRect(previousBoard);
-        const wrap = replacement.querySelector(".fr-board-wrap");
-        previousWrap.replaceWith(wrap);
-        const nextBoard = wrap.querySelector(".fr-board");
-        if (nextBoard) nextBoard.scrollLeft = scroll;
-        board.querySelector("[data-done-toggle]").textContent = replacement.querySelector("[data-done-toggle]").textContent;
-        board.querySelector(".fr-toolbar > .fr-meta-mono").textContent = replacement.querySelector(".fr-toolbar > .fr-meta-mono").textContent;
-        board.querySelector(".fr-board__note")?.remove();
-        const note = replacement.querySelector(".fr-board__note");
-        if (note) wrap.before(note);
-        board.dataset.hiddenDone = replacement.dataset.hiddenDone;
-        board.dataset.boardKey = replacement.dataset.boardKey;
-        updateBoardScrollAffordance();
-        animateBoardCards(wrap, beforeCards, clip);
-      }
+      syncBoardView(board, replacement);
     }
     for (const node of document.querySelectorAll("[data-timing]")) {
       const task = snapshot.tasks.find((item) => item.key === node.dataset.ticketKey);
