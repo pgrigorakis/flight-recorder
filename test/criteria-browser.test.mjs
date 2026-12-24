@@ -103,6 +103,144 @@ async function withTempHome(prefix, setup, run) {
   }
 }
 
+const MOVE_FRAME = "move-clock-frame";
+
+async function setupMoveHome(home) {
+  await writeAt(join(home, "data", "backlog.md"), "# Backlog\n\n## Queued\n");
+  await writeAt(join(home, "state", "alpha.status"), `working [at=${NOW - 300}]: start\n`);
+  await writeAt(join(home, "state", "beta.status"), `working [at=${NOW - 290}]: start\n`);
+  await writeAt(join(home, "state", "gamma.status"), `paused [at=${NOW - 280}]: waiting\n`);
+  await writeAt(join(home, "state", "delta.status"), `paused [at=${NOW - 270}]: waiting\n`);
+  await writeAt(join(home, "state", "finished.status"), `done [at=${NOW - 60}]: merged already\n`);
+}
+
+async function setupManyColumnsHome(home) {
+  await writeAt(join(home, "data", "backlog.md"), "# Backlog\n\n## Queued\n- [ ] queued-one - Waiting for a worker (kind: ops) (since 2026-12-01)\n");
+  await writeAt(join(home, "state", "working-one.status"), `working [at=${NOW - 300}]: start\n`);
+  await writeAt(join(home, "state", "working-two.status"), `working [at=${NOW - 290}]: start\n`);
+  await writeAt(join(home, "state", "need-one.status"), `needs-decision [key=hold-need] [at=${NOW - 220}]: pick a color\n`);
+  await writeAt(join(home, "state", "blocked-one.status"), `blocked [key=hold-block] [at=${NOW - 210}]: blocked on the spec\n`);
+  await writeAt(join(home, "state", "paused-one.status"), `paused [at=${NOW - 200}]: waiting\n`);
+  await writeAt(join(home, "state", "done-one.status"), `done [at=${NOW - 60}]: merged already\n`);
+  await writeAt(join(home, "state", "failed-one.status"), `failed [at=${NOW - 50}]: gave up\n`);
+}
+
+async function openClockBoard(url, { width = 1440, height = 900, reducedMotion = false } = {}) {
+  axi("emulate", "--viewport", `${width}x${height}x1`);
+  axi("open", `${url}/#/inbox`);
+  const motion = reducedMotion
+    ? `const nativeMatchMedia = window.matchMedia.bind(window);
+      window.matchMedia = (query) => /prefers-reduced-motion/.test(query)
+        ? { matches: true, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false; } }
+        : nativeMatchMedia(query);`
+    : "";
+  const setupScript = `
+    window.EventSource = class { addEventListener() {} };
+    window.setInterval = (callback) => { window.tickDashboard = callback; };
+    const fetchSnapshot = window.fetch;
+    let epoch = ${NOW};
+    window.advanceClock = (seconds = 1) => { epoch += seconds; };
+    window.fetch = async (...args) => {
+      const response = await fetchSnapshot(...args);
+      if (args[0] !== "/api/snapshot") return response;
+      const snapshot = await response.json();
+      snapshot.generatedAt = epoch;
+      snapshot.fixedClock = false;
+      return new Response(JSON.stringify(snapshot));
+    };
+    ${motion}
+    window.__cardAnimations = [];
+    const nativeAnimate = Element.prototype.animate;
+    Element.prototype.animate = function(...args) {
+      const animation = nativeAnimate.apply(this, args);
+      if (this.matches?.("[data-ticket-card]")) {
+        animation.pause();
+        window.__cardAnimations.push(animation);
+      }
+      return animation;
+    };
+    location.hash = "#/board";
+  `;
+  await waitFor(() => axiEval(`() => {
+    if (document.getElementById(${JSON.stringify(MOVE_FRAME)})) return true;
+    const frame = document.createElement("iframe");
+    frame.id = ${JSON.stringify(MOVE_FRAME)};
+    frame.style.width = "${width}px";
+    frame.style.height = "${height}px";
+    frame.style.border = "0";
+    document.body.append(frame);
+    fetch("/").then((response) => response.text()).then((shell) => {
+      const setup = () => { ${setupScript} };
+      frame.srcdoc = shell.replace("<head>", "<head><script>(" + setup + ")()</" + "script>");
+    });
+    return true;
+  }`), 10_000, "the board clock fixture");
+  await waitFor(() => axiEval(`() => {
+    const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)})?.contentDocument;
+    if (!doc?.querySelector("[data-hidden-done]")) return false;
+    if (doc.querySelector("#view h1")?.textContent !== "Board") return false;
+    return doc.querySelectorAll("[data-ticket-card]").length > 0;
+  }`), 10_000, "the board in the clock fixture");
+}
+
+function tickClock() {
+  return axiEval(`() => {
+    const win = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentWindow;
+    win.advanceClock(1);
+    win.tickDashboard();
+    return true;
+  }`);
+}
+
+async function waitForStage(url, name, stage) {
+  await waitForAsync(async () => {
+    const snapshot = await (await fetch(`${url}/api/snapshot`)).json();
+    return snapshot.tasks.some((task) => task.name === name && task.stage === stage);
+  }, 10_000, `${name} in ${stage}`);
+}
+
+function boardStateExpr() {
+  return `() => {
+    const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+    const board = doc.querySelector(".fr-board");
+    const rect = (node) => {
+      const r = node.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+    return {
+      boardKey: doc.querySelector("[data-hidden-done]")?.dataset.boardKey ?? null,
+      cards: [...doc.querySelectorAll("[data-ticket-card]")].map((node) => ({
+        name: nameOf(node),
+        stage: node.closest("[data-stage-column]")?.dataset.stageColumn ?? null,
+        rect: rect(node),
+        animations: node.getAnimations().length,
+        gliding: node.classList.contains("is-gliding"),
+      })),
+      scroll: {
+        boardLeft: board?.scrollLeft ?? null,
+        boardWidth: board?.scrollWidth ?? null,
+        boardClient: board?.clientWidth ?? null,
+        pageWidth: doc.documentElement.scrollWidth,
+        innerWidth: doc.defaultView.innerWidth,
+      },
+    };
+  }`;
+}
+
+async function boardState() {
+  return axiEval(boardStateExpr());
+}
+
+function assertRectClose(actual, expected, label, tolerance = 1.5) {
+  assert.ok(Math.abs(actual.left - expected.left) <= tolerance, `${label} left ${actual.left} is near ${expected.left}`);
+  assert.ok(Math.abs(actual.top - expected.top) <= tolerance, `${label} top ${actual.top} is near ${expected.top}`);
+}
+
+function motionProperties(animation) {
+  return [...new Set(animation.effect.getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !["offset", "computedOffset", "easing", "composite"].includes(key))))];
+}
+
 before(async () => {
   if (!axiAvailable) return;
   tmpHome = await mkdtemp(join(tmpdir(), "fr-criteria-home-"));
@@ -702,5 +840,526 @@ test("an open menu stays open and keeps focus through a live data refresh", asyn
     assert.equal(after.state.expanded, "true");
     assert.equal(after.state.active, before.active, "the active option is kept");
     assert.equal(after.state.values[after.state.active], "queued");
+  });
+});
+
+test("a live column move glides the card, closes the gap, and highlights the moved card", async (t) => {
+  skipIfNoAxi(t);
+  await withTempHome("fr-move-single-", setupMoveHome, async ({ home, url }) => {
+    await openClockBoard(url, { width: 1440, height: 900 });
+    const before = await boardState();
+    const working = before.cards.filter((card) => card.stage === "working").sort((a, b) => a.rect.top - b.rect.top);
+    assert.ok(working.length >= 2, "the fixture has two working cards");
+    const mover = working[0];
+    const shifter = working[1];
+    await writeAt(join(home, "state", `${mover.name}.status`), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 20}]: waiting for review\n`);
+    await waitForStage(url, mover.name, "paused");
+    tickClock();
+    const during = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const cardOf = (name) => [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === name);
+      const moverCard = cardOf(${JSON.stringify(mover.name)});
+      const shifterCard = cardOf(${JSON.stringify(shifter.name)});
+      if (!moverCard || !shifterCard) return null;
+      const isTransform = (animation) => animation.effect.getKeyframes().some((frame) => "transform" in frame);
+      const isHighlight = (animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame);
+      const glide = moverCard.getAnimations().find(isTransform);
+      if (!glide) return null;
+      const shifterGlide = shifterCard.getAnimations().find(isTransform);
+      const moverRect = moverCard.getBoundingClientRect();
+      const board = doc.querySelector(".fr-board");
+      return {
+        stage: moverCard.closest("[data-stage-column]")?.dataset.stageColumn,
+        rect: { left: moverRect.left, top: moverRect.top },
+        boardKey: doc.querySelector("[data-hidden-done]")?.dataset.boardKey ?? null,
+        glide: {
+          properties: ${motionProperties.toString()}(glide),
+          duration: glide.effect.getTiming().duration,
+          easing: glide.effect.getTiming().easing,
+          gliding: moverCard.classList.contains("is-gliding"),
+          position: getComputedStyle(moverCard).position,
+          zIndex: Number(getComputedStyle(moverCard).zIndex),
+          columnOverflow: getComputedStyle(moverCard.closest(".fr-col")).overflow,
+        },
+        moverHighlight: moverCard.getAnimations().some(isHighlight),
+        shifter: {
+          hasGlide: Boolean(shifterGlide),
+          properties: shifterGlide ? ${motionProperties.toString()}(shifterGlide) : [],
+          duration: shifterGlide?.effect.getTiming().duration ?? null,
+          easing: shifterGlide?.effect.getTiming().easing ?? null,
+          gliding: shifterCard.classList.contains("is-gliding"),
+          highlight: shifterCard.getAnimations().some(isHighlight),
+        },
+        scroll: {
+          boardWidth: board.scrollWidth,
+          boardClient: board.clientWidth,
+          pageWidth: doc.documentElement.scrollWidth,
+          innerWidth: doc.defaultView.innerWidth,
+          boardLeft: board.getBoundingClientRect().left,
+        },
+      };
+    }`), 5000, "the glide animations");
+    assert.equal(during.stage, "paused", "the moved card is in its new column");
+    assertRectClose(during.rect, mover.rect, "the glide starts at the old place");
+    assert.notEqual(during.boardKey, before.boardKey, "the board key includes the ticket keys");
+    assert.ok(during.boardKey.includes(mover.name), "the board key names the moved ticket");
+    assert.deepEqual(during.glide.properties, ["transform"], "the glide animates transform only");
+    assert.equal(during.glide.duration, 500, "the glide lasts about half a second");
+    assert.match(during.glide.easing, /ease-out/, "the glide uses an ease-out curve");
+    assert.equal(during.glide.gliding, true, "the moved card has the gliding class");
+    assert.equal(during.glide.position, "relative", "the gliding card is positioned to stack above others");
+    assert.ok(during.glide.zIndex > 0, "the gliding card is above other cards");
+    assert.equal(during.glide.columnOverflow, "visible", "the glide is not cut off at a column edge");
+    assert.equal(during.moverHighlight, false, "the highlight waits until the glide ends");
+    assert.equal(during.shifter.hasGlide, true, "the card below closes the gap smoothly");
+    assert.deepEqual(during.shifter.properties, ["transform"], "the gap closing animates transform only");
+    assert.equal(during.shifter.duration, 500);
+    assert.equal(during.shifter.gliding, false, "a card that only shifts is not raised");
+    assert.equal(during.shifter.highlight, false, "a card that only shifts gets no highlight");
+    assert.equal(during.scroll.boardWidth, before.scroll.boardWidth, "the glide adds no board scroll width");
+    assert.equal(during.scroll.pageWidth, before.scroll.pageWidth, "the glide adds no page scroll width");
+    assert.ok(during.scroll.pageWidth <= during.scroll.innerWidth, "the glide adds no horizontal scroll bar");
+
+    axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      for (const card of doc.querySelectorAll("[data-ticket-card]")) {
+        for (const animation of card.getAnimations()) {
+          if (animation.effect.getKeyframes().some((frame) => "transform" in frame)) animation.finish();
+        }
+      }
+      return true;
+    }`);
+    const highlighted = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const cardOf = (name) => [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === name);
+      const moverCard = cardOf(${JSON.stringify(mover.name)});
+      const shifterCard = cardOf(${JSON.stringify(shifter.name)});
+      const isHighlight = (animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame);
+      const highlight = moverCard?.getAnimations().find(isHighlight);
+      if (!highlight) return null;
+      const keyframes = highlight.effect.getKeyframes();
+      const rect = moverCard.getBoundingClientRect();
+      return {
+        duration: highlight.effect.getTiming().duration,
+        easing: highlight.effect.getTiming().easing,
+        properties: ${motionProperties.toString()}(highlight),
+        startShadow: keyframes[0].boxShadow,
+        endShadow: keyframes.at(-1).boxShadow,
+        startBackground: keyframes[0].backgroundColor,
+        endBackground: keyframes.at(-1).backgroundColor,
+        gliding: moverCard.classList.contains("is-gliding"),
+        inlineStyle: moverCard.getAttribute("style"),
+        rect: { left: rect.left, top: rect.top },
+        shifterHighlight: shifterCard ? shifterCard.getAnimations().some(isHighlight) : null,
+        shifterGliding: shifterCard?.classList.contains("is-gliding") ?? null,
+      };
+    }`), 5000, "the moved card highlight");
+    assert.equal(highlighted.duration, 2000, "the highlight lasts about two seconds");
+    assert.notEqual(highlighted.startShadow, highlighted.endShadow, "the highlight fades out");
+    assert.notEqual(highlighted.startBackground, highlighted.endBackground, "the highlight background fades out");
+    assert.ok(!highlighted.properties.includes("transform"), "the highlight does not move the card");
+    assert.equal(highlighted.gliding, false, "the gliding class is gone after the glide");
+    assert.equal(highlighted.shifterHighlight, false, "the shifted card gets no highlight");
+    assert.equal(highlighted.shifterGliding, false);
+
+    axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      for (const card of doc.querySelectorAll("[data-ticket-card]")) {
+        for (const animation of card.getAnimations()) animation.finish();
+      }
+      return true;
+    }`);
+    const after = await waitFor(async () => {
+      const state = await boardState();
+      const moverCard = state.cards.find((card) => card.name === mover.name);
+      const shifterCard = state.cards.find((card) => card.name === shifter.name);
+      if (!moverCard || !shifterCard) return null;
+      if (moverCard.animations !== 0 || shifterCard.animations !== 0) return null;
+      if (moverCard.gliding || shifterCard.gliding) return null;
+      return state;
+    }, 5000, "the board after the animations finish");
+    const finalMover = after.cards.find((card) => card.name === mover.name);
+    const finalShifter = after.cards.find((card) => card.name === shifter.name);
+    assert.equal(finalMover.stage, "paused", "the moved card stays in the new column");
+    assertRectClose(finalMover.rect, highlighted.rect, "the card ends at its final place");
+    assert.ok(finalShifter.rect.top < shifter.rect.top - 1, "the card below closes the gap");
+  });
+});
+
+test("two tickets swap columns with equal counts", async (t) => {
+  skipIfNoAxi(t);
+  await withTempHome("fr-move-swap-", setupMoveHome, async ({ home, url }) => {
+    await openClockBoard(url, { width: 1440, height: 900 });
+    const before = await boardState();
+    const working = before.cards.filter((card) => card.stage === "working");
+    const paused = before.cards.filter((card) => card.stage === "paused");
+    assert.ok(working.length >= 1 && paused.length >= 1);
+    const toPaused = working[0];
+    const toWorking = paused[0];
+    await writeAt(join(home, "state", `${toPaused.name}.status`), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 20}]: waiting for review\n`);
+    await writeAt(join(home, "state", `${toWorking.name}.status`), `paused [at=${NOW - 280}]: waiting\nworking [at=${NOW - 10}]: resumed\n`);
+    await waitForStage(url, toPaused.name, "paused");
+    await waitForStage(url, toWorking.name, "working");
+    tickClock();
+    const swapped = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const cardOf = (name) => [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === name);
+      const isTransform = (animation) => animation.effect.getKeyframes().some((frame) => "transform" in frame);
+      const details = (name) => {
+        const card = cardOf(name);
+        if (!card) return null;
+        const glide = card.getAnimations().find(isTransform);
+        return {
+          stage: card.closest("[data-stage-column]")?.dataset.stageColumn ?? null,
+          hasGlide: Boolean(glide),
+          duration: glide?.effect.getTiming().duration ?? null,
+          rect: { left: card.getBoundingClientRect().left, top: card.getBoundingClientRect().top },
+        };
+      };
+      const firstCard = details(${JSON.stringify(toPaused.name)});
+      const secondCard = details(${JSON.stringify(toWorking.name)});
+      if (!firstCard?.hasGlide || !secondCard?.hasGlide) return null;
+      return {
+        boardKey: doc.querySelector("[data-hidden-done]")?.dataset.boardKey ?? null,
+        first: firstCard,
+        second: secondCard,
+        workingCount: [...doc.querySelectorAll("[data-stage-column='working'] [data-ticket-card]")].length,
+        pausedCount: [...doc.querySelectorAll("[data-stage-column='paused'] [data-ticket-card]")].length,
+      };
+    }`), 5000, "the swapped cards gliding");
+    assert.notEqual(swapped.boardKey, before.boardKey, "the board key changes even with equal counts");
+    assert.ok(swapped.boardKey.includes(toPaused.name) && swapped.boardKey.includes(toWorking.name), "the board key names the swapped tickets");
+    assert.equal(swapped.first.stage, "paused");
+    assert.equal(swapped.second.stage, "working");
+    assert.equal(swapped.first.duration, 500);
+    assert.equal(swapped.second.duration, 500);
+    assert.equal(swapped.workingCount, working.length, "the Working count stays equal");
+    assert.equal(swapped.pausedCount, paused.length, "the Paused count stays equal");
+    assertRectClose(swapped.first.rect, toPaused.rect, "the first swapped card starts at its old place");
+    assertRectClose(swapped.second.rect, toWorking.rect, "the second swapped card starts at its old place");
+  });
+});
+
+test("reduced motion shows only a still highlight and moves no card", async (t) => {
+  skipIfNoAxi(t);
+  await withTempHome("fr-move-reduced-", setupMoveHome, async ({ home, url }) => {
+    await openClockBoard(url, { width: 1440, height: 900, reducedMotion: true });
+    const before = await boardState();
+    const mover = before.cards.find((card) => card.stage === "working");
+    assert.ok(mover);
+    await writeAt(join(home, "state", `${mover.name}.status`), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 20}]: waiting for review\n`);
+    await waitForStage(url, mover.name, "paused");
+    tickClock();
+    const still = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const cardOf = (name) => [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === name);
+      const card = cardOf(${JSON.stringify(mover.name)});
+      if (!card) return null;
+      const isHighlight = (animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame);
+      const isTransform = (animation) => animation.effect.getKeyframes().some((frame) => "transform" in frame);
+      const highlight = card.getAnimations().find(isHighlight);
+      if (!highlight) return null;
+      const keyframes = highlight.effect.getKeyframes();
+      const rect = card.getBoundingClientRect();
+      return {
+        stage: card.closest("[data-stage-column]")?.dataset.stageColumn ?? null,
+        transformAnimations: [...doc.querySelectorAll("[data-ticket-card]")].flatMap((node) => node.getAnimations().filter(isTransform)).length,
+        gliding: [...doc.querySelectorAll("[data-ticket-card]")].some((node) => node.classList.contains("is-gliding")),
+        duration: highlight.effect.getTiming().duration,
+        startShadow: keyframes[0].boxShadow,
+        endShadow: keyframes.at(-1).boxShadow,
+        startBackground: keyframes[0].backgroundColor,
+        endBackground: keyframes.at(-1).backgroundColor,
+        rect: { left: rect.left, top: rect.top },
+      };
+    }`), 5000, "the still highlight");
+    assert.equal(still.stage, "paused");
+    assert.equal(still.transformAnimations, 0, "no card moves with reduced motion");
+    assert.equal(still.gliding, false, "no card is raised with reduced motion");
+    assert.equal(still.duration, 2000, "the still highlight shows for the same time");
+    assert.equal(still.startShadow, still.endShadow, "the reduced motion highlight does not fade");
+    assert.equal(still.startBackground, still.endBackground, "the reduced motion background does not fade");
+    assert.ok(still.rect.left !== mover.rect.left || still.rect.top !== mover.rect.top, "the card is in its new place immediately");
+    axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      for (const card of doc.querySelectorAll("[data-ticket-card]")) {
+        for (const animation of card.getAnimations()) animation.finish();
+      }
+      return true;
+    }`);
+    await waitFor(async () => {
+      const state = await boardState();
+      return state.cards.every((card) => card.animations === 0 && !card.gliding);
+    }, 5000, "the reduced motion cleanup");
+  });
+});
+
+test("page open, filter change, Done toggle and tab change show no card movement", async (t) => {
+  skipIfNoAxi(t);
+  await withTempHome("fr-move-quiet-", setupMoveHome, async ({ url }) => {
+    await openClockBoard(url, { width: 1440, height: 900 });
+    const quiet = async (label) => {
+      await waitFor(async () => {
+        const state = await boardState();
+        return state.cards.length > 0 && state.cards.every((card) => card.animations === 0 && !card.gliding);
+      }, 5000, label);
+      const state = await boardState();
+      assert.ok(state.cards.every((card) => card.animations === 0 && !card.gliding), `${label} shows no card animations`);
+    };
+    await quiet("page open");
+    axiEval(`() => { document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentWindow.location.hash = "#/board?state=working"; return true; }`);
+    await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const cards = [...doc.querySelectorAll("[data-ticket-card]")];
+      return cards.length > 0 && cards.every((card) => card.closest("[data-stage-column]")?.dataset.stageColumn === "working");
+    }`), 5000, "the filtered board");
+    await quiet("filter change");
+    axiEval(`() => { document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentWindow.location.hash = "#/board"; return true; }`);
+    await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      return Boolean(doc.querySelector("[data-stage-column='paused'] [data-ticket-card]"));
+    }`), 5000, "the unfiltered board");
+    axiEval(`() => { document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument.querySelector("[data-done-toggle]").click(); return true; }`);
+    await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      return doc.querySelector("[data-done-toggle]")?.getAttribute("aria-pressed") === "true";
+    }`), 5000, "the hidden Done board");
+    await quiet("Done toggle");
+    axiEval(`() => { document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentWindow.location.hash = "#/list"; return true; }`);
+    await waitFor(() => axiEval(`() => Boolean(document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument.querySelector(".fr-table"))`), 5000, "the list view");
+    axiEval(`() => { document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentWindow.location.hash = "#/board"; return true; }`);
+    await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      return doc.querySelector("#view h1")?.textContent === "Board" && doc.querySelectorAll("[data-ticket-card]").length > 0;
+    }`), 5000, "the board after the tab change");
+    await quiet("tab change");
+  });
+});
+
+test("a second update during the glide starts from the seen place and leaves no leftover style", async (t) => {
+  skipIfNoAxi(t);
+  await withTempHome("fr-move-second-", setupMoveHome, async ({ home, url }) => {
+    await openClockBoard(url, { width: 1440, height: 900 });
+    const before = await boardState();
+    const working = before.cards.filter((card) => card.stage === "working").sort((a, b) => a.rect.top - b.rect.top);
+    assert.ok(working.length >= 2);
+    const first = working[0].name;
+    const second = working[1].name;
+    await writeAt(join(home, "state", `${first}.status`), `working [at=${NOW - 300}]: start\npaused [at=${NOW - 20}]: waiting for review\n`);
+    await waitForStage(url, first, "paused");
+    tickClock();
+    const mid = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const card = [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === ${JSON.stringify(first)});
+      if (!card) return null;
+      const glide = card.getAnimations().find((animation) => animation.effect.getKeyframes().some((frame) => "transform" in frame));
+      if (!glide) return null;
+      glide.currentTime = 250;
+      card.focus();
+      const rect = card.getBoundingClientRect();
+      const hit = doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return {
+        left: rect.left,
+        top: rect.top,
+        focused: doc.activeElement?.dataset?.ticketCard === card.dataset.ticketCard,
+        hitSelf: hit === card || card.contains(hit),
+      };
+    }`), 5000, "the first glide at its midpoint");
+    assert.equal(mid.focused, true);
+    assert.equal(mid.hitSelf, true, "the card stays above others and can be clicked during its glide");
+    assert.ok(mid.left !== before.cards.find((card) => card.name === first).rect.left || mid.top !== before.cards.find((card) => card.name === first).rect.top, "the first glide has moved before the second update");
+    await writeAt(join(home, "state", `${second}.status`), `working [at=${NOW - 290}]: start\npaused [at=${NOW - 10}]: waiting for review\n`);
+    await waitForStage(url, second, "paused");
+    tickClock();
+    const next = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const cardOf = (name) => [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === name);
+      const card = cardOf(${JSON.stringify(first)});
+      const other = cardOf(${JSON.stringify(second)});
+      if (!card || !other) return null;
+      const isTransform = (animation) => animation.effect.getKeyframes().some((frame) => "transform" in frame);
+      const glide = card.getAnimations().find(isTransform);
+      if (!glide) return null;
+      const rect = card.getBoundingClientRect();
+      return {
+        rect: { left: rect.left, top: rect.top },
+        stage: card.closest("[data-stage-column]")?.dataset.stageColumn ?? null,
+        focused: doc.activeElement?.dataset?.ticketCard === card.dataset.ticketCard,
+        otherHasGlide: Boolean(other.getAnimations().find(isTransform)),
+        duration: glide.effect.getTiming().duration,
+        gliding: card.classList.contains("is-gliding"),
+      };
+    }`), 5000, "the second glide");
+    assertRectClose(next.rect, { left: mid.left, top: mid.top }, "the second glide starts from the seen place");
+    assert.equal(next.stage, "paused");
+    assert.equal(next.focused, true, "focus stays on the card through the second update");
+    assert.equal(next.otherHasGlide, true, "the second moved ticket glides too");
+    assert.equal(next.duration, 500);
+    assert.equal(next.gliding, true);
+    axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      for (const card of doc.querySelectorAll("[data-ticket-card]")) {
+        for (const animation of card.getAnimations()) {
+          if (animation.effect.getKeyframes().some((frame) => "transform" in frame)) animation.finish();
+        }
+      }
+      return true;
+    }`);
+    const highlights = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const cardOf = (name) => [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === name);
+      const isHighlight = (animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame);
+      const firstCard = cardOf(${JSON.stringify(first)});
+      const secondCard = cardOf(${JSON.stringify(second)});
+      return {
+        first: Boolean(firstCard?.getAnimations().some(isHighlight)),
+        second: Boolean(secondCard?.getAnimations().some(isHighlight)),
+        gliding: Boolean(firstCard?.classList.contains("is-gliding") || secondCard?.classList.contains("is-gliding")),
+      };
+    }`), 5000, "both moved cards highlighted after the second glide");
+    assert.equal(highlights.first, true, "the first card still gets its highlight after the second update");
+    assert.equal(highlights.second, true);
+    assert.equal(highlights.gliding, false);
+    axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      for (const card of doc.querySelectorAll("[data-ticket-card]")) {
+        for (const animation of card.getAnimations()) animation.finish();
+      }
+      return true;
+    }`);
+    const after = await waitFor(async () => {
+      const state = await boardState();
+      if (!state.cards.every((card) => card.animations === 0 && !card.gliding)) return null;
+      const names = state.cards.map((card) => card.name).sort();
+      if (!names.includes(first) || !names.includes(second)) return null;
+      return state;
+    }, 5000, "the clean final board");
+    assert.equal(after.cards.find((card) => card.name === first).stage, "paused");
+    assert.equal(after.cards.find((card) => card.name === second).stage, "paused");
+    const leftovers = axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      return [...doc.querySelectorAll("[data-ticket-card]")].filter((card) => card.getAttribute("style")?.includes("transform") || card.classList.contains("is-gliding")).length;
+    }`);
+    assert.equal(leftovers, 0, "no card keeps a leftover style or class");
+  });
+});
+
+test("an off-view move shows only the highlight, and new or leaving tickets do not glide", async (t) => {
+  skipIfNoAxi(t);
+  await withTempHome("fr-move-offview-", setupManyColumnsHome, async ({ home, url }) => {
+    await openClockBoard(url, { width: 1000, height: 900 });
+    const before = await boardState();
+    assert.ok(before.scroll.boardWidth > before.scroll.boardClient, "the board scrolls sideways");
+    const target = before.cards.find((card) => card.name === "working-one");
+    assert.ok(target);
+    await writeAt(join(home, "state", "working-one.status"), `working [at=${NOW - 300}]: start\nfailed [at=${NOW - 10}]: gave up\n`);
+    await waitForStage(url, "working-one", "failed");
+    tickClock();
+    const offscreen = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const card = [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === "working-one");
+      if (!card) return null;
+      const isHighlight = (animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame);
+      const isTransform = (animation) => animation.effect.getKeyframes().some((frame) => "transform" in frame);
+      const highlight = card.getAnimations().find(isHighlight);
+      if (!highlight) return null;
+      const cardRect = card.getBoundingClientRect();
+      const board = doc.querySelector(".fr-board");
+      const boardRect = board.getBoundingClientRect();
+      return {
+        stage: card.closest("[data-stage-column]")?.dataset.stageColumn ?? null,
+        hasGlide: card.getAnimations().some(isTransform),
+        gliding: card.classList.contains("is-gliding"),
+        duration: highlight.effect.getTiming().duration,
+        outside: cardRect.right > Math.min(doc.defaultView.innerWidth, boardRect.right) || cardRect.bottom > doc.defaultView.innerHeight,
+        oldOutside: ${JSON.stringify(target.rect)}.right > doc.defaultView.innerWidth,
+      };
+    }`), 5000, "the off-view highlight only");
+    assert.equal(offscreen.stage, "failed");
+    assert.equal(offscreen.hasGlide, false, "a move to an off-view place does not glide");
+    assert.equal(offscreen.gliding, false);
+    assert.equal(offscreen.duration, 2000);
+    assert.equal(offscreen.outside, true, "the new place is outside the visible board or window");
+    assert.equal(offscreen.oldOutside, false, "the old place was visible");
+    axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      for (const card of doc.querySelectorAll("[data-ticket-card]")) {
+        for (const animation of card.getAnimations()) animation.finish();
+      }
+      const board = doc.querySelector(".fr-board");
+      board.scrollLeft = board.scrollWidth;
+      return true;
+    }`);
+    const scrolled = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const card = [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === "working-two");
+      if (!card) return null;
+      const rect = card.getBoundingClientRect();
+      const boardRect = doc.querySelector(".fr-board").getBoundingClientRect();
+      return { right: rect.right, boardLeft: boardRect.left, scrollLeft: doc.querySelector(".fr-board").scrollLeft };
+    }`), 5000, "the scrolled board");
+    assert.ok(scrolled.scrollLeft > 0, "the board is scrolled sideways");
+    assert.ok(scrolled.right < scrolled.boardLeft, "the old place is now out of view");
+    await writeAt(join(home, "state", "working-two.status"), `working [at=${NOW - 290}]: start\nfailed [at=${NOW - 5}]: gave up\n`);
+    await waitForStage(url, "working-two", "failed");
+    tickClock();
+    const backView = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const card = [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === "working-two");
+      if (!card) return null;
+      const isHighlight = (animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame);
+      const isTransform = (animation) => animation.effect.getKeyframes().some((frame) => "transform" in frame);
+      const highlight = card.getAnimations().find(isHighlight);
+      if (!highlight) return null;
+      const rect = card.getBoundingClientRect();
+      return {
+        hasGlide: card.getAnimations().some(isTransform),
+        gliding: card.classList.contains("is-gliding"),
+        visible: rect.left >= 0 && rect.right <= doc.defaultView.innerWidth,
+      };
+    }`), 5000, "the move from an off-view place");
+    assert.equal(backView.hasGlide, false, "a move from an off-view place does not glide");
+    assert.equal(backView.gliding, false);
+    assert.equal(backView.visible, true, "the new place is visible");
+    await writeAt(join(home, "state", "new-one.status"), `working [at=${NOW - 4}]: a new arrival\n`);
+    await waitForStage(url, "new-one", "working");
+    tickClock();
+    const arrived = await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      const card = [...doc.querySelectorAll("[data-ticket-card]")].find((node) => nameOf(node) === "new-one");
+      if (!card) return null;
+      return {
+        animations: card.getAnimations().length,
+        gliding: card.classList.contains("is-gliding"),
+        highlighted: card.getAnimations().some((animation) => animation.effect.getKeyframes().some((frame) => "boxShadow" in frame)),
+      };
+    }`), 5000, "the new ticket card");
+    assert.equal(arrived.animations, 0, "a new ticket gets no glide");
+    assert.equal(arrived.gliding, false);
+    assert.equal(arrived.highlighted, false, "a new ticket gets no highlight");
+    await unlink(join(home, "state", "new-one.status"));
+    await waitForAsync(async () => {
+      const snapshot = await (await fetch(`${url}/api/snapshot`)).json();
+      return snapshot.tasks.every((task) => task.name !== "new-one");
+    }, 10_000, "new-one leaves the board");
+    tickClock();
+    await waitFor(() => axiEval(`() => {
+      const doc = document.getElementById(${JSON.stringify(MOVE_FRAME)}).contentDocument;
+      const nameOf = (node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1);
+      return ![...doc.querySelectorAll("[data-ticket-card]")].some((node) => nameOf(node) === "new-one");
+    }`), 5000, "the leaving ticket removed");
+    const leaving = await boardState();
+    assert.equal(leaving.cards.some((card) => card.name === "new-one"), false);
   });
 });
