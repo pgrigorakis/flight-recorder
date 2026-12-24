@@ -996,7 +996,7 @@ function boardView() {
   });
   const notes = [];
   if (hiddenDone > 0) notes.push(`${hiddenDone} older done ticket${hiddenDone === 1 ? "" : "s"} hidden — the board shows Done from the last 7 days`);
-  const boardKey = [hiddenDone, ...byStage.map(([stage, stageTasks]) => `${stage}:${stageTasks.length}`)].join("|");
+  const boardKey = [hiddenDone, ...byStage.map(([stage, stageTasks]) => `${stage}:${stageTasks.map((task) => encodeURIComponent(task.key)).join(",")}`)].join("|");
   return el(
     "div",
     { "data-hidden-done": hiddenDone, "data-board-key": boardKey },
@@ -2809,7 +2809,7 @@ function drawRouteView() {
   }
 }
 
-function render() {
+function render({ live = false } = {}) {
   if (!state.snap) return;
   if (state.openRule && state.openRuleHash !== location.hash) {
     state.openRule = null;
@@ -2825,7 +2825,11 @@ function render() {
   view.classList.toggle("fr-main--board", state.route.view === "board");
   try {
     const node = drawRouteView();
-    if (node) view.replaceChildren(node);
+    if (node) {
+      const board = live && state.route.view === "board" ? view.querySelector("[data-hidden-done]") : null;
+      if (board) syncBoardView(board, node, { refreshContent: true });
+      else view.replaceChildren(node);
+    }
   } catch (err) {
     console.error("flight recorder: view draw failed", err);
     view.replaceChildren(viewErrorView(err));
@@ -2987,7 +2991,7 @@ async function refresh() {
     state.snap = await res.json();
     state.receivedAt = performance.now();
     state.detailCache.clear();
-    render();
+    render({ live: true });
     setLive("on");
   } catch (err) {
     console.error("flight recorder: snapshot fetch failed", err);
@@ -3013,6 +3017,132 @@ function findFocusTarget(marker) {
   return null;
 }
 
+const highlightedCards = new WeakSet();
+
+function boardClipRect(board) {
+  const rect = board?.getBoundingClientRect();
+  if (!rect) return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  return {
+    left: Math.max(0, rect.left),
+    top: Math.max(0, rect.top),
+    right: Math.min(window.innerWidth, rect.right),
+    bottom: Math.min(window.innerHeight, rect.bottom),
+  };
+}
+
+function rectFullyVisible(rect, clip) {
+  const tolerance = 1;
+  return rect.width > 0 && rect.height > 0
+    && rect.left >= clip.left - tolerance
+    && rect.right <= clip.right + tolerance
+    && rect.top >= clip.top - tolerance
+    && rect.bottom <= clip.bottom + tolerance;
+}
+
+function captureBoardCards(wrap) {
+  const cards = new Map();
+  for (const card of wrap.querySelectorAll("[data-ticket-card]")) {
+    const rect = card.getBoundingClientRect();
+    cards.set(card.dataset.ticketCard, {
+      rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+      stage: card.closest("[data-stage-column]")?.dataset.stageColumn ?? null,
+      moved: card.classList.contains("is-gliding") || highlightedCards.has(card),
+    });
+  }
+  return cards;
+}
+
+function startCardHighlight(card, reducedMotion) {
+  highlightedCards.add(card);
+  const root = getComputedStyle(document.documentElement);
+  const gold = root.getPropertyValue("--gold-500").trim() || "#e0a52e";
+  const goldSoft = root.getPropertyValue("--gold-100").trim() || "#f8ecc9";
+  const base = getComputedStyle(card);
+  const baseShadow = base.boxShadow;
+  const baseBackground = base.backgroundColor;
+  const ring = `0 0 0 4px ${gold}, ${baseShadow}`;
+  const fadedRing = `0 0 0 4px transparent, ${baseShadow}`;
+  const keyframes = reducedMotion
+    ? [
+        { boxShadow: ring, backgroundColor: goldSoft },
+        { boxShadow: ring, backgroundColor: goldSoft },
+      ]
+    : [
+        { boxShadow: ring, backgroundColor: goldSoft },
+        { boxShadow: fadedRing, backgroundColor: baseBackground },
+      ];
+  const animation = card.animate(keyframes, { duration: 2000, easing: reducedMotion ? "linear" : "ease-out" });
+  animation.finished.then(
+    () => highlightedCards.delete(card),
+    () => highlightedCards.delete(card),
+  );
+}
+
+function animateBoardCards(wrap, before, clip) {
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  for (const card of wrap.querySelectorAll("[data-ticket-card]")) {
+    const previous = before.get(card.dataset.ticketCard);
+    if (!previous) continue;
+    const stage = card.closest("[data-stage-column]")?.dataset.stageColumn ?? null;
+    const moved = previous.stage !== stage || previous.moved;
+    const nextRect = card.getBoundingClientRect();
+    const dx = previous.rect.left - nextRect.left;
+    const dy = previous.rect.top - nextRect.top;
+    const hasDelta = Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5;
+    const canGlide = !reducedMotion && rectFullyVisible(previous.rect, clip) && rectFullyVisible(nextRect, clip);
+    if (canGlide && hasDelta) {
+      const gliding = moved;
+      if (gliding) card.classList.add("is-gliding");
+      const animation = card.animate(
+        [
+          { transform: `translate(${dx}px, ${dy}px)` },
+          { transform: "translate(0px, 0px)" },
+        ],
+        { duration: 500, easing: "ease-out" },
+      );
+      animation.finished.then(
+        () => {
+          card.classList.remove("is-gliding");
+          if (gliding) startCardHighlight(card, false);
+        },
+        () => {
+          card.classList.remove("is-gliding");
+        },
+      );
+    } else if (moved) {
+      startCardHighlight(card, reducedMotion);
+    }
+  }
+}
+
+function syncBoardView(board, replacement, { refreshContent = false } = {}) {
+  const keyChanged = replacement.dataset.boardKey !== board.dataset.boardKey;
+  if (!keyChanged && !refreshContent) return false;
+  const previousWrap = board.querySelector(".fr-board-wrap");
+  if (!previousWrap) return false;
+  const previousBoard = previousWrap.querySelector(".fr-board");
+  const scroll = previousBoard?.scrollLeft ?? 0;
+  const active = document.activeElement;
+  const focus = active && previousWrap.contains(active) ? focusMarkerFor(active) : null;
+  const beforeCards = keyChanged ? captureBoardCards(previousWrap) : null;
+  const clip = beforeCards ? boardClipRect(previousBoard) : null;
+  const wrap = replacement.querySelector(".fr-board-wrap");
+  previousWrap.replaceWith(wrap);
+  const nextBoard = wrap.querySelector(".fr-board");
+  if (nextBoard) nextBoard.scrollLeft = scroll;
+  board.querySelector("[data-done-toggle]").textContent = replacement.querySelector("[data-done-toggle]").textContent;
+  board.querySelector(".fr-toolbar > .fr-meta-mono").textContent = replacement.querySelector(".fr-toolbar > .fr-meta-mono").textContent;
+  board.querySelector(".fr-board__note")?.remove();
+  const note = replacement.querySelector(".fr-board__note");
+  if (note) wrap.before(note);
+  board.dataset.hiddenDone = replacement.dataset.hiddenDone;
+  board.dataset.boardKey = replacement.dataset.boardKey;
+  updateBoardScrollAffordance();
+  if (beforeCards) animateBoardCards(wrap, beforeCards, clip);
+  if (focus) findFocusTarget(focus)?.focus({ preventScroll: true });
+  return keyChanged;
+}
+
 async function refreshClock() {
   const previous = state.snap;
   if (!previous || previous.fixedClock) return;
@@ -3030,22 +3160,7 @@ async function refreshClock() {
     const board = document.querySelector("[data-hidden-done]");
     if (board) {
       const replacement = boardView();
-      if (replacement.dataset.boardKey !== board.dataset.boardKey) {
-        const previousWrap = board.querySelector(".fr-board-wrap");
-        const scroll = previousWrap.querySelector(".fr-board")?.scrollLeft ?? 0;
-        const wrap = replacement.querySelector(".fr-board-wrap");
-        previousWrap.replaceWith(wrap);
-        const nextBoard = wrap.querySelector(".fr-board");
-        if (nextBoard) nextBoard.scrollLeft = scroll;
-        board.querySelector("[data-done-toggle]").textContent = replacement.querySelector("[data-done-toggle]").textContent;
-        board.querySelector(".fr-toolbar > .fr-meta-mono").textContent = replacement.querySelector(".fr-toolbar > .fr-meta-mono").textContent;
-        board.querySelector(".fr-board__note")?.remove();
-        const note = replacement.querySelector(".fr-board__note");
-        if (note) wrap.before(note);
-        board.dataset.hiddenDone = replacement.dataset.hiddenDone;
-        board.dataset.boardKey = replacement.dataset.boardKey;
-        updateBoardScrollAffordance();
-      }
+      syncBoardView(board, replacement);
     }
     for (const node of document.querySelectorAll("[data-timing]")) {
       const task = snapshot.tasks.find((item) => item.key === node.dataset.ticketKey);

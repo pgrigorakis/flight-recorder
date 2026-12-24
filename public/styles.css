@@ -255,6 +255,7 @@ button { font-family: inherit; }
   box-shadow: var(--shadow-hard-sm); padding: 12px; transition: transform 120ms, box-shadow 120ms;
 }
 .fr-ticket:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--ink-900); }
+.fr-ticket.is-gliding { position: relative; z-index: 5; }
 .fr-ticket:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .fr-ticket__wait, .fr-ticket__reason { font-size: var(--fs-xs); color: var(--text-body); margin-top: 7px; line-height: 1.4; overflow-wrap: anywhere; }
 .fr-ticket__reason { color: var(--rust-700); font-weight: 600; }
