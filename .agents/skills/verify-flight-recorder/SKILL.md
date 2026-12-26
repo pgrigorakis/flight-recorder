@@ -12,7 +12,7 @@ Use this skill to prove Flight Recorder behavior through its real web UI. `READM
 - Drive only a Flight Recorder server started by this run with `verify.mjs start`. The helper uses `--port 0`, a disposable copy of `test/fixtures/fmhome`, and fixed `--now 1797890000`.
 - Never open, request, or drive any other Flight Recorder instance, including port 4317 or another host. Never point the server at a real Firstmate home.
 - This repository is public. Use fixture names only in files, screenshots, and reports. Never record a real ticket, host, user path, account, or fleet value.
-- Use `CHROME_DEVTOOLS_AXI_SESSION=fr-verify-flight-recorder` for every browser command. Stop only processes and sessions started by this run, by recorded process id.
+- Use the `CHROME_DEVTOOLS_AXI_SESSION` value from `verify.mjs start` for every browser command. Never use the default session. Stop only the process and session started by this run, by recorded process id.
 
 ## Launch
 
@@ -22,17 +22,11 @@ From the repository root, with Node 22 or newer and `chrome-devtools-axi` on `PA
 node .agents/skills/verify-flight-recorder/verify.mjs start
 ```
 
-The helper copies `test/fixtures/fmhome` to a disposable home, starts `node server.mjs --home <copy> --port 0 --now 1797890000`, waits up to 15 seconds for `flight recorder listening on http://... (home: ..., read-only)` with the same spawn and wait pattern as `test/browser.test.mjs`, and prints `pid`, `url`, `home`, `evidence`, and `session`. Keep that URL for every browser command.
+The helper creates a unique run directory under the system temp directory, a unique `chrome-devtools-axi` session name, and a unique evidence directory. It copies `test/fixtures/fmhome` to a disposable home, starts `node server.mjs --home <copy> --port 0 --now 1797890000`, waits up to 15 seconds for `flight recorder listening on http://... (home: ..., read-only)` with the same spawn and wait pattern as `test/browser.test.mjs`, and prints one `export ...` line.
 
-The helper stores run state under `${FR_VERIFY_DIR:-${TMPDIR:-/tmp}/fr-verify-flight-recorder}` and evidence under `${FR_VERIFY_EVIDENCE:-${TMPDIR:-/tmp}/fr-verify-evidence}`. Set those variables before `start` to use other locations; keep evidence outside the repository. Keep any overrides exported for every helper command.
+Run that printed `export` line in your shell. It sets `FR_VERIFY_RUN`, `CHROME_DEVTOOLS_AXI_SESSION`, `FR_URL`, and `FR_EVIDENCE` for this run. Each `start` creates a separate run, so two agents can run at the same time without sharing a server, session, or evidence directory.
 
-After `start`, set these once per shell:
-
-```sh
-export CHROME_DEVTOOLS_AXI_SESSION=fr-verify-flight-recorder
-export FR_URL="$(node .agents/skills/verify-flight-recorder/verify.mjs url)"
-export FR_EVIDENCE="${FR_VERIFY_EVIDENCE:-${TMPDIR:-/tmp}/fr-verify-evidence}"
-```
+`verify.mjs doctor`, `url`, and `stop` read `FR_VERIFY_RUN`, act only on that run, and fail with a clear message when `FR_VERIFY_RUN` is not set. Keep the exported values in the shell that drives the run. Set `FR_VERIFY_EVIDENCE_BASE` to a directory outside the repository before `start` to put unique evidence directories under that parent; otherwise they go under the system temp directory.
 
 Teardown uses `verify.mjs stop`.
 
@@ -48,7 +42,7 @@ Require `doctor: ok`. It checks Node 22+, `chrome-devtools-axi`, the recorded se
 
 ## Drive
 
-Set `CHROME_DEVTOOLS_AXI_SESSION=fr-verify-flight-recorder` for every browser command. Never use the default session. Basic pattern:
+Use the per-run `CHROME_DEVTOOLS_AXI_SESSION` value from the `start` export line for every browser command. Never use the default session. Basic pattern:
 
 ```sh
 chrome-devtools-axi open "$FR_URL/#/board"
@@ -80,11 +74,11 @@ Run:
 node .agents/skills/verify-flight-recorder/verify.mjs stop
 ```
 
-It sends `SIGTERM` to the recorded server PID only, stops the `fr-verify-flight-recorder` `chrome-devtools-axi` session, removes the disposable home and run state, and keeps the evidence directory. After cleanup, confirm the evidence still exists at `$FR_EVIDENCE/<feature>/`, the recorded PID no longer exists (`ps -p <pid>`), and the browser session is stopped. Never kill by process name. Run cleanup after every failed attempt too.
+It checks that the recorded PID still has the recorded server command before sending `SIGTERM`. If the command does not match, it sends no signal and says so. It stops the run's `chrome-devtools-axi` session, removes the disposable home and run state, and keeps the evidence directory. After cleanup, confirm the evidence still exists at `$FR_EVIDENCE/<feature>/`, the recorded PID no longer exists (`ps -p <pid>`), and the browser session is stopped. Never kill by process name. Run cleanup after every failed attempt too.
 
 ## Helpers
 
-- `verify.mjs` is executable and supports `start`, `doctor`, `url`, and `stop`. It is the only helper. `start` reuses the server spawn and wait method from `test/browser.test.mjs`; `stop` acts only on the recorded PID and session.
+- `verify.mjs` is executable and supports `start`, `doctor`, `url`, and `stop`. It is the only helper. `start` creates a unique run directory, session name, and evidence directory, reuses the server spawn and wait method from `test/browser.test.mjs`, and prints one export line. `doctor`, `url`, and `stop` act only on the run named by `FR_VERIFY_RUN`; `stop` checks the recorded server command before signaling the recorded PID.
 
 ## Feature map
 

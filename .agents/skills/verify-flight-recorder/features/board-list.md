@@ -24,8 +24,8 @@ Board shows every ticket as a card in its stage column; List shows the same tick
 
 Preconditions:
 
+- `FR_VERIFY_RUN`, `CHROME_DEVTOOLS_AXI_SESSION`, `FR_URL`, and `FR_EVIDENCE` are exported from the `start` line for this run.
 - `node .agents/skills/verify-flight-recorder/verify.mjs doctor` reports `doctor: ok`.
-- `FR_URL` and `FR_EVIDENCE` are exported, and `CHROME_DEVTOOLS_AXI_SESSION=fr-verify-flight-recorder`.
 - Use only the server started by this run.
 - Browser storage has no saved choice. If a prior attempt changed it, run `chrome-devtools-axi eval '() => { localStorage.removeItem("fr-view"); localStorage.removeItem("fr-hide-done"); return true; }'`.
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SKILL_DIR = dirname(fileURLToPath(import.meta.url));
@@ -10,13 +10,7 @@ const REPO_ROOT = resolve(SKILL_DIR, "../../..");
 const SERVER = join(REPO_ROOT, "server.mjs");
 const FIXTURE = join(REPO_ROOT, "test", "fixtures", "fmhome");
 const FIXED_NOW = 1797890000;
-const DEFAULT_SESSION = "fr-verify-flight-recorder";
-const RUN_DIR = resolve(process.env.FR_VERIFY_DIR || join(tmpdir(), "fr-verify-flight-recorder"));
-const EVIDENCE_DIR = resolve(process.env.FR_VERIFY_EVIDENCE || join(tmpdir(), "fr-verify-evidence"));
-const STATE_PATH = join(RUN_DIR, "run.json");
-const HOME_DIR = join(RUN_DIR, "home");
-const LOG_PATH = join(RUN_DIR, "server.log");
-const SESSION_NAME = process.env.CHROME_DEVTOOLS_AXI_SESSION || DEFAULT_SESSION;
+const RUN_PREFIX = "fr-verify-flight-recorder-";
 
 function sleep(ms) {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -31,9 +25,21 @@ function alive(pid) {
   }
 }
 
-function readState() {
-  if (!existsSync(STATE_PATH)) throw new Error(`no run state at ${STATE_PATH}; run start first`);
-  return JSON.parse(readFileSync(STATE_PATH, "utf8"));
+function shellValue(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
+function requireRunDir() {
+  const value = process.env.FR_VERIFY_RUN;
+  if (!value) throw new Error("FR_VERIFY_RUN is not set; export the line printed by start");
+  return resolve(value);
+}
+
+function readRun() {
+  const runDir = requireRunDir();
+  const statePath = join(runDir, "run.json");
+  if (!existsSync(statePath)) throw new Error(`no run state at ${statePath}; export the line printed by start`);
+  return { state: JSON.parse(readFileSync(statePath, "utf8")), statePath, runDir };
 }
 
 function commandOf(pid) {
@@ -41,45 +47,56 @@ function commandOf(pid) {
   return result.status === 0 ? result.stdout.trim() : "";
 }
 
-function removeRunFiles() {
-  rmSync(HOME_DIR, { recursive: true, force: true });
-  rmSync(LOG_PATH, { force: true });
-  rmSync(STATE_PATH, { force: true });
+function hasServerCommand(state) {
+  const cmd = commandOf(state.pid);
+  return cmd.includes("server.mjs")
+    && cmd.includes("--home")
+    && cmd.includes(state.home)
+    && cmd.includes("--port 0")
+    && cmd.includes(`--now ${FIXED_NOW}`);
+}
+
+function removeRunFiles(state, statePath, runDir) {
+  rmSync(state.home, { recursive: true, force: true });
+  rmSync(state.log, { force: true });
+  rmSync(statePath, { force: true });
   try {
-    rmdirSync(RUN_DIR);
+    rmdirSync(runDir);
   } catch (err) {
     if (err.code !== "ENOTEMPTY" && err.code !== "ENOENT") throw err;
   }
 }
 
-async function waitForListening(pid) {
+async function waitForListening(pid, logPath) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (!alive(pid)) {
-      const log = existsSync(LOG_PATH) ? readFileSync(LOG_PATH, "utf8") : "";
+      const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
       throw new Error(`server exited early; log: ${log.trim() || "(empty)"}`);
     }
-    if (existsSync(LOG_PATH)) {
-      const match = /listening on (http:\/\/\S+)/.exec(readFileSync(LOG_PATH, "utf8"));
+    if (existsSync(logPath)) {
+      const match = /listening on (http:\/\/\S+)/.exec(readFileSync(logPath, "utf8"));
       if (match) return match[1];
     }
     await sleep(100);
   }
-  const log = existsSync(LOG_PATH) ? readFileSync(LOG_PATH, "utf8") : "";
+  const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
   throw new Error(`server did not start within 15s; log: ${log.trim() || "(empty)"}`);
 }
 
 async function start() {
-  if (existsSync(STATE_PATH)) {
-    const old = readState();
-    if (alive(old.pid)) throw new Error(`run already active: pid=${old.pid} url=${old.url}; run stop first`);
-    removeRunFiles();
-  }
-  mkdirSync(RUN_DIR, { recursive: true });
-  mkdirSync(EVIDENCE_DIR, { recursive: true });
-  cpSync(FIXTURE, HOME_DIR, { recursive: true });
-  const fd = openSync(LOG_PATH, "w");
-  const proc = spawn(process.execPath, [SERVER, "--home", HOME_DIR, "--port", "0", "--now", String(FIXED_NOW)], {
+  const evidenceBase = process.env.FR_VERIFY_EVIDENCE_BASE ? resolve(process.env.FR_VERIFY_EVIDENCE_BASE) : tmpdir();
+  mkdirSync(evidenceBase, { recursive: true });
+  const runDir = mkdtempSync(join(tmpdir(), RUN_PREFIX));
+  const runId = basename(runDir).slice(RUN_PREFIX.length);
+  const session = `${RUN_PREFIX}${runId}`;
+  const evidence = mkdtempSync(join(evidenceBase, "fr-verify-evidence-"));
+  const home = join(runDir, "home");
+  const log = join(runDir, "server.log");
+  const statePath = join(runDir, "run.json");
+  cpSync(FIXTURE, home, { recursive: true });
+  const fd = openSync(log, "w");
+  const proc = spawn(process.execPath, [SERVER, "--home", home, "--port", "0", "--now", String(FIXED_NOW)], {
     cwd: REPO_ROOT,
     detached: true,
     stdio: ["ignore", fd, fd],
@@ -87,24 +104,31 @@ async function start() {
   });
   closeSync(fd);
   proc.unref();
-  const url = await waitForListening(proc.pid);
+  let url;
+  try {
+    url = await waitForListening(proc.pid, log);
+  } catch (err) {
+    if (alive(proc.pid)) process.kill(proc.pid, "SIGTERM");
+    rmSync(runDir, { recursive: true, force: true });
+    rmSync(evidence, { recursive: true, force: true });
+    throw err;
+  }
   const state = {
     pid: proc.pid,
     url,
-    home: HOME_DIR,
-    log: LOG_PATH,
+    home,
+    log,
+    runDir,
     repoRoot: REPO_ROOT,
     now: FIXED_NOW,
-    session: SESSION_NAME,
-    evidence: EVIDENCE_DIR,
+    session,
+    evidence,
     startedAt: Math.floor(Date.now() / 1000),
   };
-  writeFileSync(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`);
-  console.log(`pid=${state.pid}`);
-  console.log(`url=${state.url}`);
-  console.log(`home=${state.home}`);
-  console.log(`evidence=${state.evidence}`);
-  console.log(`session=${state.session}`);
+  writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+  console.log(
+    `export FR_VERIFY_RUN=${shellValue(runDir)} CHROME_DEVTOOLS_AXI_SESSION=${shellValue(session)} FR_URL=${shellValue(url)} FR_EVIDENCE=${shellValue(evidence)}`,
+  );
 }
 
 function reportCheck(checks, ok, label, detail) {
@@ -114,24 +138,18 @@ function reportCheck(checks, ok, label, detail) {
 }
 
 async function doctor() {
-  const state = readState();
+  const { state, runDir } = readRun();
   const checks = [];
   const log = existsSync(state.log) ? readFileSync(state.log, "utf8") : "";
   const listening = /listening on (http:\/\/\S+)/.exec(log)?.[1] ?? "";
-  const cmd = commandOf(state.pid);
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   const browserVersion = spawnSync("chrome-devtools-axi", ["--version"], { encoding: "utf8", timeout: 15_000 });
-  const expectedHome = resolve(RUN_DIR, "home");
+  const expectedHome = join(runDir, "home");
   const loopback = ["127.0.0.1", "::1", "localhost"].includes(new URL(state.url).hostname);
   reportCheck(checks, nodeMajor >= 22, "node version", process.versions.node);
   reportCheck(checks, browserVersion.status === 0, "chrome-devtools-axi", (browserVersion.stdout || browserVersion.stderr || "not found").trim());
   reportCheck(checks, alive(state.pid), "server process", `pid=${state.pid}`);
-  reportCheck(
-    checks,
-    cmd.includes("server.mjs") && cmd.includes("--home") && cmd.includes(state.home) && cmd.includes("--port 0") && cmd.includes(`--now ${FIXED_NOW}`),
-    "server command",
-    cmd ? `pid=${state.pid} port=0 now=${FIXED_NOW}` : "not found",
-  );
+  reportCheck(checks, hasServerCommand(state), "server command", alive(state.pid) ? `pid=${state.pid} port=0 now=${FIXED_NOW}` : "not running");
   reportCheck(checks, listening === state.url && log.includes(`(home: ${state.home}, read-only)`), "server log", listening || "missing listening line");
   reportCheck(checks, loopback && new URL(state.url).port !== "", "loopback port", state.url);
   reportCheck(checks, state.home === expectedHome && existsSync(state.home), "disposable fixture home", state.home);
@@ -167,12 +185,16 @@ async function doctor() {
 }
 
 function url() {
-  console.log(readState().url);
+  console.log(readRun().state.url);
 }
 
 async function stop() {
-  const state = readState();
-  if (alive(state.pid)) {
+  const { state, statePath, runDir } = readRun();
+  if (!alive(state.pid)) {
+    console.log(`server: already stopped pid=${state.pid}`);
+  } else if (!hasServerCommand(state)) {
+    console.log(`server: pid=${state.pid} does not match the recorded server command; no signal sent`);
+  } else {
     process.kill(state.pid, "SIGTERM");
     const deadline = Date.now() + 5000;
     while (alive(state.pid) && Date.now() < deadline) await sleep(100);
@@ -181,8 +203,6 @@ async function stop() {
       while (alive(state.pid)) await sleep(50);
     }
     console.log(`server: stopped pid=${state.pid}`);
-  } else {
-    console.log(`server: already stopped pid=${state.pid}`);
   }
   const browser = spawnSync("chrome-devtools-axi", ["stop"], {
     encoding: "utf8",
@@ -191,7 +211,7 @@ async function stop() {
   });
   const browserOut = (browser.stdout || browser.stderr || "").trim();
   console.log(`browser: ${browser.status === 0 ? browserOut || "stopped" : `stop failed (${browser.status ?? "no status"}) ${browserOut}`}`);
-  removeRunFiles();
+  removeRunFiles(state, statePath, runDir);
   console.log(`removed: ${state.home}`);
   console.log(`evidence: ${state.evidence} ${existsSync(state.evidence) ? "(kept)" : "(missing)"}`);
 }

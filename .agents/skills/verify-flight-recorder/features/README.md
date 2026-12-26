@@ -5,19 +5,11 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Baseline preconditions
 
 - Run from the repository root with Node 22 or newer and `chrome-devtools-axi` on `PATH`.
-- Start a disposable copy of `test/fixtures/fmhome` with `node .agents/skills/verify-flight-recorder/verify.mjs start`. The helper copies the fixture, runs `node server.mjs --home <copy> --port 0 --now 1797890000`, waits for `listening on http://...`, and prints the URL, home, evidence directory, and session.
+- Start a disposable copy of `test/fixtures/fmhome` with `node .agents/skills/verify-flight-recorder/verify.mjs start`. The helper creates a unique run directory, browser session name, and evidence directory, copies the fixture, runs `node server.mjs --home <copy> --port 0 --now 1797890000`, waits for `listening on http://...`, and prints one `export ...` line.
+- Run that printed `export ...` line in the shell. It sets `FR_VERIFY_RUN`, `CHROME_DEVTOOLS_AXI_SESSION`, `FR_URL`, and `FR_EVIDENCE` for this run. Each `start` is a separate run; keep one exported set per shell.
 - Run only the server started by this verification run. Never open, request, or drive any other Flight Recorder instance, including port 4317 or another host. Never point the server at a real Firstmate home.
-- Run `node .agents/skills/verify-flight-recorder/verify.mjs doctor` and require `doctor: ok` before driving.
-- Set these values once per shell:
-
-```sh
-export CHROME_DEVTOOLS_AXI_SESSION=fr-verify-flight-recorder
-export FR_URL="$(node .agents/skills/verify-flight-recorder/verify.mjs url)"
-export FR_EVIDENCE="${FR_VERIFY_EVIDENCE:-${TMPDIR:-/tmp}/fr-verify-evidence}"
-```
-
-- Keep any `FR_VERIFY_DIR` or `FR_VERIFY_EVIDENCE` overrides exported for every helper command.
-- Save evidence under `$FR_EVIDENCE/<feature>/` outside the repository. Cleanup keeps this directory.
+- Run `node .agents/skills/verify-flight-recorder/verify.mjs doctor` and require `doctor: ok` before driving. `doctor`, `url`, and `stop` act only on the run named by `FR_VERIFY_RUN` and fail when it is not set.
+- Save evidence under `$FR_EVIDENCE/<feature>/` outside the repository. Cleanup keeps this directory. Set `FR_VERIFY_EVIDENCE_BASE` before `start` to put unique evidence directories under a chosen parent outside the repository.
 - This repository is public. Use fixture names only in files, screenshots, and notes. Never record a real ticket, host, user path, account, or fleet value.
 
 ## Driving conventions
@@ -29,7 +21,7 @@ export FR_EVIDENCE="${FR_VERIFY_EVIDENCE:-${TMPDIR:-/tmp}/fr-verify-evidence}"
 - Treat every command as literal. Keep quoted names, route hashes, and selectors unchanged.
 - Use `chrome-devtools-axi eval '() => ...'` for actions and state probes. Direct output is `result: "..."` with escaped JSON.
 - Capture ARIA snapshots with `chrome-devtools-axi snapshot > "$FR_EVIDENCE/<feature>/<name>.aria.txt"` and screenshots with `chrome-devtools-axi screenshot "$FR_EVIDENCE/<feature>/<name>.png"`.
-- Use the `fr-verify-flight-recorder` browser session for every browser command. Never use the default session.
+- Use the per-run `CHROME_DEVTOOLS_AXI_SESSION` value from the `start` export line for every browser command. Never use the default session.
 - Open a page before `emulate` on a fresh session; `emulate` alone fails with `No page is currently selected`.
 
 ## Proof and skip reporting

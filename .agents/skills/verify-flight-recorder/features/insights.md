@@ -21,8 +21,8 @@ Insights shows saved session counts and spend, tokens, and cycle-time splits ove
 
 Preconditions:
 
+- `FR_VERIFY_RUN`, `CHROME_DEVTOOLS_AXI_SESSION`, `FR_URL`, and `FR_EVIDENCE` are exported from the `start` line for this run.
 - `node .agents/skills/verify-flight-recorder/verify.mjs doctor` reports `doctor: ok`.
-- `FR_URL` and `FR_EVIDENCE` are exported, and `CHROME_DEVTOOLS_AXI_SESSION=fr-verify-flight-recorder`.
 - Use only the server started by this run.
 
 - **Open the default window.** Run `chrome-devtools-axi open "$FR_URL/#/insights"` and `chrome-devtools-axi emulate --viewport 1440x900x1`. The heading is `Insights`; the `30d` button is active; section headings are `Sessions`, `Review and test runs`, `Tokens per day`, `Pipeline minutes per day`, `Breakdown`, `Cycle time`, `Loops and thrash`, and `Model matrix`.
@@ -31,7 +31,7 @@ Preconditions:
 - **Cycle and loops.** Probe the cycle panel and loop stats. Run `chrome-devtools-axi eval '() => ({ cycleSummary: document.querySelector("[data-cycle-panel] .fr-section__head .fr-meta-mono")?.textContent, cycleHeadings: [...document.querySelectorAll("[data-cycle-panel] h3")].map((heading) => heading.textContent), loopStats: [...document.querySelectorAll("#view .fr-stat")].slice(6).map((stat) => [stat.querySelector(".fr-stat__num")?.textContent, stat.querySelector(".fr-stat__label")?.textContent]) })'`. The cycle summary reads `11 measured tickets`, headings include `p50 cycle` and `p90 cycle`, and the loop stats show `6 pipeline rounds`, `2 tasks with repeat rounds`, `1 blocks`, `1 cancels`, `1 failed runs`, and `2 unmeasured spend rows`.
 - **Model matrix.** Probe the matrix. Run `chrome-devtools-axi eval '() => ({ headers: [...document.querySelectorAll(".fr-matrix th")].map((th) => th.textContent), rows: document.querySelectorAll(".fr-matrix tbody tr").length, hasReason: [...document.querySelectorAll(".fr-matrix tbody tr")].some((row) => row.textContent.includes("no validation record")) })'`. At `30d` the matrix has headers `Tool`, `Model`, `Purpose`, `Invocations`, `Duration`, `Tokens in`, `Tokens out`, `Cache hit`, `8` body rows, and rows with `no validation record`.
 - **Window toggle.** Choose `90d`. Run `chrome-devtools-axi eval '() => { [...document.querySelectorAll(".fr-seg button")].find((button) => button.textContent === "90d").click(); return location.hash; }'`. The hash becomes `#/insights?w=90`; the active button is `90d`; the intro says `over the last 90 days`; measured runs read `6`, unmeasured spend rows `2`, input tokens `2.2M`, and the matrix has `12` rows.
-- **Proof.** Run `mkdir -p "$FR_EVIDENCE/insights"`, open `#/insights?w=30`, capture `insights-30d.aria.txt` and `insights-30d.png`; open `#/insights?w=90`, capture `insights-90d.aria.txt` and `insights-90d.png`. The artifacts show `Flight Recorder`, `Insights`, the active window, and fixture section content.
+- **Proof.** Run `mkdir -p "$FR_EVIDENCE/insights"`, `chrome-devtools-axi open "$FR_URL/#/insights?w=30"`, `chrome-devtools-axi snapshot > "$FR_EVIDENCE/insights/insights-30d.aria.txt"`, `chrome-devtools-axi screenshot "$FR_EVIDENCE/insights/insights-30d.png"`, `chrome-devtools-axi open "$FR_URL/#/insights?w=90"`, `chrome-devtools-axi snapshot > "$FR_EVIDENCE/insights/insights-90d.aria.txt"`, and `chrome-devtools-axi screenshot "$FR_EVIDENCE/insights/insights-90d.png"`. The artifacts show `Flight Recorder`, `Insights`, the active window, and fixture section content.
 
 ## Gotchas
 
