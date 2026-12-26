@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHomeStore } from "../lib/store.mjs";
+import { LIVE_REL } from "../lib/live.mjs";
 
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/prhome/", import.meta.url));
 const NOW = 1797890000;
@@ -66,6 +67,40 @@ test("an open PR extends the PR/CI bar from the done line until now", () => {
   assert.equal(ticket("lantern-open").endedAt, null);
   assert.equal(ticket("lantern-open").split.ci, DAY);
   assert.deepEqual(ticket("lantern-open").windows.ci, [[at(1), NOW]]);
+});
+
+test("live reopen preserves the recorded history of an unknown PR", async () => {
+  const name = "lantern-unknown";
+  const before = ticket(name);
+  assert.equal(before.stage, "pr_ci");
+  assert.deepEqual(before.windows.ci, [[at(2), NOW]]);
+  assert.equal(before.split.ci, 2 * DAY);
+  const path = join(home, LIVE_REL);
+  try {
+    for (const [source, stage] of [["pane", "working"], ["run-step", "verifying"]]) {
+      await writeFile(path, JSON.stringify({
+        version: 1,
+        updatedAt: NOW,
+        sources: {
+          local: {
+            connected: true,
+            lastMessageAt: NOW,
+            tasks: { [name]: { state: "working", source, detail: "follow-up", readAt: NOW - 1 } },
+          },
+        },
+      }));
+      const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+      const reopened = snap.tasks.find((task) => task.name === name);
+      assert.equal(reopened.stage, stage);
+      assert.equal(reopened.stageSince, null);
+      assert.equal(reopened.endedAt, null);
+      assert.deepEqual(reopened.segments, before.segments);
+      assert.deepEqual(reopened.windows, before.windows);
+      assert.deepEqual(reopened.split, before.split);
+    }
+  } finally {
+    await rm(path, { force: true });
+  }
 });
 
 test("a remote PR/CI bar ends at the save time of its history", () => {

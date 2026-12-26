@@ -271,7 +271,7 @@ test("parseLiveData validates every boundary field", () => {
   assert.equal(good.data.sources.local.tasks.a.state, "working");
 });
 
-test("resolveLiveTask protects needs-you and finished PR tickets but reopens newer live work", () => {
+test("resolveLiveTask protects needs-you and finished PR tickets", () => {
   const data = {
     sources: {
       local: {
@@ -281,25 +281,12 @@ test("resolveLiveTask protects needs-you and finished PR tickets but reopens new
       },
     },
   };
-  const pane = {
-    sources: {
-      local: {
-        connected: true,
-        lastMessageAt: 100,
-        tasks: { t: { state: "working", source: "pane", detail: "x", readAt: 95 } },
-      },
-    },
-  };
-  const url = "https://github.com/a/b/pull/1";
   const make = (overrides) => ({ home: "local", name: "t", stage: "paused", holds: [], prUrls: [], ...overrides });
   assert.equal(resolveLiveTask(make({}), data, 100).stage, "verifying");
   assert.equal(resolveLiveTask(make({ stage: "needs_you" }), data, 100).stage, null);
   assert.equal(resolveLiveTask(make({ holds: [{ stage: "needs_you" }] }), data, 100).stage, null);
-  assert.equal(resolveLiveTask(make({ stage: "done", prUrls: [url] }), data, 100).stage, null);
-  assert.equal(resolveLiveTask(make({ stage: "pr_ci", prUrls: [url] }), data, 100).stage, null);
-  assert.equal(resolveLiveTask(make({ stage: "pr_ci", prUrls: [url], lastEvent: { state: "done", at: 90 }, prStatus: { state: "open" } }), pane, 100).stage, "working");
-  assert.equal(resolveLiveTask(make({ stage: "pr_ci", prUrls: [url], lastEvent: { state: "done", at: 95 }, prStatus: { state: "open" } }), pane, 100).stage, null);
-  assert.equal(resolveLiveTask(make({ stage: "done", prUrls: [url], lastEvent: { state: "done", at: 90 }, prStatus: { state: "merged" } }), pane, 100).stage, null);
+  assert.equal(resolveLiveTask(make({ stage: "done", prUrls: ["https://github.com/a/b/pull/1"] }), data, 100).stage, null);
+  assert.equal(resolveLiveTask(make({ stage: "pr_ci", prUrls: ["https://github.com/a/b/pull/1"] }), data, 100).stage, null);
   assert.equal(resolveLiveTask(make({}), data, 276).stage, null);
 });
 
@@ -506,30 +493,6 @@ test("a new working status line after done shows Working while its PR is still o
     const stopped = (await createHomeStore({ home, nowRef: NOW }).scan()).tasks.find((item) => item.name === "ticket");
     assert.equal(stopped.stage, "pr_ci");
     assert.equal(stopped.endedAt, null);
-  } finally {
-    await rm(home, { recursive: true, force: true });
-  }
-});
-
-test("an untimed status reopen has an unknown stage start", async () => {
-  const url = "https://github.com/example-org/demo/pull/7";
-  const status = `working [at=${NOW - 300}]: started\ndone [at=${NOW - 100}]: PR ready: ${url}\nworking: review follow-up\n`;
-  const { home } = await finishedHome(status);
-  try {
-    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
-      schema: "fm-secondmate-home-summary.v1",
-      home: "homes/relay",
-      generated_epoch: NOW - 90,
-      valid: true,
-      landed: [{ id: "ticket" }],
-    }));
-    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "ticket.status"), status);
-    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
-    for (const ticketHome of ["local", "homes/relay"]) {
-      const task = snap.tasks.find((item) => item.home === ticketHome && item.name === "ticket");
-      assert.equal(task.stage, "working", ticketHome);
-      assert.equal(task.stageSince, null, ticketHome);
-    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }
