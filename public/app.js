@@ -1278,7 +1278,7 @@ function gantt(task) {
       { class: "fr-timeline__range" },
       el("span", { text: fmtEpoch(start) }),
       el("span", { text: `total ${fmtAge(span)}` }),
-      el("span", { text: task.endedAt ? fmtEpoch(task.endedAt) : "now" }),
+      el("span", { text: !task.endedAt && end === state.snap?.generatedAt ? "now" : fmtEpoch(end) }),
     ),
     el(
       "div",

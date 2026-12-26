@@ -1475,13 +1475,15 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
           const column = [...document.querySelectorAll(".fr-col")].find((node) => node.querySelector(".fr-col__head")?.textContent.includes(label));
           return [...(column?.querySelectorAll("[data-ticket-card]") ?? [])].map((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1)).sort();
         };
-        return { prCi: inColumn("PR/CI"), done: inColumn("Done/Merged") };
+        return { prCi: inColumn("PR/CI"), working: inColumn("Working"), done: inColumn("Done/Merged") };
       }`), 10_000, `the board columns at ${viewport}`);
-      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-rework", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
+      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
+      assert.deepEqual(columns.working, ["lantern-rework"]);
       assert.deepEqual(columns.done, ["lantern-closed", "lantern-merged", "lantern-merged-untimed", "lantern-plain", "lantern-ready", "lantern-unknown-backlog", "lantern-unknown-merged", "moth-landed-closed", "moth-landed-unknown"]);
 
       for (const [name, stage, note, bar, end] of [
         ["lantern-open", "PR/CI", null, ["Working", "PR/CI"], "now"],
+        ["lantern-rework", "Working", null, ["Working", "PR/CI", "Working"], "now"],
         ["lantern-merged", "Done/Merged", null, ["Working", "PR/CI"], null],
         ["lantern-closed", "Done/Merged", "The PR was closed without a merge.", ["Working"], null],
         ["lantern-unknown", "PR/CI", "The PR state is not known.", ["Working", "PR/CI"], "now"],
@@ -1511,6 +1513,94 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
           assert.equal(detail.overflow, false, `${route} does not overflow at ${viewport}`);
         }
       }
+    }
+  } finally {
+    server?.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the List shows the current work cycle age when a reopened ticket has untimed status lines", async (t) => {
+  if (!axiAvailable) return t.skip("chrome-devtools-axi is not on PATH");
+  const home = await mkdtemp(join(tmpdir(), "fr-browser-reopen-age-"));
+  let server = null;
+  try {
+    await cp(PR_FIXTURE_DIR, home, { recursive: true });
+    const firstWork = `working [at=${NOW - 400}]: started\n`;
+    const pr = "https://github.com/example-org/lantern/pull/60";
+    const completion = `done [at=${NOW - 250}]: PR ready: ${pr}\n`;
+    const followUp = `working [at=${NOW - 60}]: review follow-up\n`;
+    const fixtures = [
+      ["reopen-untimed-start", completion + "working: review follow-up\n"],
+      ["reopen-untimed-update", completion + followUp + "working: still fixing\n"],
+      ["reopen-untimed-completion", `done: PR ready: ${pr}\n` + followUp],
+      ["reopen-resolved-question", `done: PR ready: ${pr}\n` + followUp
+        + `needs-decision [key=h]: confirm scope\nresolved [key=h] [at=${NOW - 10}]: confirmed\n`],
+      ["reopen-untimed-resolution", `done: PR ready: ${pr}\n` + followUp
+        + `needs-decision [key=h]: confirm scope\nresolved [key=h]: confirmed\n`],
+    ];
+    for (const [name, lines] of fixtures) {
+      await writeFile(join(home, "state", `${name}.status`), firstWork + lines);
+    }
+    server = await startServer(home);
+    axi("open", `${server.url}/#/list`);
+    const rows = await waitFor(() => axiEval(`() => {
+      const names = ${JSON.stringify(fixtures.map(([name]) => name))};
+      const rows = [...document.querySelectorAll(".fr-table tbody tr")];
+      const result = names.map((name) => {
+        const row = rows.find((item) => item.querySelector("td strong")?.textContent === name);
+        return row && [row.querySelector('[data-label="Stage"]').textContent, row.querySelector('[data-label="Stage age"]').textContent];
+      });
+      return result.every(Boolean) ? result : null;
+    }`), 10_000, "the reopened List rows");
+    assert.deepEqual(rows, [["Working", "—"], ["Working", "1m"], ["Working", "1m"], ["Working", "1m"], ["Working", "1m"]]);
+  } finally {
+    server?.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a live reopen keeps the recorded timeline range in both ticket views", async (t) => {
+  if (!axiAvailable) return t.skip("chrome-devtools-axi is not on PATH");
+  const home = await mkdtemp(join(tmpdir(), "fr-browser-reopen-range-"));
+  const doneAt = NOW - 120;
+  let server = null;
+  try {
+    await cp(FIXTURE_DIR, home, { recursive: true });
+    await writeFile(join(home, "state", "reopen-range.status"), `working [at=${doneAt - 300}]: started\ndone [at=${doneAt}]: shipped\n`);
+    await writeFile(join(home, "data", "flight-recorder", "live.json"), JSON.stringify({
+      version: 1,
+      updatedAt: NOW,
+      sources: {
+        local: {
+          connected: true,
+          lastMessageAt: NOW,
+          tasks: { "reopen-range": { state: "working", source: "pane", detail: "follow-up", readAt: NOW - 10 } },
+        },
+      },
+    }));
+    server = await startServer(home);
+    for (const [route, scope] of [["board?task=reopen-range", ".fr-drawer"], ["task/reopen-range", "#view"]]) {
+      axi("open", `${server.url}/#/${route}`);
+      const detail = await waitFor(() => axiEval(`() => {
+        const view = document.querySelector("${scope}");
+        const range = view?.querySelector(".fr-timeline__range");
+        if (!range) return null;
+        const expectedEnd = new Date(${doneAt} * 1000).toLocaleString(undefined, {
+          month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+        });
+        return {
+          badges: [...view.querySelectorAll(".fm-badge")].map((node) => node.textContent),
+          duration: range.children[1].textContent,
+          end: range.lastElementChild.textContent,
+          expectedEnd,
+          marker: Boolean(view.querySelector(".fr-timeline__end")),
+        };
+      }`), 10_000, route);
+      assert.ok(detail.badges.includes("Working"), route);
+      assert.equal(detail.duration, "total 5m", route);
+      assert.equal(detail.end, detail.expectedEnd, route);
+      assert.equal(detail.marker, false, route);
     }
   } finally {
     server?.proc.kill("SIGTERM");
