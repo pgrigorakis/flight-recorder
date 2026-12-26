@@ -1520,6 +1520,42 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
   }
 });
 
+test("the List shows the current work cycle age when a reopened ticket has untimed status lines", async (t) => {
+  if (!axiAvailable) return t.skip("chrome-devtools-axi is not on PATH");
+  const home = await mkdtemp(join(tmpdir(), "fr-browser-reopen-age-"));
+  let server = null;
+  try {
+    await cp(PR_FIXTURE_DIR, home, { recursive: true });
+    const firstWork = `working [at=${NOW - 400}]: started\n`;
+    const pr = "https://github.com/example-org/lantern/pull/60";
+    const completion = `done [at=${NOW - 250}]: PR ready: ${pr}\n`;
+    const followUp = `working [at=${NOW - 60}]: review follow-up\n`;
+    const fixtures = [
+      ["reopen-untimed-start", completion + "working: review follow-up\n"],
+      ["reopen-untimed-update", completion + followUp + "working: still fixing\n"],
+      ["reopen-untimed-completion", `done: PR ready: ${pr}\n` + followUp],
+    ];
+    for (const [name, lines] of fixtures) {
+      await writeFile(join(home, "state", `${name}.status`), firstWork + lines);
+    }
+    server = await startServer(home);
+    axi("open", `${server.url}/#/list`);
+    const rows = await waitFor(() => axiEval(`() => {
+      const names = ${JSON.stringify(fixtures.map(([name]) => name))};
+      const rows = [...document.querySelectorAll(".fr-table tbody tr")];
+      const result = names.map((name) => {
+        const row = rows.find((item) => item.querySelector("td strong")?.textContent === name);
+        return row && [row.querySelector('[data-label="Stage"]').textContent, row.querySelector('[data-label="Stage age"]').textContent];
+      });
+      return result.every(Boolean) ? result : null;
+    }`), 10_000, "the reopened List rows");
+    assert.deepEqual(rows, [["Working", "—"], ["Working", "1m"], ["Working", "1m"]]);
+  } finally {
+    server?.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 const DONE_TOGGLE_PROBE = `() => {
   const toggle = document.querySelector("[data-done-toggle]");
   if (!toggle) return null;
