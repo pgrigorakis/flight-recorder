@@ -105,7 +105,7 @@ async function fixtureHome() {
   await status("t-stale", `paused [at=${NOW - 100}]: idle\n`);
   await status("t-needs", `needs-decision [key=h1] [at=${NOW - 50}]: approve?\n`);
   await status("t-pr", `done [at=${NOW - 60}]: PR ready: https://github.com/example-org/demo/pull/9\n`);
-  await status("t-finish", `done [at=${NOW - 60}]: shipped\n`);
+  await status("t-finish", `working [at=${NOW - 100}]: started\ndone [at=${NOW - 60}]: shipped\n`);
   await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
     version: 1,
     updated_at: NOW - 20,
@@ -177,6 +177,7 @@ test("live rules override only fresh active worker state", async () => {
     assert.equal(stage("t-needs"), "needs_you");
     assert.equal(stage("t-pr"), "verifying");
     assert.equal(stage("t-finish"), "working");
+    assert.equal(snap.tasks.find((task) => task.name === "t-finish").endedAt, null);
     assert.equal(stage("t-remote"), "paused");
     assert.equal(snap.live.available, true);
     assert.equal(snap.live.sources.find((source) => source.id === "local").connected, true);
@@ -321,17 +322,20 @@ async function finishedHome(statusLines, options = {}) {
   return { home, url };
 }
 
-test("current copied status clears a landed summary when work resumes on an open PR", async () => {
+test("current copied status reopens landed tickets without extending saved history", async () => {
   const home = await tempDir("fr-summary-reopen-");
   const url = "https://github.com/example-org/demo/pull/7";
-  const historyPath = join(home, "data", "flight-recorder", "history", "relay", "state", "ticket.status");
+  const historyDir = join(home, "data", "flight-recorder", "history", "relay", "state");
+  const historyPath = join(historyDir, "ticket.status");
+  const noPrPath = join(historyDir, "no-pr.status");
+  const resumedAt = NOW - 50;
   try {
     await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
       schema: "fm-secondmate-home-summary.v1",
       home: "homes/relay",
       generated_epoch: NOW - 75,
       valid: true,
-      landed: [{ id: "ticket" }],
+      landed: [{ id: "ticket" }, { id: "no-pr" }],
     }));
     await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
       version: 1,
@@ -339,13 +343,26 @@ test("current copied status clears a landed summary when work resumes on an open
       prs: [{ url, measured: true, state: "open", head: "a1b2c3", read_at: NOW, files: ["src/app.js"] }],
     }));
     await writeFileAt(historyPath, `done [at=${NOW - 100}]: PR ready: ${url}\nworking [at=${NOW - 90}]: previous follow-up\n`);
-    const scanTicket = async () => {
-      const snap = await createHomeStore({ home, nowRef: NOW }).scan();
-      return snap.tasks.find((item) => item.home === "homes/relay" && item.name === "ticket");
-    };
-    assert.equal((await scanTicket()).stage, "pr_ci");
-    await appendFile(historyPath, `working [at=${NOW - 50}]: current follow-up\n`);
-    assert.equal((await scanTicket()).stage, "working");
+    await writeFileAt(noPrPath, `working [at=${NOW - 150}]: started\ndone [at=${NOW - 100}]: shipped\n`);
+    const scan = (nowRef = NOW) => createHomeStore({ home, nowRef }).scan();
+    const ticket = (snap, name) => snap.tasks.find((item) => item.home === "homes/relay" && item.name === name);
+    const before = await scan();
+    assert.equal(ticket(before, "ticket").stage, "pr_ci");
+    assert.equal(ticket(before, "no-pr").stage, "done");
+    for (const path of [historyPath, noPrPath]) {
+      await appendFile(path, `working [at=${resumedAt}]: current follow-up\n`);
+      await utimes(path, NOW - 40, NOW - 40);
+    }
+    for (const now of [NOW, NOW + 60]) {
+      const snap = await scan(now);
+      for (const [name, total] of [["ticket", 50], ["no-pr", 100]]) {
+        const reopened = ticket(snap, name);
+        assert.equal(reopened.stage, "working", name);
+        assert.equal(reopened.endedAt, resumedAt, name);
+        assert.equal(reopened.segments.at(-1)?.end, resumedAt, name);
+        assert.equal(reopened.split.total, total, name);
+      }
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -489,6 +506,30 @@ test("a new working status line after done shows Working while its PR is still o
     const stopped = (await createHomeStore({ home, nowRef: NOW }).scan()).tasks.find((item) => item.name === "ticket");
     assert.equal(stopped.stage, "pr_ci");
     assert.equal(stopped.endedAt, null);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("an untimed status reopen has an unknown stage start", async () => {
+  const url = "https://github.com/example-org/demo/pull/7";
+  const status = `working [at=${NOW - 300}]: started\ndone [at=${NOW - 100}]: PR ready: ${url}\nworking: review follow-up\n`;
+  const { home } = await finishedHome(status);
+  try {
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 90,
+      valid: true,
+      landed: [{ id: "ticket" }],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "history", "relay", "state", "ticket.status"), status);
+    const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+    for (const ticketHome of ["local", "homes/relay"]) {
+      const task = snap.tasks.find((item) => item.home === ticketHome && item.name === "ticket");
+      assert.equal(task.stage, "working", ticketHome);
+      assert.equal(task.stageSince, null, ticketHome);
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }
