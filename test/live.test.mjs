@@ -355,6 +355,40 @@ test("current copied status reopens landed tickets without extending saved histo
   }
 });
 
+test("a stale summary does not cut short ordinary active copied history", async () => {
+  const home = await tempDir("fr-active-history-");
+  const url = "https://github.com/example-org/demo/pull/7";
+  const historyDir = join(home, "data", "flight-recorder", "history", "relay", "state");
+  const eventAt = NOW - 60;
+  try {
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 120,
+      valid: true,
+      endpoints: [{ id: "ordinary-work", state: "working" }, { id: "ordinary-ci", state: "working" }],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
+      version: 1,
+      updated_at: NOW,
+      prs: [{ url, measured: true, state: "open", head: "a1b2c3", read_at: NOW, files: ["src/app.js"] }],
+    }));
+    await writeFileAt(join(historyDir, "ordinary-work.status"), `working [at=${eventAt}]: started\n`);
+    await writeFileAt(join(historyDir, "ordinary-ci.status"), `done [at=${eventAt}]: PR ready: ${url}\n`);
+    const snapshot = await createHomeStore({ home, nowRef: NOW }).scan();
+    for (const [name, stage, ci] of [["ordinary-work", "working", []], ["ordinary-ci", "pr_ci", [[eventAt, NOW]]]]) {
+      const ticket = snapshot.tasks.find((item) => item.home === "homes/relay" && item.name === name);
+      assert.equal(ticket.stage, stage, name);
+      assert.deepEqual(ticket.segments, [{ stage, start: eventAt, end: NOW }], name);
+      assert.deepEqual(ticket.windows.ci, ci, name);
+      assert.equal(ticket.endedAt, NOW, name);
+      assert.equal(ticket.split.total, 60, name);
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("a fresh live working reading newer than the done line reopens a finished ticket with an open PR", async () => {
   const url = "https://github.com/example-org/demo/pull/7";
   const { home } = await finishedHome(`working [at=${NOW - 300}]: work started\ndone [at=${NOW - 100}]: PR ready: ${url}\n`);

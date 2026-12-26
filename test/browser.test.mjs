@@ -1534,6 +1534,10 @@ test("the List shows the current work cycle age when a reopened ticket has untim
       ["reopen-untimed-start", completion + "working: review follow-up\n"],
       ["reopen-untimed-update", completion + followUp + "working: still fixing\n"],
       ["reopen-untimed-completion", `done: PR ready: ${pr}\n` + followUp],
+      ["reopen-resolved-question", `done: PR ready: ${pr}\n` + followUp
+        + `needs-decision [key=h]: confirm scope\nresolved [key=h] [at=${NOW - 10}]: confirmed\n`],
+      ["reopen-untimed-resolution", `done: PR ready: ${pr}\n` + followUp
+        + `needs-decision [key=h]: confirm scope\nresolved [key=h]: confirmed\n`],
     ];
     for (const [name, lines] of fixtures) {
       await writeFile(join(home, "state", `${name}.status`), firstWork + lines);
@@ -1549,7 +1553,55 @@ test("the List shows the current work cycle age when a reopened ticket has untim
       });
       return result.every(Boolean) ? result : null;
     }`), 10_000, "the reopened List rows");
-    assert.deepEqual(rows, [["Working", "—"], ["Working", "1m"], ["Working", "1m"]]);
+    assert.deepEqual(rows, [["Working", "—"], ["Working", "1m"], ["Working", "1m"], ["Working", "1m"], ["Working", "1m"]]);
+  } finally {
+    server?.proc.kill("SIGTERM");
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a live reopen keeps the recorded timeline range in both ticket views", async (t) => {
+  if (!axiAvailable) return t.skip("chrome-devtools-axi is not on PATH");
+  const home = await mkdtemp(join(tmpdir(), "fr-browser-reopen-range-"));
+  const doneAt = NOW - 120;
+  let server = null;
+  try {
+    await cp(FIXTURE_DIR, home, { recursive: true });
+    await writeFile(join(home, "state", "reopen-range.status"), `working [at=${doneAt - 300}]: started\ndone [at=${doneAt}]: shipped\n`);
+    await writeFile(join(home, "data", "flight-recorder", "live.json"), JSON.stringify({
+      version: 1,
+      updatedAt: NOW,
+      sources: {
+        local: {
+          connected: true,
+          lastMessageAt: NOW,
+          tasks: { "reopen-range": { state: "working", source: "pane", detail: "follow-up", readAt: NOW - 10 } },
+        },
+      },
+    }));
+    server = await startServer(home);
+    for (const [route, scope] of [["board?task=reopen-range", ".fr-drawer"], ["task/reopen-range", "#view"]]) {
+      axi("open", `${server.url}/#/${route}`);
+      const detail = await waitFor(() => axiEval(`() => {
+        const view = document.querySelector("${scope}");
+        const range = view?.querySelector(".fr-timeline__range");
+        if (!range) return null;
+        const expectedEnd = new Date(${doneAt} * 1000).toLocaleString(undefined, {
+          month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+        });
+        return {
+          badges: [...view.querySelectorAll(".fm-badge")].map((node) => node.textContent),
+          duration: range.children[1].textContent,
+          end: range.lastElementChild.textContent,
+          expectedEnd,
+          marker: Boolean(view.querySelector(".fr-timeline__end")),
+        };
+      }`), 10_000, route);
+      assert.ok(detail.badges.includes("Working"), route);
+      assert.equal(detail.duration, "total 5m", route);
+      assert.equal(detail.end, detail.expectedEnd, route);
+      assert.equal(detail.marker, false, route);
+    }
   } finally {
     server?.proc.kill("SIGTERM");
     await rm(home, { recursive: true, force: true });
