@@ -112,14 +112,14 @@ Saved history fills the timeline bar, cycle split, start, and end of a ticket th
 
 The facts behind the rules:
 
-- **Done/Merged:** finished means a done status, a Done backlog or archive item, a landed summary item, or a done endpoint. An open PR stays in PR/CI. Unknown PR states follow [PR stage](#pr-stage).
+- **Done/Merged:** finished means a done status, a Done backlog or archive item, a landed summary item, or a done endpoint. An open PR stays in PR/CI. A merged or closed PR with finished work stays in Done/Merged when a fresh live reading says `working`. Unknown PR states follow [PR stage](#pr-stage).
 - **Failed:** the newest worker outcome is failed and no active worker state overrides it.
 - **Needs you:** an open worker question, an undated captain hold, a cached hold with `captain_actionable`, or a finished local ticket with an open PR in a project whose `data/projects.md` entry has no `+yolo` tag when a `done` status line names that PR and the ticket does not wait for phones. A ticket from another machine uses only its hold and question signals.
 - **Verifying:** a newest `paused` line with `[wait=job]` that has no `until` time or a future valid `until` time, or a fresh live `run-step` working state. The existing deadline handling stays.
 - **Paused:** an open hold with a future date, including the user's later answers, or a newest status line that is an ordinary `paused`. An ordinary paused status shows its future `until` time and reason on the ticket. A ticket with both a future hold date and an unresolved blocker stays Paused and shows both reasons. A future hold date takes priority over a phone wait. A current `paused` line with `[wait=phone]`, an `[at]` time, and an open PR qualifies for PR/CI and gets the `waiting for phones` mark. The `until` time on a `[wait=phone]` pause estimates the phone run, while the ticket hold date controls the Paused rule.
 - **Blocked:** a blocked status, a blocked hold, or unresolved blockers. For cached tickets, `unresolved_blocker_ids` name the real blockers; resolved blockers leave it Queued. The waiting reason is shown in plain words, with the name of the blocking ticket and a link when that ticket exists. Backlog hold text is decoded after the `fm-hold-v1:` prefix; UTF-8 text is decoded, and an undecodable value never appears as raw code.
-- **PR/CI:** an open pull request, also when its worker is active or queued, or when it waits for a phone or an automatic merge.
-- **Working:** a working status, summary state, endpoint state, or fresh live working state.
+- **PR/CI:** an open pull request, also when its worker is active or queued, or when it waits for a phone or an automatic merge, except a reopened ticket with a working status line after `done` or a fresh live reading newer than the last `done` line.
+- **Working:** a working status, including one after `done`, a summary state, endpoint state, or fresh live working state; on a finished open-PR ticket a fresh live reading counts only when it is newer than the last `done` line.
 - **Queued:** a Queued backlog item or a cached queued item with nothing stopping it.
 - **Other:** a ticket with no known stage facts, an unknown state, or an unmapped backlog section. It shows its reason.
 
@@ -133,7 +133,7 @@ The app reads `data/flight-recorder/live.json`, written by `scripts/live.mjs`. A
 - The task read time is less than 3 minutes old.
 - The live word is `working`. A `run-step` source word gives Verifying; another source word gives Working.
 
-All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary facts decide. An open question to the user (Needs you) always wins. A ticket that already shows Verifying keeps Verifying. A finished ticket with a PR keeps the PR rules. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each machine online or offline with its last contact, and each second mate's last activity from the newest known status or live time, or `not known` when there is none.
+All other live words (`paused`, `failed`, `done`, `unknown`, `parked`, `blocked`) change no column. The existing status, backlog, and summary facts decide. An open question to the user (Needs you) always wins. A ticket that already shows Verifying keeps Verifying. A finished ticket with an open PR reopens to Working, or to Verifying for a `run-step` source, only when its fresh live reading is newer than the last `done` line; an equal or older reading keeps the finished column. A finished ticket with a merged or closed PR stays in Done/Merged. A finished ticket without a `done` line keeps its finished column when it has a PR. When `live.json` is missing, old, or unreadable, the board works exactly as it does without live data, and an unreadable or malformed file reports its problem in Health. Health names a home whose link is down or whose last message is 3 minutes old. Fleet shows each machine online or offline with its last contact, and each second mate's last activity from the newest known status or live time, or `not known` when there is none.
 
 ### PR stage
 

@@ -46,7 +46,7 @@ test("the saved PR state decides between PR/CI and Done/Merged in every home", (
     "lantern-unknown-merged": "done",
     "lantern-unknown-backlog": "done",
     "lantern-two": "pr_ci",
-    "lantern-rework": "pr_ci",
+    "lantern-rework": "working",
     "lantern-held": "needs_you",
     "lantern-plain": "done",
     "lantern-ready": "done",
@@ -93,6 +93,7 @@ test("a second open PR keeps one continuous PR/CI bar after the first merge", ()
 
 test("a later status ends the PR/CI bar and keeps its own column", () => {
   assert.deepEqual(bar("lantern-rework"), [["working", at(4), at(3)], ["pr_ci", at(3), at(2)], ["working", at(2), NOW]]);
+  assert.equal(ticket("lantern-rework").stageSince, at(2));
   assert.deepEqual(bar("lantern-held"), [["working", at(4), at(3)], ["pr_ci", at(3), at(2)], ["needs_you", at(2), NOW]]);
 });
 
@@ -334,13 +335,13 @@ test("checks green closes legacy PR ready without a URL", async () => {
   }
 });
 
-test("an open PR reported in an earlier cycle keeps PR/CI through the next work or hold", async () => {
+test("an open PR reported in an earlier cycle keeps PR/CI through the next hold and returns to Working through the next work", async () => {
   const path = join(home, "state", "lantern-two.status");
   const original = await readFile(path, "utf8");
   const pr = (id) => `https://github.com/example-org/lantern/pull/${id}`;
   try {
     for (const [merged, laterReport, nextStatus, stage, stageSince] of [
-      [58, `done [at=${at(2)}]: PR ${pr(59)}\n`, "working", "pr_ci", null],
+      [58, `done [at=${at(2)}]: PR ${pr(59)}\n`, "working", "working", at(1)],
       [59, "", "blocked", "blocked", at(1)],
     ]) {
       await writeFile(path, [

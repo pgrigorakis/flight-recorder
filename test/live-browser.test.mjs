@@ -111,6 +111,7 @@ test("real hub and app move a ticket through every phase without reload and reco
   let server = null;
   try {
     const now = Math.floor(Date.now() / 1000);
+    const statusAt = now + 60;
     await mkdir(join(hubHome, "state"), { recursive: true });
     await mkdir(join(hubHome, "data", "flight-recorder"), { recursive: true });
     await mkdir(join(studioHome, "state"), { recursive: true });
@@ -256,16 +257,17 @@ try {
     const statusPath = join(hubHome, "state", "phase.status");
     const prPath = join(hubHome, "data", "flight-recorder", "pr-files.json");
 
-    await measure("working", () => appendFile(statusPath, `working [at=${now}]: implementing the change\n`), "Working");
+    await measure("working", () => appendFile(statusPath, `working [at=${statusAt}]: implementing the change\n`), "Working");
     await measure("verifying", async () => {
       await writeFile(controlFile, "working|run-step|checks running\n");
       await writeFile(join(hubHome, "state", "phase.meta"), "kind=ship\nharness=pi\nmodel=demo-phase\n");
-      await appendFile(statusPath, `working [at=${now + 1}]: checks started\n`);
+      await appendFile(statusPath, `working [at=${statusAt + 1}]: checks started\n`);
     }, "Verifying");
-    await measure("needs you", () => appendFile(statusPath, `needs-decision [key=hold-phase] [at=${now + 2}]: approve the demo\n`), "Needs you");
+    await measure("needs you", () => appendFile(statusPath, `needs-decision [key=hold-phase] [at=${statusAt + 2}]: approve the demo\n`), "Needs you");
     await measure("pr ci", async () => {
-      await appendFile(statusPath, `resolved [key=hold-phase] [at=${now + 3}]: approved\n`);
-      await appendFile(statusPath, `done [key=pr-phase] [at=${now + 4}]: PR ready: ${prUrl}\n`);
+      await writeFile(controlFile, "paused|pane|idle\n");
+      await appendFile(statusPath, `resolved [key=hold-phase] [at=${statusAt + 3}]: approved\n`);
+      await appendFile(statusPath, `done [key=pr-phase] [at=${statusAt + 4}]: PR ready: ${prUrl}\n`);
     }, "PR/CI");
     await measure("done", async () => {
       const merged = JSON.stringify({
@@ -276,7 +278,7 @@ try {
       const tmp = join(hubHome, "data", "flight-recorder", ".pr-files.tmp");
       await writeFile(tmp, merged);
       await rename(tmp, prPath);
-      await appendFile(statusPath, `done [key=merge-phase] [at=${now + 5}]: merged phase ${prUrl}\n`);
+      await appendFile(statusPath, `done [key=merge-phase] [at=${statusAt + 5}]: merged phase ${prUrl}\n`);
     }, "Done/Merged");
 
     const calls = await readFile(callsFile, "utf8").catch(() => "");
@@ -312,7 +314,7 @@ try {
       const rows = await childPids(hub.proc.pid);
       return rows.find((row) => row.command.includes(hubHome) && row.command.includes("input-type=module"))?.pid ?? null;
     }, "local source child", 4000, 50);
-    await appendFile(statusPath, `needs-decision [key=hold-drop] [at=${now + 6}]: check after the connection drop\n`);
+    await appendFile(statusPath, `needs-decision [key=hold-drop] [at=${statusAt + 6}]: check after the connection drop\n`);
     process.kill(localPid, "SIGKILL");
     await waitFor(() => axiEval(`() => {
       const local = document.querySelector('[data-machine="local"]');

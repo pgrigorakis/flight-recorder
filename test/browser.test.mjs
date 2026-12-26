@@ -1475,13 +1475,15 @@ test("the board keeps open PRs in PR/CI and the ticket detail explains closed an
           const column = [...document.querySelectorAll(".fr-col")].find((node) => node.querySelector(".fr-col__head")?.textContent.includes(label));
           return [...(column?.querySelectorAll("[data-ticket-card]") ?? [])].map((node) => decodeURIComponent(node.dataset.ticketCard).split("\\u0000").at(-1)).sort();
         };
-        return { prCi: inColumn("PR/CI"), done: inColumn("Done/Merged") };
+        return { prCi: inColumn("PR/CI"), working: inColumn("Working"), done: inColumn("Done/Merged") };
       }`), 10_000, `the board columns at ${viewport}`);
-      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-rework", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
+      assert.deepEqual(columns.prCi, ["lantern-open", "lantern-shelved", "lantern-two", "lantern-unknown", "moth-landed-open", "moth-open", "moth-unknown"]);
+      assert.deepEqual(columns.working, ["lantern-rework"]);
       assert.deepEqual(columns.done, ["lantern-closed", "lantern-merged", "lantern-merged-untimed", "lantern-plain", "lantern-ready", "lantern-unknown-backlog", "lantern-unknown-merged", "moth-landed-closed", "moth-landed-unknown"]);
 
       for (const [name, stage, note, bar, end] of [
         ["lantern-open", "PR/CI", null, ["Working", "PR/CI"], "now"],
+        ["lantern-rework", "Working", null, ["Working", "PR/CI", "Working"], "now"],
         ["lantern-merged", "Done/Merged", null, ["Working", "PR/CI"], null],
         ["lantern-closed", "Done/Merged", "The PR was closed without a merge.", ["Working"], null],
         ["lantern-unknown", "PR/CI", "The PR state is not known.", ["Working", "PR/CI"], "now"],
