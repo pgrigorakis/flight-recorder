@@ -321,36 +321,64 @@ async function finishedHome(statusLines, options = {}) {
   return { home, url };
 }
 
+test("current copied status clears a landed summary when work resumes on an open PR", async () => {
+  const home = await tempDir("fr-summary-reopen-");
+  const url = "https://github.com/example-org/demo/pull/7";
+  const historyPath = join(home, "data", "flight-recorder", "history", "relay", "state", "ticket.status");
+  try {
+    await writeFileAt(join(home, "state", "secondmate-summary-cache", "relay.json"), JSON.stringify({
+      schema: "fm-secondmate-home-summary.v1",
+      home: "homes/relay",
+      generated_epoch: NOW - 75,
+      valid: true,
+      landed: [{ id: "ticket" }],
+    }));
+    await writeFileAt(join(home, "data", "flight-recorder", "pr-files.json"), JSON.stringify({
+      version: 1,
+      updated_at: NOW,
+      prs: [{ url, measured: true, state: "open", head: "a1b2c3", read_at: NOW, files: ["src/app.js"] }],
+    }));
+    await writeFileAt(historyPath, `done [at=${NOW - 100}]: PR ready: ${url}\nworking [at=${NOW - 90}]: previous follow-up\n`);
+    const scanTicket = async () => {
+      const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+      return snap.tasks.find((item) => item.home === "homes/relay" && item.name === "ticket");
+    };
+    assert.equal((await scanTicket()).stage, "pr_ci");
+    await appendFile(historyPath, `working [at=${NOW - 50}]: current follow-up\n`);
+    assert.equal((await scanTicket()).stage, "working");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("a fresh live working reading newer than the done line reopens a finished ticket with an open PR", async () => {
   const url = "https://github.com/example-org/demo/pull/7";
   const { home } = await finishedHome(`working [at=${NOW - 300}]: work started\ndone [at=${NOW - 100}]: PR ready: ${url}\n`);
   try {
-    await writeFileAt(join(home, LIVE_REL), liveDoc({
-      local: {
-        connected: true,
-        lastMessageAt: NOW - 5,
-        tasks: { ticket: { state: "working", source: "pane", detail: "fixing checks", readAt: NOW - 50 } },
-      },
-    }));
-    let snap = await createHomeStore({ home, nowRef: NOW }).scan();
-    let task = snap.tasks.find((item) => item.name === "ticket");
-    assert.equal(task.stage, "working");
-    assert.equal(task.stageLabel, "Working");
-    assert.equal(task.stageSince, NOW - 50);
-    assert.equal(task.endedAt, null);
-
-    for (const readAt of [NOW - 120, NOW - 100]) {
+    const scanWithReading = async (readAt, state = "working") => {
       await writeFileAt(join(home, LIVE_REL), liveDoc({
         local: {
           connected: true,
           lastMessageAt: NOW - 5,
-          tasks: { ticket: { state: "working", source: "pane", detail: "still busy", readAt } },
+          tasks: { ticket: { state, source: "pane", detail: "worker state", readAt } },
         },
       }));
-      snap = await createHomeStore({ home, nowRef: NOW }).scan();
-      task = snap.tasks.find((item) => item.name === "ticket");
+      const snap = await createHomeStore({ home, nowRef: NOW }).scan();
+      return snap.tasks.find((item) => item.name === "ticket");
+    };
+    for (const readAt of [NOW - 50, NOW - 25]) {
+      const task = await scanWithReading(readAt);
+      assert.equal(task.stage, "working");
+      assert.equal(task.stageLabel, "Working");
+      assert.equal(task.stageSince, null);
+      assert.equal(task.endedAt, null);
+    }
+
+    for (const readAt of [NOW - 120, NOW - 100]) {
+      const task = await scanWithReading(readAt);
       assert.equal(task.stage, "pr_ci", `readAt ${readAt} is not newer than the done line`);
     }
+    assert.equal((await scanWithReading(NOW - 10, "paused")).stage, "pr_ci");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
