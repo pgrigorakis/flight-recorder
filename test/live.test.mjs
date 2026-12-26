@@ -390,10 +390,11 @@ test("a fresh live working reading newer than the done line reopens a finished t
 
 test("an old live reading or a disconnected source keeps a finished ticket in PR/CI", async () => {
   const url = "https://github.com/example-org/demo/pull/7";
-  const { home } = await finishedHome(`working [at=${NOW - 300}]: work started\ndone [at=${NOW - 100}]: PR ready: ${url}\n`);
+  const { home } = await finishedHome(`working [at=${NOW - 300}]: work started\ndone [at=${NOW - 250}]: PR ready: ${url}\n`);
   try {
     const cases = [
       {
+        reason: "expired worker reading",
         doc: liveDoc({
           local: {
             connected: true,
@@ -403,6 +404,7 @@ test("an old live reading or a disconnected source keeps a finished ticket in PR
         }),
       },
       {
+        reason: "disconnected source",
         doc: liveDoc({
           local: {
             connected: false,
@@ -412,6 +414,7 @@ test("an old live reading or a disconnected source keeps a finished ticket in PR
         }),
       },
       {
+        reason: "expired source heartbeat",
         doc: liveDoc({
           local: {
             connected: true,
@@ -421,10 +424,10 @@ test("an old live reading or a disconnected source keeps a finished ticket in PR
         }),
       },
     ];
-    for (const { doc } of cases) {
+    for (const { reason, doc } of cases) {
       await writeFileAt(join(home, LIVE_REL), doc);
       const task = (await createHomeStore({ home, nowRef: NOW }).scan()).tasks.find((item) => item.name === "ticket");
-      assert.equal(task.stage, "pr_ci");
+      assert.equal(task.stage, "pr_ci", reason);
     }
   } finally {
     await rm(home, { recursive: true, force: true });
