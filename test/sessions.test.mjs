@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -434,17 +434,12 @@ test("sessions save reports the path and reason when --home cannot be read", asy
   const root = await mkdtemp(join(tmpdir(), "fr-sessions-unreadable-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const blocked = join(root, "blocked");
-  await mkdir(blocked);
-  await chmod(blocked, 0o000);
-  try {
-    const result = runSave(join(blocked, "home"), "machine-a", "");
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /--home cannot be read/);
-    assert.ok(result.stderr.includes(join(blocked, "home")), "the message names the path");
-    assert.match(result.stderr, /permission denied/);
-  } finally {
-    await chmod(blocked, 0o700);
-  }
+  await symlink("blocked", blocked);
+  const result = runSave(blocked, "machine-a", "");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--home cannot be read/);
+  assert.ok(result.stderr.includes(blocked), "the message names the path");
+  assert.match(result.stderr, /ELOOP/);
 });
 
 test("saved session counts reach Insights, group workers across machines, and appear in Health", async (t) => {

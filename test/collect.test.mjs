@@ -70,10 +70,10 @@ async function makeWorkspace() {
   return { root, home, bin, stub: join(root, "stub.json"), log: join(root, "gh.log") };
 }
 
-async function runCollect(workspace, now, config) {
+async function runCollect(workspace, now, config, nodeArgs = []) {
   await writeFile(workspace.stub, JSON.stringify(config));
   await writeFile(workspace.log, "");
-  const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", workspace.home, "--now", String(now)], {
+  const result = spawnSync(process.execPath, [...nodeArgs, COLLECT_PATH, "--home", workspace.home, "--now", String(now)], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -649,6 +649,7 @@ test("dashboard and collector skip linked history directories", async (t) => {
   }
   const collected = await runCollect(workspace, 1000, {});
   assert.equal(collected.status, 0, collected.stderr);
+  assert.equal(collected.stderr, "");
   assert.deepEqual((await readSaved(home, "pr-files.json")).prs, []);
   const snapshot = await createHomeStore({ home, nowRef: 1000 }).scan();
   const ticket = snapshot.tasks.find(({ name }) => name === "copied");
@@ -660,19 +661,46 @@ test("dashboard and collector skip linked history directories", async (t) => {
   }
 });
 
+test("collector reports archive access failures and still writes PRs from readable archives", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const history = "data/flight-recorder/history";
+  const failures = [
+    ["readdir", `${history}/moth/state`, "EACCES"],
+    ["lstat", `${history}/moth/data/metadata/status.log`, "EPERM"],
+    ["readFile", `${history}/moth/data/content/status.log`, "EISDIR"],
+  ];
+  const url = "https://github.com/example-org/lantern/pull/81";
+  await put(home, `${history}/moth/state/ignored.status`, "done [at=200]: done\n");
+  for (const [, file] of failures.slice(1)) await put(home, file, "done [at=200]: done\n");
+  await put(home, `${history}/moth/data/readable/status.log`, `done [at=200]: PR ${url}\n`);
+  const hook = `import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+for (const [method, path, code] of ${JSON.stringify(failures.map(([method, path, code]) => [method, join(home, path), code]))}) {
+  const original = fsp[method];
+  fsp[method] = async (target, ...args) => {
+    if (target === path) throw Object.assign(new Error(\`injected \${code}\`), { code });
+    return original(target, ...args);
+  };
+}
+syncBuiltinESMExports();`;
+  const result = await runCollect(workspace, 1000, {}, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`]);
+  assert.equal(result.status, 0, result.stderr);
+  for (const [, path, code] of failures) {
+    assert.ok(result.stderr.split("\n").some((line) => line.includes(join(home, path)) && line.includes(`injected ${code}`)), result.stderr);
+  }
+  assert.deepEqual((await readSaved(home, "pr-files.json")).prs.map((pr) => pr.url), [url]);
+});
+
 test("collector reports the path and reason when --home cannot be read", async (t) => {
   const workspace = await makeWorkspace();
   t.after(() => rm(workspace.root, { recursive: true, force: true }));
   const blocked = join(workspace.root, "blocked");
-  await mkdir(blocked);
-  await chmod(blocked, 0o000);
-  try {
-    const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", join(blocked, "home"), "--now", "1000"], { encoding: "utf8", timeout: 30_000 });
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /--home cannot be read/);
-    assert.ok(result.stderr.includes(join(blocked, "home")), "the message names the path");
-    assert.match(result.stderr, /permission denied/);
-  } finally {
-    await chmod(blocked, 0o700);
-  }
+  await symlink("blocked", blocked);
+  const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", blocked, "--now", "1000"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--home cannot be read/);
+  assert.ok(result.stderr.includes(blocked), "the message names the path");
+  assert.match(result.stderr, /ELOOP/);
 });

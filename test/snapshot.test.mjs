@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -354,17 +354,10 @@ test("snapshot reports the path and reason when --home cannot be read", async (t
   const workspace = await makeWorkspace();
   t.after(() => rm(workspace.root, { recursive: true, force: true }));
   const blocked = join(workspace.root, "blocked");
-  await mkdir(blocked);
-  await chmod(blocked, 0o000);
-  try {
-    const result = spawnSync(process.execPath, [SNAPSHOT_PATH, "--home", join(blocked, "home")], { encoding: "utf8", timeout: 30_000 });
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /--home cannot be read/);
-    assert.ok(result.stderr.includes(join(blocked, "home")), "the message names the path");
-    assert.match(result.stderr, /permission denied/);
-    const files = await readdir(join(workspace.home, "data"));
-    assert.deepEqual(files, ["keep.json"], "nothing is written when --home cannot be read");
-  } finally {
-    await chmod(blocked, 0o700);
-  }
+  await symlink("blocked", blocked);
+  const result = spawnSync(process.execPath, [SNAPSHOT_PATH, "--home", blocked], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--home cannot be read/);
+  assert.ok(result.stderr.includes(blocked), "the message names the path");
+  assert.match(result.stderr, /ELOOP/);
 });

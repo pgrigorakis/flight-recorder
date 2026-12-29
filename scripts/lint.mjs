@@ -45,224 +45,204 @@ function regexAllowedAt(prevChars) {
   return word !== null && REGEX_PRECEDERS.has(word[0]);
 }
 
-function scanComments(text) {
-  const hits = [];
+function scanSource(text) {
+  const comments = [];
+  const code = text.split("");
+  const templates = [];
   let i = 0;
   let line = 1;
   let prevChars = "";
-  const stack = [];
-  const n = text.length;
-  const bump = () => {
-    if (text[i] === "\n") line += 1;
+  const lineBreak = /[\r\n\u2028\u2029]/;
+  const bump = (mask = false) => {
+    const char = text[i];
+    if (mask && !lineBreak.test(char)) code[i] = " ";
+    if (lineBreak.test(char) && !(char === "\r" && text[i + 1] === "\n")) line += 1;
     i += 1;
   };
-  while (i < n) {
+
+  while (i < text.length) {
     const c = text[i];
-    const next = i + 1 < n ? text[i + 1] : "";
-    if (stack[stack.length - 1] === "template") {
+    const next = text[i + 1];
+    const template = templates.at(-1);
+    if (template?.depth === 0) {
       if (c === "\\") {
+        bump(true);
+        if (i < text.length) bump(true);
+      } else if (c === "$" && next === "{") {
+        template.depth = 1;
+        prevChars = "{";
         bump();
         bump();
-        continue;
+      } else if (c === "`") {
+        templates.pop();
+        prevChars = '"';
+        bump();
+      } else {
+        bump(true);
       }
-      if (c === "`") {
-        stack.pop();
-        bump();
-        continue;
-      }
-      if (c === "$" && next === "{") {
-        stack.push("interp");
-        prevChars += "${";
-        bump();
-        bump();
-        continue;
-      }
-      prevChars += c;
-      bump();
       continue;
     }
-    if (stack[stack.length - 1] === "interp") {
-      if (c === "}") {
-        stack.pop();
-        prevChars += "}";
-        bump();
-        continue;
-      }
-      if (c === "`") {
-        stack.push("template");
-        prevChars += "`";
-        bump();
-        continue;
-      }
-      if (c === "'" || c === '"') {
-        const quote = c;
-        prevChars += c;
-        bump();
-        while (i < n && text[i] !== quote) {
-          if (text[i] === "\\") {
-            prevChars += text[i];
-            bump();
-          }
-          if (i < n) {
-            prevChars += text[i];
-            bump();
-          }
-        }
-        if (i < n) {
-          prevChars += text[i];
-          bump();
-        }
-        continue;
-      }
+
+    if (i === 0 && text.startsWith("#!")) {
+      while (i < text.length && !lineBreak.test(text[i])) bump(true);
+      continue;
     }
     if (c === "/" && next === "/") {
-      hits.push({ line, kind: "line comment" });
-      while (i < n && text[i] !== "\n") bump();
+      comments.push({ line, kind: "line comment" });
+      while (i < text.length && !lineBreak.test(text[i])) bump(true);
       continue;
     }
     if (c === "/" && next === "*") {
-      hits.push({ line, kind: "block comment" });
-      bump();
-      bump();
-      while (i < n && !(text[i] === "*" && i + 1 < n && text[i + 1] === "/")) bump();
-      if (i < n) {
-        bump();
-        bump();
+      comments.push({ line, kind: "block comment" });
+      bump(true);
+      bump(true);
+      while (i < text.length && !text.startsWith("*/", i)) bump(true);
+      if (i < text.length) {
+        bump(true);
+        bump(true);
       }
       continue;
     }
-    if (c === "'" || c === '"' || c === "`") {
-      const quote = c;
-      prevChars += c;
+    if (c === "'" || c === '"') {
       bump();
-      while (i < n && text[i] !== quote) {
-        if (text[i] === "\\") {
-          prevChars += text[i];
-          bump();
-        }
-        if (i < n && text[i] !== "\n") {
-          prevChars += text[i];
-          bump();
-        } else if (i < n) break;
+      while (i < text.length && text[i] !== c) {
+        if (text[i] === "\\") bump(true);
+        if (i < text.length) bump(true);
       }
-      if (i < n && text[i] === quote) {
-        prevChars += quote;
-        bump();
-      }
+      if (i < text.length) bump();
+      prevChars = c;
+      continue;
+    }
+    if (c === "`") {
+      templates.push({ depth: 0 });
+      bump();
       continue;
     }
     if (c === "/" && regexAllowedAt(prevChars)) {
-      prevChars += c;
-      bump();
+      const start = i;
+      const startLine = line;
       let inClass = false;
       let closed = false;
-      while (i < n && text[i] !== "\n") {
+      bump(true);
+      while (i < text.length && !lineBreak.test(text[i])) {
         if (text[i] === "\\") {
-          prevChars += text[i];
-          bump();
-          if (i < n) {
-            prevChars += text[i];
-            bump();
-          }
+          bump(true);
+          if (i < text.length) bump(true);
           continue;
         }
         if (text[i] === "[") inClass = true;
         if (text[i] === "]") inClass = false;
         if (text[i] === "/" && !inClass) {
-          prevChars += text[i];
-          bump();
+          bump(true);
           closed = true;
           break;
         }
-        prevChars += text[i];
-        bump();
+        bump(true);
       }
-      if (!closed) hits.push({ line, kind: "unterminated regex literal?" });
-      while (i < n && /[a-z]/.test(text[i])) {
-        prevChars += text[i];
-        bump();
-      }
+      if (!closed) comments.push({ line: startLine, kind: "unterminated regex literal?" });
+      while (i < text.length && /[a-z]/.test(text[i])) bump(true);
+      code[start] = "@";
+      prevChars = "@";
       continue;
     }
-    if (c === "\n") {
-      prevChars = "\n";
-      line += 1;
-      i += 1;
-      continue;
-    }
-    prevChars += c;
+    if (template && c === "{") template.depth += 1;
+    if (template && c === "}") template.depth -= 1;
+    prevChars = lineBreak.test(c) ? "\n" : prevChars + c;
     bump();
   }
-  return hits;
+  return { comments, code: code.join("") };
 }
 
-const CONSTANT_RESULT = /^(?:null|undefined|true|false|void 0|-?(?:0|[1-9]\d*)(?:\.\d+)?|""|''|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{\s*\}|\[\s*\])$/;
-const CATCH_ARROW = /\.catch\(\s*(?:async\s+)?(?:\(\s*\)|\(\s*[A-Za-z_$][\w$]*\s*\)|[A-Za-z_$][\w$]*)\s*=>/g;
-const EMPTY_CATCH = /(^|[^.\w$])catch\s*(?:\(([^)]*)\))?\s*\{\s*\}/g;
-const RETURN_CONSTANT = /^\{\s*return\s+([\s\S]+?)\s*;?\s*\}$/;
+function scanComments(text) {
+  return scanSource(text).comments;
+}
 
-function stripOuterParentheses(body) {
-  let current = body.trim();
-  while (current.startsWith("(") && current.endsWith(")")) {
-    let depth = 0;
-    let closesAtEnd = false;
-    for (let index = 0; index < current.length; index += 1) {
-      if (current[index] === "(") depth += 1;
-      else if (current[index] === ")") {
-        depth -= 1;
-        if (depth === 0) closesAtEnd = index === current.length - 1;
+const CONSTANT_RESULT = /^(?:null|undefined|true|false|void\s+0|-?(?:0|[1-9]\d*)(?:\.\d+)?|"\s*"|'\s*'|\{\s*\}|\[\s*\])$/;
+const SINGLE_RETURN = /^return\b(?:[^\S\r\n\u2028\u2029]*)([\s\S]*?)\s*;?$/;
+const SINGLE_JUMP = /^(break|continue)(?:[^\S\r\n\u2028\u2029]+[A-Za-z_$][\w$]*)?\s*;?$/;
+
+function matchingClose(code, start, open, close) {
+  let depth = 1;
+  for (let index = start + 1; index < code.length; index += 1) {
+    if (code[index] === open) depth += 1;
+    if (code[index] === close && --depth === 0) return index;
+  }
+  return -1;
+}
+
+function isConstant(expression) {
+  let value = expression.trim();
+  while (value.startsWith("(") && matchingClose(value, 0, "(", ")") === value.length - 1) {
+    value = value.slice(1, -1).trim();
+  }
+  return CONSTANT_RESULT.test(value);
+}
+
+function catchBlockKind(body) {
+  const statement = body.trim();
+  if (statement === "") return "empty catch block";
+  const jump = SINGLE_JUMP.exec(statement);
+  if (jump) return "catch block only executes " + jump[1];
+  const returned = SINGLE_RETURN.exec(statement);
+  if (returned && (returned[1] === "" || (!/^[\r\n\u2028\u2029]/.test(returned[1]) && isConstant(returned[1])))) {
+    return "catch block returns a constant";
+  }
+  return null;
+}
+
+function callbackBody(callback) {
+  const func = /^(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*(?=\()/.exec(callback);
+  const head = func ? func[0] : /^(?:async\s+(?!=>))?/.exec(callback)[0];
+  const params = head.length;
+  const end = callback[params] === "("
+    ? matchingClose(callback, params, "(", ")")
+    : params + (/^[A-Za-z_$][\w$]*/.exec(callback.slice(params))?.[0].length ?? 0) - 1;
+  if (end < params) return null;
+  const tail = callback.slice(end + 1).trimStart();
+  if (func) return tail;
+  return tail.startsWith("=>") ? tail.slice(2).trimStart() : null;
+}
+
+function scanSwallowedErrors(code) {
+  const hits = [];
+  for (const match of code.matchAll(/\btry\s*\{|\.\s*catch\s*(?:\?\.\s*)?\(/g)) {
+    const opening = match.index + match[0].length - 1;
+    let index = match.index;
+    let kind = null;
+    if (code[opening] === "{") {
+      const afterTry = matchingClose(code, opening, "{", "}") + 1;
+      const caught = /^\s*catch\s*(?=[({])/.exec(code.slice(afterTry));
+      if (!caught) continue;
+      let block = afterTry + caught[0].length;
+      if (code[block] === "(") {
+        const afterParam = matchingClose(code, block, "(", ")") + 1;
+        block = afterParam + /^\s*/.exec(code.slice(afterParam))[0].length;
+      }
+      const closing = matchingClose(code, block, "{", "}");
+      if (closing < 0) continue;
+      index = afterTry + caught[0].indexOf("catch");
+      kind = catchBlockKind(code.slice(block + 1, closing));
+    } else {
+      const closing = matchingClose(code, opening, "(", ")");
+      if (closing < 0) continue;
+      const callback = code.slice(opening + 1, closing).trim().replace(/,\s*$/, "");
+      const body = callbackBody(callback);
+      if (body === null) continue;
+      index += match[0].indexOf("catch");
+      if (body.startsWith("{")) {
+        const end = matchingClose(body, 0, "{", "}");
+        if (end === body.length - 1) kind = catchBlockKind(body.slice(1, end));
+      } else if (isConstant(body)) {
+        kind = "catch handler returns a constant";
       }
     }
-    if (!closesAtEnd) break;
-    current = current.slice(1, -1).trim();
+    if (kind) hits.push({ line: code.slice(0, index).split(/\r\n|[\n\r\u2028\u2029]/).length, kind });
   }
-  return current;
-}
-
-function constantResult(body) {
-  const inner = stripOuterParentheses(body);
-  if (CONSTANT_RESULT.test(inner)) return inner;
-  const returned = RETURN_CONSTANT.exec(inner);
-  if (returned) {
-    const value = stripOuterParentheses(returned[1]);
-    if (CONSTANT_RESULT.test(value)) return value;
-  }
-  return null;
-}
-
-function arrowBody(text, bodyStart) {
-  let depth = 1;
-  for (let index = bodyStart; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === "(") depth += 1;
-    else if (char === ")") {
-      depth -= 1;
-      if (depth === 0) return text.slice(bodyStart, index);
-    }
-  }
-  return null;
-}
-
-function scanSwallowedErrors(text) {
-  const hits = [];
-  const lineOf = (index) => text.slice(0, index).split("\n").length;
-  for (const match of text.matchAll(CATCH_ARROW)) {
-    const body = arrowBody(text, match.index + match[0].length);
-    if (body === null) continue;
-    const constant = constantResult(body);
-    if (constant !== null) {
-      hits.push({ line: lineOf(match.index + match[0].indexOf("catch")), kind: `catch handler returns constant (${constant})` });
-    }
-  }
-  for (const match of text.matchAll(EMPTY_CATCH)) {
-    hits.push({ line: lineOf(match.index + match[0].indexOf("catch")), kind: "empty catch block" });
-  }
-  hits.sort((a, b) => a.line - b.line);
-  return hits;
+  return hits.sort((a, b) => a.line - b.line);
 }
 
 function isProductionSource(rel) {
-  return rel === "server.mjs" || rel.startsWith("lib/") || rel.startsWith("scripts/");
+  return rel === "server.mjs" || rel === "public/app.js" || rel.startsWith("lib/") || rel.startsWith("scripts/");
 }
 
 function check(file) {
@@ -273,11 +253,12 @@ function check(file) {
     return;
   }
   const text = readFileSync(file, "utf8");
-  for (const hit of scanComments(text)) {
+  const { comments, code } = scanSource(text);
+  for (const hit of comments) {
     findings.push({ file: rel, rule: "no-comments", detail: `line ${hit.line}: ${hit.kind}` });
   }
   if (isProductionSource(rel)) {
-    for (const hit of scanSwallowedErrors(text)) {
+    for (const hit of scanSwallowedErrors(code)) {
       findings.push({ file: rel, rule: "no-swallowed-errors", detail: `line ${hit.line}: ${hit.kind}` });
     }
   }
@@ -286,7 +267,7 @@ function check(file) {
   }
 }
 
-export { scanComments, scanSwallowedErrors };
+export { scanComments };
 
 function run() {
   walk(ROOT);
