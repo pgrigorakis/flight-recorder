@@ -650,6 +650,51 @@ test("store emits changes when live.json and history files are replaced by renam
   }
 });
 
+test("the store keeps a replacement missed by watchers during the initial scan", async (t) => {
+  const home = await tempDir("fr-watch-startup-");
+  const statusPath = join(home, "state", "startup.status");
+  const staged = join(home, ".startup.tmp");
+  await writeFileAt(statusPath, `working [at=${NOW - 20}]: original status\n`);
+  await writeFile(staged, `paused [at=${NOW - 10}]: replacement status\n`);
+
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let catchUp;
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms !== 250) return realSetTimeout(fn, ms, ...args);
+    catchUp = fn;
+  });
+  const watch = t.mock.method(fs, "watch", () => ({ on() {}, close() {} }));
+  const realReadFile = fs.promises.readFile;
+  let replaced = false;
+  const read = t.mock.method(fs.promises, "readFile", async (path, ...args) => {
+    const text = await realReadFile(path, ...args);
+    if (path === statusPath && !replaced) {
+      replaced = true;
+      await rename(staged, statusPath);
+      await catchUp?.();
+    }
+    return text;
+  });
+  syncBuiltinESMExports();
+
+  let controller;
+  try {
+    const published = [];
+    controller = await createHomeStore({ home, nowRef: NOW }).start((snapshot) => published.push(snapshot));
+    const statusText = (snapshot) => snapshot.tasks.find((task) => task.name === "startup")?.lastEvent?.text;
+    assert.match(statusText(controller.snapshot), /replacement status/);
+    assert.equal(published.length, 1);
+    assert.match(statusText(published[0]), /replacement status/);
+  } finally {
+    controller?.stop();
+    read.mock.restore();
+    watch.mock.restore();
+    syncBuiltinESMExports();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("the store finds a history file written during watcher attachment", async (t) => {
   const home = await tempDir("fr-watch-attachment-");
   const historyDir = join(home, "data", "flight-recorder", "history", "kestrel", "state");
