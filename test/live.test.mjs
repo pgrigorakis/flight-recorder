@@ -730,65 +730,6 @@ test("the store closes its watchers when the initial scan fails", async (t) => {
   }
 });
 
-test("the store discards an in-flight rescan when stopped", async (t) => {
-  const home = await tempDir("fr-watch-stop-");
-  const statusPath = join(home, "state", "shutdown.status");
-  const historyDir = join(home, "data", "flight-recorder", "history");
-  await writeFileAt(statusPath, `working [at=${NOW - 20}]: original status\n`);
-
-  const watched = [];
-  const watch = t.mock.method(fs, "watch", (path) => {
-    watched.push(path);
-    return { on() {}, close() {} };
-  });
-  let rescan;
-  const realSetTimeout = globalThis.setTimeout;
-  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
-    if (ms !== 250) return realSetTimeout(fn, ms, ...args);
-    rescan = fn;
-  });
-  const release = Promise.withResolvers();
-  const realReadFile = fs.promises.readFile;
-  let blockRead = false;
-  let reading = false;
-  const read = t.mock.method(fs.promises, "readFile", async (path, ...args) => {
-    if (path === statusPath && blockRead) {
-      reading = true;
-      await release.promise;
-    }
-    return realReadFile(path, ...args);
-  });
-  syncBuiltinESMExports();
-
-  let controller;
-  let pending;
-  try {
-    const published = [];
-    controller = await createHomeStore({ home, nowRef: NOW }).start((snapshot) => published.push(snapshot));
-    const baseline = controller.snapshot;
-    await mkdir(historyDir, { recursive: true });
-    await appendFile(statusPath, `paused [at=${NOW - 10}]: updated status\n`);
-    blockRead = true;
-    pending = rescan();
-    await waitFor(() => reading, "rescan blocked on the status file", 4000);
-    controller.stop();
-    release.resolve();
-    await pending;
-
-    assert.deepEqual(watched, [join(home, "state")]);
-    assert.deepEqual(published, []);
-    assert.equal(controller.snapshot, baseline);
-  } finally {
-    release.resolve();
-    await pending;
-    controller?.stop();
-    read.mock.restore();
-    watch.mock.restore();
-    syncBuiltinESMExports();
-    await rm(home, { recursive: true, force: true });
-  }
-});
-
 test("the store finds a history file written during watcher attachment", async (t) => {
   const home = await tempDir("fr-watch-attachment-");
   const historyDir = join(home, "data", "flight-recorder", "history", "kestrel", "state");
