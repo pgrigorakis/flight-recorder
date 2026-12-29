@@ -242,7 +242,7 @@ function scanSwallowedErrors(code) {
 }
 
 function isProductionSource(rel) {
-  return rel === "server.mjs" || rel === "public/app.js" || rel.startsWith("lib/") || rel.startsWith("scripts/");
+  return rel === "server.mjs" || rel.startsWith("public/") || rel.startsWith("lib/") || rel.startsWith("scripts/");
 }
 
 function check(file) {

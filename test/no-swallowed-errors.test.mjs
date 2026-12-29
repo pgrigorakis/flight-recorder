@@ -48,6 +48,7 @@ test("lint rejects unconditional swallowed errors in production files", async (t
       "try { read(); } catch (error) {\n}",
       "const value = `ready: ${{ data: read().catch(() => null) }.data}`;",
     ],
+    "public/views/history.js": ["export function readHistory() { try { read(); } catch {} }"],
     "server.mjs": ["await read().catch(() => null);"],
     "scripts/read.mjs": [
       "await read().catch(function () {});",
@@ -59,10 +60,11 @@ test("lint rejects unconditional swallowed errors in production files", async (t
   ));
   assert.equal(result.status, 1, result.stderr);
   const diagnostics = result.stderr.trim().split("\n");
-  assert.equal(diagnostics.length, 20, result.stderr);
+  assert.equal(diagnostics.length, 21, result.stderr);
   for (const [file, lines] of Object.entries({
     "lib/reads.mjs": [1, 2, 3, 4, 5, 6, 7, 8, 9, 11],
     "public/app.js": [1, 2, 3, 4, 5, 7],
+    "public/views/history.js": [1],
     "server.mjs": [1],
     "scripts/read.mjs": [1, 2],
   })) {
