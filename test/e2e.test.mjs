@@ -1,6 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, stat, rm, appendFile, writeFile, unlink, rename, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -72,8 +73,8 @@ async function waitForListening(proc) {
   });
 }
 
-async function getJson(path) {
-  const res = await fetch(`${baseUrl}${path}`, { signal: AbortSignal.timeout(5000) });
+async function getJson(path, base = baseUrl, signal = AbortSignal.timeout(5000)) {
+  const res = await fetch(`${base}${path}`, { signal });
   return { status: res.status, body: await res.json() };
 }
 
@@ -614,32 +615,37 @@ test("appending a status line triggers a live SSE update and a refold", async ()
 
 async function waitForChangeEvent(base = baseUrl) {
   const controller = new AbortController();
-  let markConnected;
-  const connected = new Promise((resolve) => {
-    markConnected = resolve;
-  });
-  const ssePromise = (async () => {
-    const res = await fetch(`${base}/api/events`, { signal: controller.signal });
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    await reader.read();
-    markConnected();
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return false;
-      buf += decoder.decode(value, { stream: true });
-      if (buf.includes("event: change")) return true;
-    }
-  })();
-  await connected;
-  const settled = ssePromise.catch(() => false);
+  const res = await fetch(`${base}/api/events`, { signal: controller.signal });
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
   return {
-    async changed() {
-      const timeout = new Promise((resolve) => setTimeout(() => resolve("timeout"), 8000));
-      const result = await Promise.race([settled, timeout]);
-      controller.abort();
-      return result;
+    async changed(matches) {
+      async function readChanges() {
+        let buf = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return false;
+          buf += decoder.decode(value, { stream: true });
+          let end;
+          while ((end = buf.indexOf("\n\n")) !== -1) {
+            const event = buf.slice(0, end);
+            buf = buf.slice(end + 2);
+            if (!event.startsWith("event: change\n")) continue;
+            if (!matches) return true;
+            const { body } = await getJson("/api/snapshot", base, controller.signal);
+            if (matches(body)) return true;
+          }
+        }
+      }
+
+      let timer;
+      const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve("timeout"), 8000); });
+      try {
+        return await Promise.race([readChanges(), timeout]);
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+      }
     },
   };
 }
@@ -647,10 +653,12 @@ async function waitForChangeEvent(base = baseUrl) {
 test("adding slot-capacity and quota files triggers a live SSE update", async () => {
   const slotPath = join(tmpHome, "data", "slots-live-test.json");
   const quotaPath = join(tmpHome, "data", "quota-live-test.json");
+  const hasSlots = (snap) => snap.fleet.slots?.caps.some((cap) => cap.provider === "LiveQwen");
+  const hasQuota = (snap) => snap.quota.providers.some((provider) => provider.provider === "LiveQwen");
   try {
     const slotsWatch = await waitForChangeEvent();
     await writeFile(slotPath, JSON.stringify({ hosts: [{ name: "test-host", role: "runner" }], caps: [{ provider: "LiveQwen", slots: 2, in_use: 0 }] }));
-    assert.equal(await slotsWatch.changed(), true, "SSE change event arrives after adding a slot file");
+    assert.equal(await slotsWatch.changed(hasSlots), true, "SSE change event arrives after adding a slot file");
     const afterSlots = await getJson("/api/snapshot");
     assert.equal(afterSlots.body.fleet.slots.caps[0].provider, "LiveQwen");
 
@@ -661,14 +669,15 @@ test("adding slot-capacity and quota files triggers a live SSE update", async ()
         providers: [{ provider: "LiveQwen", window: "1h", since: "2026-12-21T23:00:00Z", resets_at: "2026-12-22T00:00:00Z", used: 1, limit: 10, unit: "requests" }],
       }),
     );
-    assert.equal(await quotaWatch.changed(), true, "SSE change event arrives after adding a quota file");
+    assert.equal(await quotaWatch.changed(hasQuota), true, "SSE change event arrives after adding a quota file");
     const afterQuota = await getJson("/api/snapshot");
     assert.equal(afterQuota.body.quota.available, true);
     assert.equal(afterQuota.body.quota.providers[0].provider, "LiveQwen");
   } finally {
     const removal = await waitForChangeEvent();
     await Promise.all([unlink(slotPath).catch(() => {}), unlink(quotaPath).catch(() => {})]);
-    assert.equal(await removal.changed(), true, "SSE change event arrives after removing the slot and quota files");
+    assert.equal(await removal.changed((snap) => !hasSlots(snap) && !hasQuota(snap)), true,
+      "SSE change event arrives after removing the slot and quota files");
   }
 });
 
@@ -709,21 +718,30 @@ test("the server reports the path and reason when --home cannot be read", async 
   assert.match(result.stderr, /ELOOP/);
 });
 
+function betaLastEventMatches(pattern) {
+  return (snap) => pattern.test(snap.tasks.find((task) => task.name === "kite-beta")?.lastEvent?.text ?? "");
+}
+
 test("a replaced status file triggers a live SSE update", async () => {
   const statusPath = join(tmpHome, "state", "kite-beta.status");
   const tempPath = join(tmpHome, "state", ".kite-beta.status.tmp");
   const original = await readFile(statusPath, "utf8");
+  const { body: initial } = await getJson("/api/snapshot");
+  const originalText = taskBy(initial, "kite-beta").lastEvent.text;
+  const hasReplacement = betaLastEventMatches(/replaced file probe/);
   try {
     const event = await waitForChangeEvent();
     await writeFile(tempPath, original + `working [key=replaced-file] [at=${NOW - 1800}]: replaced file probe\n`);
     await rename(tempPath, statusPath);
-    assert.equal(await event.changed(), true);
+    assert.equal(await event.changed(hasReplacement), true);
     const { body } = await getJson("/api/snapshot");
     const beta = taskBy(body, "kite-beta");
     assert.match(beta.lastEvent.text, /replaced file probe/);
   } finally {
-    await unlink(tempPath).catch(() => {});
-    await writeFile(statusPath, original);
+    const restored = await waitForChangeEvent();
+    await writeFile(tempPath, original);
+    await rename(tempPath, statusPath);
+    assert.equal(await restored.changed((snap) => taskBy(snap, "kite-beta").lastEvent?.text === originalText), true);
   }
 });
 
@@ -735,10 +753,30 @@ test("a replaced status file appears through polling when file events do not arr
 import { syncBuiltinESMExports } from "node:module";
 fs.watch = () => { fs.writeFileSync(${JSON.stringify(watchMarker)}, "disabled"); return { on() { return this; }, close() {} }; };
 syncBuiltinESMExports();
+let startupScan;
+let poll;
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => {
+  if (ms !== 250) return realSetTimeout(fn, ms, ...args);
+  startupScan = () => fn(...args);
+};
 const realSetInterval = globalThis.setInterval;
-globalThis.setInterval = (fn, ms, ...args) => realSetInterval(fn, ms === 30000 ? 200 : ms, ...args);`;
+globalThis.setInterval = (fn, ms, ...args) => {
+  if (ms !== 30000) return realSetInterval(fn, ms, ...args);
+  poll = () => fn(...args);
+};
+process.on("message", async (command) => {
+  if (command === "startup") {
+    const scan = startupScan;
+    startupScan = undefined;
+    await scan?.();
+  } else {
+    await poll?.();
+  }
+  process.send(command);
+});`;
   const proc = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, SERVER_PATH, "--home", pollHome, "--port", "0", "--now", String(NOW)], {
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   t.after(async () => {
     if (proc.exitCode === null) {
@@ -751,13 +789,22 @@ globalThis.setInterval = (fn, ms, ...args) => realSetInterval(fn, ms === 30000 ?
   });
   const url = await waitForListening(proc);
   assert.equal(await readFile(watchMarker, "utf8"), "disabled", "file watchers are disabled for this server");
+  async function runScan(command) {
+    const reply = once(proc, "message", { signal: AbortSignal.timeout(5000) });
+    proc.send(command);
+    const [completed] = await reply;
+    assert.equal(completed, command);
+  }
+  await runScan("startup");
   const event = await waitForChangeEvent(url);
   const statusPath = join(pollHome, "state", "kite-beta.status");
   const tempPath = join(pollHome, "state", ".kite-beta.status.tmp");
   const original = await readFile(statusPath, "utf8");
   await writeFile(tempPath, original + `working [key=poll-replaced-file] [at=${NOW - 900}]: poll replacement probe\n`);
   await rename(tempPath, statusPath);
-  assert.equal(await event.changed(), true, "polling publishes a change event for the replaced file");
+  await runScan("poll");
+  assert.equal(await event.changed(betaLastEventMatches(/poll replacement probe/)), true,
+    "polling publishes a change event for the replaced file");
   const res = await fetch(`${url}/api/snapshot`, { signal: AbortSignal.timeout(5000) });
   const snap = await res.json();
   const beta = taskBy(snap, "kite-beta");

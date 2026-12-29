@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, utimes, writeFile, appendFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -604,13 +606,13 @@ test("store emits changes when live.json and history files are replaced by renam
     }));
     const store = createHomeStore({ home, nowRef: NOW });
     let changes = 0;
-    let resolveChange;
-    let changePromise = new Promise((resolve) => { resolveChange = resolve; });
-    const controller = await store.start(() => {
+    let published;
+    const controller = await store.start((snapshot) => {
       changes += 1;
-      resolveChange?.(changes);
-      resolveChange = null;
+      published = snapshot;
     });
+    const waitForStage = (name, stage, label) =>
+      waitFor(() => published?.tasks.find((task) => task.name === name)?.stage === stage, label, 4000);
     try {
       const livePath = join(home, LIVE_REL);
       const tempLive = join(home, "data", "flight-recorder", ".live.tmp");
@@ -622,30 +624,59 @@ test("store emits changes when live.json and history files are replaced by renam
         },
       }));
       await rename(tempLive, livePath);
-      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for live.json")), 4000); timer.unref?.(); })]);
+      await waitForStage("watch", "verifying", "live.json change event");
       assert.equal(controller.snapshot.tasks.find((task) => task.name === "watch").stage, "verifying");
 
-      changePromise = new Promise((resolve) => { resolveChange = resolve; });
       const historyDir = join(home, "data", "flight-recorder", "history", "kestrel", "state");
       await mkdir(historyDir, { recursive: true });
       const tempHistory = join(historyDir, ".h-remote.tmp");
       await writeFile(tempHistory, `working [at=${NOW - 10}]: remote started\n`);
       await rename(tempHistory, join(historyDir, "h-remote.status"));
-      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for new history file")), 4000); timer.unref?.(); })]);
+      await waitForStage("h-remote", "working", "new history file change event");
       const remote = () => controller.snapshot.tasks.find((task) => task.name === "h-remote");
       assert.equal(remote().stage, "working");
 
-      changePromise = new Promise((resolve) => { resolveChange = resolve; });
       const tempHistory2 = join(historyDir, ".h-remote2.tmp");
       await writeFile(tempHistory2, `working [at=${NOW - 10}]: remote started\npaused [at=${NOW - 5}]: remote paused\n`);
       await rename(tempHistory2, join(historyDir, "h-remote.status"));
-      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for replaced history file")), 4000); timer.unref?.(); })]);
+      await waitForStage("h-remote", "paused", "replaced history file change event");
       assert.equal(remote().stage, "paused");
       assert.ok(changes >= 3);
     } finally {
       controller.stop();
     }
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the store finds a history file written during watcher attachment", async (t) => {
+  const home = await tempDir("fr-watch-attachment-");
+  const historyDir = join(home, "data", "flight-recorder", "history", "kestrel", "state");
+  const staged = join(home, ".history.tmp");
+  const watch = t.mock.method(fs, "watch", (path) => {
+    if (path !== historyDir) throw Object.assign(new Error("watch unavailable in fixture"), { code: "ENOENT" });
+    fs.renameSync(staged, join(historyDir, "attached.status"));
+    return { on() {}, close() {} };
+  });
+  syncBuiltinESMExports();
+  let controller;
+  try {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    await mkdir(join(home, "state"));
+    await writeFile(staged, `working [at=${NOW - 10}]: written during attachment\n`);
+    const historyFiles = (snapshot) => snapshot?.health.sources.find((source) => source.name === "saved history").files;
+    let published;
+    controller = await createHomeStore({ home, nowRef: NOW }).start((snapshot) => { published = snapshot; });
+    assert.equal(historyFiles(controller.snapshot), 0);
+    await mkdir(historyDir, { recursive: true });
+    t.mock.timers.tick(30000);
+    await waitFor(() => historyFiles(published) === 1, "history file published after watcher attachment", 4000);
+    assert.equal(historyFiles(controller.snapshot), 1);
+  } finally {
+    controller?.stop();
+    watch.mock.restore();
+    syncBuiltinESMExports();
     await rm(home, { recursive: true, force: true });
   }
 });
