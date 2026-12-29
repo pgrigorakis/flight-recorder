@@ -667,7 +667,13 @@ test("the store keeps a replacement missed by watchers during the initial scan",
   const watch = t.mock.method(fs, "watch", () => ({ on() {}, close() {} }));
   const realReadFile = fs.promises.readFile;
   let replaced = false;
+  let readingReplacement = false;
+  const releaseReplacement = Promise.withResolvers();
   const read = t.mock.method(fs.promises, "readFile", async (path, ...args) => {
+    if (path === statusPath && replaced) {
+      readingReplacement = true;
+      await releaseReplacement.promise;
+    }
     const text = await realReadFile(path, ...args);
     if (path === statusPath && !replaced) {
       replaced = true;
@@ -679,15 +685,26 @@ test("the store keeps a replacement missed by watchers during the initial scan",
   syncBuiltinESMExports();
 
   let controller;
+  const published = [];
+  const startup = createHomeStore({ home, nowRef: NOW }).start((snapshot) => published.push(snapshot));
   try {
-    const published = [];
-    controller = await createHomeStore({ home, nowRef: NOW }).start((snapshot) => published.push(snapshot));
+    await Promise.race([
+      startup.then((started) => { controller = started; }),
+      waitFor(() => controller, "startup while the follow-up scan is blocked", 4000),
+    ]);
     const statusText = (snapshot) => snapshot.tasks.find((task) => task.name === "startup")?.lastEvent?.text;
+    await waitFor(() => readingReplacement, "follow-up scan reading the replacement", 4000);
+    assert.match(statusText(controller.snapshot), /original status/);
+    assert.equal(published.length, 0);
+
+    releaseReplacement.resolve();
+    await waitFor(() => published.length > 0, "replacement published without polling", 4000);
     assert.match(statusText(controller.snapshot), /replacement status/);
     assert.equal(published.length, 1);
     assert.match(statusText(published[0]), /replacement status/);
   } finally {
-    controller?.stop();
+    releaseReplacement.resolve();
+    await startup.then((started) => started.stop(), () => {});
     read.mock.restore();
     watch.mock.restore();
     syncBuiltinESMExports();
