@@ -666,7 +666,9 @@ test("adding slot-capacity and quota files triggers a live SSE update", async ()
     assert.equal(afterQuota.body.quota.available, true);
     assert.equal(afterQuota.body.quota.providers[0].provider, "LiveQwen");
   } finally {
+    const removal = await waitForChangeEvent();
     await Promise.all([unlink(slotPath).catch(() => {}), unlink(quotaPath).catch(() => {})]);
+    assert.equal(await removal.changed(), true, "SSE change event arrives after removing the slot and quota files");
   }
 });
 
