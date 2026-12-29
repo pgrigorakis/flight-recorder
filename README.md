@@ -289,6 +289,8 @@ When a source connection drops, the hub marks it disconnected, stops the child, 
 
 On a backlog change the hub runs `summary`, at most once a minute. After any change it runs `publish` with a 1 second debounce, never two at once, and at most every 2 seconds. When `publish` fails, the hub retries with a growing delay and keeps running. It does not publish when nothing changed, apart from one publish a minute so the app can see that the link is alive. The hub writes `live.json` and the history files only under its `--home`; `publish` and `summary` write wherever their own argv directs them.
 
+When the dashboard server starts watching a directory, it schedules a follow-up scan to catch changes made during watcher setup.
+
 ## Capacity and quota files
 
 `scripts/snapshot.mjs` is the writer of `data/slots.json` and `data/quota.json`. Run it as a person or from Firstmate about once a minute:
