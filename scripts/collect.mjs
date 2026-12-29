@@ -758,8 +758,18 @@ async function collectPhones(home, now, targets, prData = null) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const homeStat = await stat(opts.home).catch(() => null);
-  if (!homeStat || !homeStat.isDirectory()) {
+  let homeStat;
+  try {
+    homeStat = await stat(opts.home);
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      console.error(`--home is not a directory: ${opts.home}`);
+      process.exit(2);
+    }
+    console.error(`--home cannot be read: ${opts.home}: ${err.message}`);
+    process.exit(2);
+  }
+  if (!homeStat.isDirectory()) {
     console.error(`--home is not a directory: ${opts.home}`);
     process.exit(2);
   }

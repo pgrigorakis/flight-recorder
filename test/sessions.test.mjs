@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -428,6 +428,23 @@ test("sessions save keeps saved days when a source read fails or is empty", asyn
   assert.deepEqual(data.sources["machine-a"].days, oldDays, "another source does not touch machine-a");
   assert.equal(data.sources["machine-b"].updated_at, null);
   assert.equal(data.sources["machine-b"].reason, "no session records found");
+});
+
+test("sessions save reports the path and reason when --home cannot be read", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "fr-sessions-unreadable-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const blocked = join(root, "blocked");
+  await mkdir(blocked);
+  await chmod(blocked, 0o000);
+  try {
+    const result = runSave(join(blocked, "home"), "machine-a", "");
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--home cannot be read/);
+    assert.ok(result.stderr.includes(join(blocked, "home")), "the message names the path");
+    assert.match(result.stderr, /permission denied/);
+  } finally {
+    await chmod(blocked, 0o700);
+  }
 });
 
 test("saved session counts reach Insights, group workers across machines, and appear in Health", async (t) => {

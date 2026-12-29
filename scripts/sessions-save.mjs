@@ -68,8 +68,14 @@ function rawSource(entry) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const home = resolve(opts.home);
-  const homeStat = await stat(home).catch(() => null);
-  if (!homeStat || !homeStat.isDirectory()) fail("--home is not a directory");
+  let homeStat;
+  try {
+    homeStat = await stat(home);
+  } catch (err) {
+    if (err.code === "ENOENT") fail("--home is not a directory");
+    fail(`--home cannot be read: ${home}: ${err.message}`);
+  }
+  if (!homeStat.isDirectory()) fail("--home is not a directory");
   const outputDir = join(home, "data", "flight-recorder");
   await mkdir(outputDir, { recursive: true, mode: 0o700 });
   await chmod(outputDir, 0o700);

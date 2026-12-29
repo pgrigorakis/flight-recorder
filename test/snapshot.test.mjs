@@ -349,3 +349,22 @@ test("snapshot refuses missing arguments and invalid slot specs without writing 
   const files = await readdir(join(workspace.home, "data"));
   assert.deepEqual(files, ["keep.json"]);
 });
+
+test("snapshot reports the path and reason when --home cannot be read", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const blocked = join(workspace.root, "blocked");
+  await mkdir(blocked);
+  await chmod(blocked, 0o000);
+  try {
+    const result = spawnSync(process.execPath, [SNAPSHOT_PATH, "--home", join(blocked, "home")], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--home cannot be read/);
+    assert.ok(result.stderr.includes(join(blocked, "home")), "the message names the path");
+    assert.match(result.stderr, /permission denied/);
+    const files = await readdir(join(workspace.home, "data"));
+    assert.deepEqual(files, ["keep.json"], "nothing is written when --home cannot be read");
+  } finally {
+    await chmod(blocked, 0o700);
+  }
+});

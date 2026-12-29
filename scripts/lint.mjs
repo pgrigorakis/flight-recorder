@@ -196,6 +196,75 @@ function scanComments(text) {
   return hits;
 }
 
+const CONSTANT_RESULT = /^(?:null|undefined|true|false|void 0|-?(?:0|[1-9]\d*)(?:\.\d+)?|""|''|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{\s*\}|\[\s*\])$/;
+const CATCH_ARROW = /\.catch\(\s*(?:async\s+)?(?:\(\s*\)|\(\s*[A-Za-z_$][\w$]*\s*\)|[A-Za-z_$][\w$]*)\s*=>/g;
+const EMPTY_CATCH = /(^|[^.\w$])catch\s*(?:\(([^)]*)\))?\s*\{\s*\}/g;
+const RETURN_CONSTANT = /^\{\s*return\s+([\s\S]+?)\s*;?\s*\}$/;
+
+function stripOuterParentheses(body) {
+  let current = body.trim();
+  while (current.startsWith("(") && current.endsWith(")")) {
+    let depth = 0;
+    let closesAtEnd = false;
+    for (let index = 0; index < current.length; index += 1) {
+      if (current[index] === "(") depth += 1;
+      else if (current[index] === ")") {
+        depth -= 1;
+        if (depth === 0) closesAtEnd = index === current.length - 1;
+      }
+    }
+    if (!closesAtEnd) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function constantResult(body) {
+  const inner = stripOuterParentheses(body);
+  if (CONSTANT_RESULT.test(inner)) return inner;
+  const returned = RETURN_CONSTANT.exec(inner);
+  if (returned) {
+    const value = stripOuterParentheses(returned[1]);
+    if (CONSTANT_RESULT.test(value)) return value;
+  }
+  return null;
+}
+
+function arrowBody(text, bodyStart) {
+  let depth = 1;
+  for (let index = bodyStart; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return text.slice(bodyStart, index);
+    }
+  }
+  return null;
+}
+
+function scanSwallowedErrors(text) {
+  const hits = [];
+  const lineOf = (index) => text.slice(0, index).split("\n").length;
+  for (const match of text.matchAll(CATCH_ARROW)) {
+    const body = arrowBody(text, match.index + match[0].length);
+    if (body === null) continue;
+    const constant = constantResult(body);
+    if (constant !== null) {
+      hits.push({ line: lineOf(match.index + match[0].indexOf("catch")), kind: `catch handler returns constant (${constant})` });
+    }
+  }
+  for (const match of text.matchAll(EMPTY_CATCH)) {
+    hits.push({ line: lineOf(match.index + match[0].indexOf("catch")), kind: "empty catch block" });
+  }
+  hits.sort((a, b) => a.line - b.line);
+  return hits;
+}
+
+function isProductionSource(rel) {
+  return rel === "server.mjs" || rel.startsWith("lib/") || rel.startsWith("scripts/");
+}
+
 function check(file) {
   const rel = relative(ROOT, file);
   const syntax = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
@@ -207,12 +276,17 @@ function check(file) {
   for (const hit of scanComments(text)) {
     findings.push({ file: rel, rule: "no-comments", detail: `line ${hit.line}: ${hit.kind}` });
   }
+  if (isProductionSource(rel)) {
+    for (const hit of scanSwallowedErrors(text)) {
+      findings.push({ file: rel, rule: "no-swallowed-errors", detail: `line ${hit.line}: ${hit.kind}` });
+    }
+  }
   if (text.includes("\t")) {
     findings.push({ file: rel, rule: "no-tabs", detail: "file contains tab characters" });
   }
 }
 
-export { scanComments };
+export { scanComments, scanSwallowedErrors };
 
 function run() {
   walk(ROOT);

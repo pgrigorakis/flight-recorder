@@ -659,3 +659,20 @@ test("dashboard and collector skip linked history directories", async (t) => {
     assert.equal(snapshot.health.errors.find(({ file }) => file === `${root}/${axis}`)?.severity, "error");
   }
 });
+
+test("collector reports the path and reason when --home cannot be read", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const blocked = join(workspace.root, "blocked");
+  await mkdir(blocked);
+  await chmod(blocked, 0o000);
+  try {
+    const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", join(blocked, "home"), "--now", "1000"], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--home cannot be read/);
+    assert.ok(result.stderr.includes(join(blocked, "home")), "the message names the path");
+    assert.match(result.stderr, /permission denied/);
+  } finally {
+    await chmod(blocked, 0o700);
+  }
+});
