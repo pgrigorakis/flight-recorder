@@ -89,6 +89,12 @@ test("decodeHoldReason removes fm-hold-v1, decodes UTF-8, and never shows undeco
   assert.equal(decodeHoldReason(null), null);
 });
 
+test("decodeHoldReason propagates an unexpected decoder error", (t) => {
+  const failure = new Error("decoder failed");
+  t.mock.method(TextDecoder.prototype, "decode", () => { throw failure; });
+  assert.throws(() => decodeHoldReason("fm-hold-v1:Zml4dHVyZQ=="), (error) => error === failure);
+});
+
 test("dated backlog holds are Paused with their date, and expired dates are not holds", async (t) => {
   const home = await tempHome("fr-criteria-backlog-");
   t.after(() => rm(home, { recursive: true, force: true }));

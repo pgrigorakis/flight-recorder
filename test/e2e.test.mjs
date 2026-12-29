@@ -695,6 +695,18 @@ for (const [failure, hostArgs] of [
   });
 }
 
+test("the server reports the path and reason when --home cannot be read", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "fr-server-unreadable-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const blocked = join(root, "blocked");
+  await symlink("blocked", blocked);
+  const result = spawnSync(process.execPath, [SERVER_PATH, "--home", blocked, "--port", "0"], { encoding: "utf8", timeout: 15_000 });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--home cannot be read/);
+  assert.ok(result.stderr.includes(blocked), "the message names the path");
+  assert.match(result.stderr, /ELOOP/);
+});
+
 test("a replaced status file triggers a live SSE update", async () => {
   const statusPath = join(tmpHome, "state", "kite-beta.status");
   const tempPath = join(tmpHome, "state", ".kite-beta.status.tmp");

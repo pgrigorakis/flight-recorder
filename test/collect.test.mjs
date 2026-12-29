@@ -70,10 +70,10 @@ async function makeWorkspace() {
   return { root, home, bin, stub: join(root, "stub.json"), log: join(root, "gh.log") };
 }
 
-async function runCollect(workspace, now, config) {
+async function runCollect(workspace, now, config, nodeArgs = []) {
   await writeFile(workspace.stub, JSON.stringify(config));
   await writeFile(workspace.log, "");
-  const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", workspace.home, "--now", String(now)], {
+  const result = spawnSync(process.execPath, [...nodeArgs, COLLECT_PATH, "--home", workspace.home, "--now", String(now)], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -649,6 +649,7 @@ test("dashboard and collector skip linked history directories", async (t) => {
   }
   const collected = await runCollect(workspace, 1000, {});
   assert.equal(collected.status, 0, collected.stderr);
+  assert.equal(collected.stderr, "");
   assert.deepEqual((await readSaved(home, "pr-files.json")).prs, []);
   const snapshot = await createHomeStore({ home, nowRef: 1000 }).scan();
   const ticket = snapshot.tasks.find(({ name }) => name === "copied");
@@ -658,4 +659,68 @@ test("dashboard and collector skip linked history directories", async (t) => {
   for (const axis of ["state", "data"]) {
     assert.equal(snapshot.health.errors.find(({ file }) => file === `${root}/${axis}`)?.severity, "error");
   }
+});
+
+function runCollectWithArchiveFailures(workspace, now, failures) {
+  const hook = `import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+for (const [method, path, code] of ${JSON.stringify(failures.map(([method, path, code]) => [method, join(workspace.home, path), code]))}) {
+  const original = fsp[method];
+  fsp[method] = async (target, ...args) => {
+    if (target === path) throw Object.assign(new Error(\`injected \${code}\`), { code });
+    return original(target, ...args);
+  };
+}
+syncBuiltinESMExports();`;
+  return runCollect(workspace, now, {}, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`]);
+}
+
+test("collector reports archive access failures and still writes PRs from readable archives", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const history = "data/flight-recorder/history";
+  const failures = [
+    ["readdir", `${history}/moth/state`, "EACCES"],
+    ["lstat", `${history}/moth/data/metadata/status.log`, "EPERM"],
+    ["readFile", `${history}/moth/data/content/status.log`, "EISDIR"],
+  ];
+  const url = "https://github.com/example-org/lantern/pull/81";
+  await put(home, `${history}/moth/state/ignored.status`, "done [at=200]: done\n");
+  for (const [, file] of failures.slice(1)) await put(home, file, "done [at=200]: done\n");
+  await put(home, `${history}/moth/data/readable/status.log`, `done [at=200]: PR ${url}\n`);
+  const result = await runCollectWithArchiveFailures(workspace, 1000, failures);
+  assert.equal(result.status, 0, result.stderr);
+  for (const [, path, code] of failures) {
+    assert.ok(result.stderr.split("\n").some((line) => line.includes(join(home, path)) && line.includes(`injected ${code}`)), result.stderr);
+  }
+  assert.deepEqual((await readSaved(home, "pr-files.json")).prs.map((pr) => pr.url), [url]);
+});
+
+test("collector exits with status 1 and preserves the PR cache after an archive I/O failure", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const archive = "data/flight-recorder/history/moth/data/task/status.log";
+  const cache = "data/flight-recorder/pr-files.json";
+  const saved = '{"version":1,"updated_at":900,"prs":[]}\n';
+  await put(home, archive, "done [at=200]: PR https://github.com/example-org/lantern/pull/81\n");
+  await put(home, cache, saved);
+
+  const result = await runCollectWithArchiveFailures(workspace, 1000, [["readFile", archive, "EIO"]]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /flight recorder collector: injected EIO/);
+  assert.equal(await readFile(join(home, cache), "utf8"), saved);
+});
+
+test("collector reports the path and reason when --home cannot be read", async (t) => {
+  const workspace = await makeWorkspace();
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const blocked = join(workspace.root, "blocked");
+  await symlink("blocked", blocked);
+  const result = spawnSync(process.execPath, [COLLECT_PATH, "--home", blocked, "--now", "1000"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--home cannot be read/);
+  assert.ok(result.stderr.includes(blocked), "the message names the path");
+  assert.match(result.stderr, /ELOOP/);
 });

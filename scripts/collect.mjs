@@ -97,24 +97,28 @@ function parseArgs(argv) {
   return opts;
 }
 
-function optionalHistory(error) {
-  if (["ENOENT", "EACCES", "EPERM", "ENOTDIR", "EISDIR", "ELOOP"].includes(error.code)) return null;
-  throw error;
+function optionalHistory(path) {
+  return (error) => {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;
+    if (!["EACCES", "EPERM", "EISDIR"].includes(error.code)) throw error;
+    console.error(`flight recorder collector: cannot read saved history at ${path}: ${error.message}`);
+    return null;
+  };
 }
 
 async function archivedPrUrls(home, liveNames) {
   const pools = new Map();
   const add = async (homeId, task, file, origin) => {
     if (homeId === "local" && liveNames.has(task)) return;
-    const info = await lstat(file).catch(optionalHistory);
+    const info = await lstat(file).catch(optionalHistory(file));
     if (!info?.isFile()) return;
-    const text = await readFile(file, "utf8").catch(optionalHistory);
+    const text = await readFile(file, "utf8").catch(optionalHistory(file));
     if (text === null) return;
     const key = `${homeId}\0${task}`;
     if (!pools.has(key)) pools.set(key, []);
     pools.get(key).push({ file, origin, entries: parseStatusFile(text, file).entries, mtimeMs: info.mtimeMs });
   };
-  const historyEntries = async (path) => (await readHistoryDirectory(path).catch(optionalHistory)) ?? [];
+  const historyEntries = async (path) => (await readHistoryDirectory(path).catch(optionalHistory(path))) ?? [];
   const directories = (entries) => entries.filter((entry) => entry.isDirectory() && isSafeHistoryName(entry.name));
   const addArchives = async (homeId, dataDir, origin) => {
     const entries = origin === "local-data" ? await listDir(dataDir) : await historyEntries(dataDir);
@@ -758,8 +762,18 @@ async function collectPhones(home, now, targets, prData = null) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const homeStat = await stat(opts.home).catch(() => null);
-  if (!homeStat || !homeStat.isDirectory()) {
+  let homeStat;
+  try {
+    homeStat = await stat(opts.home);
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      console.error(`--home is not a directory: ${opts.home}`);
+      process.exit(2);
+    }
+    console.error(`--home cannot be read: ${opts.home}: ${err.message}`);
+    process.exit(2);
+  }
+  if (!homeStat.isDirectory()) {
     console.error(`--home is not a directory: ${opts.home}`);
     process.exit(2);
   }
