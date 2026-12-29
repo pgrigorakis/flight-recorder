@@ -661,6 +661,20 @@ test("dashboard and collector skip linked history directories", async (t) => {
   }
 });
 
+function runCollectWithArchiveFailures(workspace, now, failures) {
+  const hook = `import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+for (const [method, path, code] of ${JSON.stringify(failures.map(([method, path, code]) => [method, join(workspace.home, path), code]))}) {
+  const original = fsp[method];
+  fsp[method] = async (target, ...args) => {
+    if (target === path) throw Object.assign(new Error(\`injected \${code}\`), { code });
+    return original(target, ...args);
+  };
+}
+syncBuiltinESMExports();`;
+  return runCollect(workspace, now, {}, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`]);
+}
+
 test("collector reports archive access failures and still writes PRs from readable archives", async (t) => {
   const workspace = await makeWorkspace();
   const { home } = workspace;
@@ -675,22 +689,28 @@ test("collector reports archive access failures and still writes PRs from readab
   await put(home, `${history}/moth/state/ignored.status`, "done [at=200]: done\n");
   for (const [, file] of failures.slice(1)) await put(home, file, "done [at=200]: done\n");
   await put(home, `${history}/moth/data/readable/status.log`, `done [at=200]: PR ${url}\n`);
-  const hook = `import fsp from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
-for (const [method, path, code] of ${JSON.stringify(failures.map(([method, path, code]) => [method, join(home, path), code]))}) {
-  const original = fsp[method];
-  fsp[method] = async (target, ...args) => {
-    if (target === path) throw Object.assign(new Error(\`injected \${code}\`), { code });
-    return original(target, ...args);
-  };
-}
-syncBuiltinESMExports();`;
-  const result = await runCollect(workspace, 1000, {}, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`]);
+  const result = await runCollectWithArchiveFailures(workspace, 1000, failures);
   assert.equal(result.status, 0, result.stderr);
   for (const [, path, code] of failures) {
     assert.ok(result.stderr.split("\n").some((line) => line.includes(join(home, path)) && line.includes(`injected ${code}`)), result.stderr);
   }
   assert.deepEqual((await readSaved(home, "pr-files.json")).prs.map((pr) => pr.url), [url]);
+});
+
+test("collector exits with status 1 and preserves the PR cache after an archive I/O failure", async (t) => {
+  const workspace = await makeWorkspace();
+  const { home } = workspace;
+  t.after(() => rm(workspace.root, { recursive: true, force: true }));
+  const archive = "data/flight-recorder/history/moth/data/task/status.log";
+  const cache = "data/flight-recorder/pr-files.json";
+  const saved = '{"version":1,"updated_at":900,"prs":[]}\n';
+  await put(home, archive, "done [at=200]: PR https://github.com/example-org/lantern/pull/81\n");
+  await put(home, cache, saved);
+
+  const result = await runCollectWithArchiveFailures(workspace, 1000, [["readFile", archive, "EIO"]]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /flight recorder collector: injected EIO/);
+  assert.equal(await readFile(join(home, cache), "utf8"), saved);
 });
 
 test("collector reports the path and reason when --home cannot be read", async (t) => {

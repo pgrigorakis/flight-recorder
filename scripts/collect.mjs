@@ -99,9 +99,9 @@ function parseArgs(argv) {
 
 function optionalHistory(path) {
   return (error) => {
-    if (!["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) {
-      console.error(`flight recorder collector: cannot read saved history at ${path}: ${error.message}`);
-    }
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;
+    if (!["EACCES", "EPERM", "EISDIR"].includes(error.code)) throw error;
+    console.error(`flight recorder collector: cannot read saved history at ${path}: ${error.message}`);
     return null;
   };
 }
