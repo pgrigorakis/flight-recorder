@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, utimes, writeFile, appendFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -604,13 +606,13 @@ test("store emits changes when live.json and history files are replaced by renam
     }));
     const store = createHomeStore({ home, nowRef: NOW });
     let changes = 0;
-    let resolveChange;
-    let changePromise = new Promise((resolve) => { resolveChange = resolve; });
-    const controller = await store.start(() => {
+    let published;
+    const controller = await store.start((snapshot) => {
       changes += 1;
-      resolveChange?.(changes);
-      resolveChange = null;
+      published = snapshot;
     });
+    const waitForStage = (name, stage, label) =>
+      waitFor(() => published?.tasks.find((task) => task.name === name)?.stage === stage, label, 4000);
     try {
       const livePath = join(home, LIVE_REL);
       const tempLive = join(home, "data", "flight-recorder", ".live.tmp");
@@ -622,30 +624,139 @@ test("store emits changes when live.json and history files are replaced by renam
         },
       }));
       await rename(tempLive, livePath);
-      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for live.json")), 4000); timer.unref?.(); })]);
+      await waitForStage("watch", "verifying", "live.json change event");
       assert.equal(controller.snapshot.tasks.find((task) => task.name === "watch").stage, "verifying");
 
-      changePromise = new Promise((resolve) => { resolveChange = resolve; });
       const historyDir = join(home, "data", "flight-recorder", "history", "kestrel", "state");
       await mkdir(historyDir, { recursive: true });
       const tempHistory = join(historyDir, ".h-remote.tmp");
       await writeFile(tempHistory, `working [at=${NOW - 10}]: remote started\n`);
       await rename(tempHistory, join(historyDir, "h-remote.status"));
-      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for new history file")), 4000); timer.unref?.(); })]);
+      await waitForStage("h-remote", "working", "new history file change event");
       const remote = () => controller.snapshot.tasks.find((task) => task.name === "h-remote");
       assert.equal(remote().stage, "working");
 
-      changePromise = new Promise((resolve) => { resolveChange = resolve; });
       const tempHistory2 = join(historyDir, ".h-remote2.tmp");
       await writeFile(tempHistory2, `working [at=${NOW - 10}]: remote started\npaused [at=${NOW - 5}]: remote paused\n`);
       await rename(tempHistory2, join(historyDir, "h-remote.status"));
-      await Promise.race([changePromise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("no change event for replaced history file")), 4000); timer.unref?.(); })]);
+      await waitForStage("h-remote", "paused", "replaced history file change event");
       assert.equal(remote().stage, "paused");
       assert.ok(changes >= 3);
     } finally {
       controller.stop();
     }
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the store keeps a replacement missed by watchers during the initial scan", async (t) => {
+  const home = await tempDir("fr-watch-startup-");
+  const statusPath = join(home, "state", "startup.status");
+  const staged = join(home, ".startup.tmp");
+  await writeFileAt(statusPath, `working [at=${NOW - 20}]: original status\n`);
+  await writeFile(staged, `paused [at=${NOW - 10}]: replacement status\n`);
+
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let catchUp;
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms !== 250) return realSetTimeout(fn, ms, ...args);
+    catchUp = fn;
+  });
+  const watch = t.mock.method(fs, "watch", () => ({ on() {}, close() {} }));
+  const realReadFile = fs.promises.readFile;
+  let replaced = false;
+  let readingReplacement = false;
+  const releaseReplacement = Promise.withResolvers();
+  const read = t.mock.method(fs.promises, "readFile", async (path, ...args) => {
+    if (path === statusPath && replaced) {
+      readingReplacement = true;
+      await releaseReplacement.promise;
+    }
+    const text = await realReadFile(path, ...args);
+    if (path === statusPath && !replaced) {
+      replaced = true;
+      await rename(staged, statusPath);
+      await catchUp?.();
+    }
+    return text;
+  });
+  syncBuiltinESMExports();
+
+  let controller;
+  const published = [];
+  const startup = createHomeStore({ home, nowRef: NOW }).start((snapshot) => published.push(snapshot));
+  try {
+    await Promise.race([
+      startup.then((started) => { controller = started; }),
+      waitFor(() => controller, "startup while the follow-up scan is blocked", 4000),
+    ]);
+    const statusText = (snapshot) => snapshot.tasks.find((task) => task.name === "startup")?.lastEvent?.text;
+    await waitFor(() => readingReplacement, "follow-up scan reading the replacement", 4000);
+    assert.match(statusText(controller.snapshot), /original status/);
+    assert.equal(published.length, 0);
+
+    releaseReplacement.resolve();
+    await waitFor(() => published.length > 0, "replacement published without polling", 4000);
+    assert.match(statusText(controller.snapshot), /replacement status/);
+    assert.equal(published.length, 1);
+    assert.match(statusText(published[0]), /replacement status/);
+  } finally {
+    releaseReplacement.resolve();
+    await startup.then((started) => started.stop(), () => {});
+    read.mock.restore();
+    watch.mock.restore();
+    syncBuiltinESMExports();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the store closes its watchers when the initial scan fails", async (t) => {
+  const home = await tempDir("fr-watch-failed-start-");
+  let closed = 0;
+  const watch = t.mock.method(fs, "watch", () => ({ on() {}, close() { closed += 1; } }));
+  syncBuiltinESMExports();
+  try {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await mkdir(join(home, "data"));
+    await assert.rejects(createHomeStore({ home }).start(assert.fail), { code: "ENOENT" });
+    assert.equal(closed, 1);
+    t.mock.timers.tick(250);
+  } finally {
+    watch.mock.restore();
+    syncBuiltinESMExports();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the store finds a history file written during watcher attachment", async (t) => {
+  const home = await tempDir("fr-watch-attachment-");
+  const historyDir = join(home, "data", "flight-recorder", "history", "kestrel", "state");
+  const staged = join(home, ".history.tmp");
+  const watch = t.mock.method(fs, "watch", (path) => {
+    if (path !== historyDir) throw Object.assign(new Error("watch unavailable in fixture"), { code: "ENOENT" });
+    fs.renameSync(staged, join(historyDir, "attached.status"));
+    return { on() {}, close() {} };
+  });
+  syncBuiltinESMExports();
+  let controller;
+  try {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    await mkdir(join(home, "state"));
+    await writeFile(staged, `working [at=${NOW - 10}]: written during attachment\n`);
+    const historyFiles = (snapshot) => snapshot?.health.sources.find((source) => source.name === "saved history").files;
+    let published;
+    controller = await createHomeStore({ home, nowRef: NOW }).start((snapshot) => { published = snapshot; });
+    assert.equal(historyFiles(controller.snapshot), 0);
+    await mkdir(historyDir, { recursive: true });
+    t.mock.timers.tick(30000);
+    await waitFor(() => historyFiles(published) === 1, "history file published after watcher attachment", 4000);
+    assert.equal(historyFiles(controller.snapshot), 1);
+  } finally {
+    controller?.stop();
+    watch.mock.restore();
+    syncBuiltinESMExports();
     await rm(home, { recursive: true, force: true });
   }
 });
